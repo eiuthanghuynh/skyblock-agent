@@ -68,6 +68,17 @@ python tools/sb_lookup.py item <query>
 python tools/sb_lookup.py wiki <query>
 ```
 
+### Optimizers (`tools/sb_opt.py`)
+```powershell
+python tools/sb_opt.py missing-mp [--top 15] [--buy-mode instant|order] [--budget 10M] [--include-soulbound] [--refresh]
+python tools/sb_opt.py donatable-museum [--max-value 2M] [--show-partial] [--include-equipped] [--refresh]
+python tools/sb_opt.py cheapest-minions [--top 15] [--buy-mode instant|order] [--refresh]
+python tools/sb_opt.py forge-profit [--top 15] [--buy-mode instant|order] [--sell-mode offer|instant] [--min-profit 0] [--max-hours 0] [--all-tiers] [--refresh]
+python tools/sb_opt.py rift-checklist [--area <name>] [--show-found] [--refresh]
+```
+- **Live pricing & local recipe cache (`tools/sb_prices.py`):** Uses Bazaar + CoflNet AH LBIN with a 15-minute TTL cache in `tools/.cache/` and reads NEU / SkyHanni / Skyblocker mod repos strictly read-only.
+- **Offline graceful degradation:** `rift-checklist` works from local Skyblocker Enigma Soul coords even before `profile_detail.json` is synced; the other four subcommands require a synced `profile_detail.json` (`python tools/sb_sync.py`).
+
 ### Session Delta Notes (`tools/sb_delta.py`)
 ```powershell
 python tools/sb_delta.py add "<progress note>"
@@ -86,9 +97,12 @@ skyblock-agent/
 │   ├── sb_inspect.py         # Section-based profile & offline-live inspector
 │   ├── sb_ledger.py          # SQLite WAL event ledger & velocity snapshots
 │   ├── sb_lookup.py          # Live Mayor/Bazaar/AH/Item/Wiki lookup CLI
+│   ├── sb_opt.py             # Progression optimizers (MP, Museum, Minions, Forge, Rift)
+│   ├── sb_prices.py          # TTL-cached Bazaar/CoflNet pricing & NEU/SkyHanni loaders
 │   ├── sb_sync.py            # Official Hypixel API v2 sync + Forge parser
 │   ├── sb_watch.py           # Background log watcher & Task Scheduler CLI
 │   ├── test_local.py         # Unit tests for ledger, parser, watcher, offline views
+│   ├── test_opt.py           # Unit tests for pricing, recipe catalog, and optimizers
 │   └── test_sync.py          # Unit tests for NBT, Forge, API sync, state rendering
 ├── .gitignore
 └── README.md
@@ -99,6 +113,7 @@ skyblock-agent/
 ```powershell
 python tools/test_sync.py
 python tools/test_local.py
+python tools/test_opt.py
 ```
 
 ## License

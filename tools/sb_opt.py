@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SkyBlock Phase 2 optimizers: missing-mp, donatable-museum, cheapest-minions, and forge-profit."""
+"""SkyBlock Phase 2 optimizers: missing-mp, donatable-museum, cheapest-minions, forge-profit, and rift-checklist."""
 
 import argparse
 from collections import deque
@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import unicodedata
 
 if sys.stdout is not None and hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -981,7 +982,248 @@ def format_forge_profit(result: dict, top: int = 15) -> str:
     return "\n".join(lines)
 
 
-def _load_runtime_context(refresh: bool = False) -> tuple[dict | None, dict, sb_prices.MarketPrices, list[dict], Path | None]:
+def _normalize_enigma_coord(raw: object) -> str | None:
+    parts = [p.strip() for p in re.split(r"[,:]", str(raw or "")) if p.strip()]
+    if len(parts) != 3:
+        return None
+    return ":".join(parts)
+
+
+def _strip_accents(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
+def _normalize_soul_slug(text: str) -> str:
+    cleaned = _strip_accents(str(text or "").strip()).replace("'", "")
+    return re.sub(r"[^A-Za-z0-9]+", "_", cleaned).strip("_").upper()
+
+
+def _soul_alnum_key(text: str) -> str:
+    cleaned = _strip_accents(str(text or "").strip())
+    return re.sub(r"[^A-Za-z0-9]+", "", cleaned).upper()
+
+
+def read_skyblocker_enigma_souls(
+    instance_dir: Path | None, profile_name: str
+) -> set[str]:
+    """Read Skyblocker found_enigma_souls.json read-only and normalize coords to x:y:z."""
+    if instance_dir is None:
+        return set()
+    target = str(profile_name or "").strip()
+    if not target:
+        return set()
+
+    path = Path(instance_dir) / "config" / "skyblocker" / "found_enigma_souls.json"
+    data, err = mc_local._read_json_readonly(path)
+    if err or not isinstance(data, dict):
+        return set()
+
+    candidate_keys = {target.lower(), target[::-1].lower()}
+    coords: set[str] = set()
+    for key, entries in data.items():
+        if str(key).strip().lower() not in candidate_keys:
+            continue
+        if not isinstance(entries, list):
+            continue
+        for raw in entries:
+            norm = _normalize_enigma_coord(raw)
+            if norm is not None:
+                coords.add(norm)
+    return coords
+
+
+def compute_rift_checklist(
+    detail: dict | None,
+    enigma_catalog: dict,
+    skyblocker_coords: set[str],
+    *,
+    area: str | None = None,
+) -> dict:
+    """Merge Hypixel API Rift state and Skyblocker Enigma Soul coords against SkyHanni catalog."""
+    api_loaded = isinstance(detail, dict) and isinstance(detail.get("rift"), dict)
+    rift = (detail.get("rift") if api_loaded else {}) or {}
+
+    found_souls_api = [str(s) for s in (rift.get("found_souls") or []) if s]
+    api_slugs = {
+        slug: raw
+        for raw in found_souls_api
+        if (slug := _normalize_soul_slug(raw))
+    }
+    api_alnums = {
+        alnum: raw
+        for raw in found_souls_api
+        if (alnum := _soul_alnum_key(raw))
+    }
+    matched_api_raw: set[str] = set()
+
+    norm_coords = {
+        norm
+        for raw in (skyblocker_coords or ())
+        if (norm := _normalize_enigma_coord(raw)) is not None
+    }
+
+    areas_raw = (enigma_catalog or {}).get("areas") or {}
+    area_needle = str(area).strip().lower() if area and str(area).strip() else None
+
+    total_souls = 0
+    total_found = 0
+    filtered_souls = 0
+    filtered_found = 0
+    areas_out: list[dict] = []
+
+    for area_name, soul_entries in areas_raw.items():
+        area_str = str(area_name)
+        souls: list[dict] = []
+        found_list: list[dict] = []
+        missing_list: list[dict] = []
+
+        for entry in soul_entries or []:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "").strip()
+            raw_pos = entry.get("position")
+            pos = _normalize_enigma_coord(raw_pos) or str(raw_pos or "").strip()
+
+            api_raw = api_slugs.get(_normalize_soul_slug(name)) or api_alnums.get(
+                _soul_alnum_key(name)
+            )
+            matched_api = api_raw is not None
+            if api_raw is not None:
+                matched_api_raw.add(api_raw)
+            matched_skyblocker = pos in norm_coords
+            is_found = matched_api or matched_skyblocker
+            sources = [
+                src
+                for src, ok in (("api", matched_api), ("skyblocker", matched_skyblocker))
+                if ok
+            ]
+
+            soul_rec = {
+                "name": name,
+                "position": pos,
+                "found": is_found,
+                "matched_api": matched_api,
+                "matched_skyblocker": matched_skyblocker,
+                "sources": sources,
+            }
+            souls.append(soul_rec)
+            total_souls += 1
+            if is_found:
+                total_found += 1
+                found_list.append(soul_rec)
+            else:
+                missing_list.append(soul_rec)
+
+        if area_needle is None or area_needle in area_str.lower():
+            filtered_souls += len(souls)
+            filtered_found += len(found_list)
+            areas_out.append(
+                {
+                    "area": area_str,
+                    "total": len(souls),
+                    "found_count": len(found_list),
+                    "missing_count": len(missing_list),
+                    "found_souls": found_list,
+                    "missing_souls": missing_list,
+                    "souls": souls,
+                }
+            )
+
+    unmatched_api_souls = [s for s in found_souls_api if s not in matched_api_raw]
+    return {
+        "api_loaded": api_loaded,
+        "timecharms": int(rift.get("timecharms") or 0),
+        "api_enigma_souls": int(rift.get("enigma_souls") or len(found_souls_api)),
+        "bought_cloak": bool(rift.get("bought_cloak", False)),
+        "motes": int(rift.get("motes") or 0),
+        "lifetime_motes": int(rift.get("lifetime_motes") or 0),
+        "visits": int(rift.get("visits") or 0),
+        "montezuma_cats": int(rift.get("montezuma_cats") or 0),
+        "montezuma_unlocked": bool(rift.get("montezuma_unlocked", False)),
+        "total_souls": total_souls,
+        "total_found": total_found,
+        "total_missing": total_souls - total_found,
+        "filtered_souls": filtered_souls,
+        "filtered_found": filtered_found,
+        "filtered_missing": filtered_souls - filtered_found,
+        "area_filter": area,
+        "areas": areas_out,
+        "unmatched_api_souls": unmatched_api_souls,
+        "catalog_empty": not bool(areas_raw),
+    }
+
+
+def format_rift_checklist(result: dict, show_found: bool = False) -> str:
+    """Format compute_rift_checklist output as a scannable CLI checklist."""
+    header = (
+        f"Rift Enigma Soul Checklist (found: {result['total_found']}/{result['total_souls']}, "
+        f"missing: {result['total_missing']})"
+    )
+    if result.get("area_filter"):
+        header += (
+            f" | area~={result['area_filter']!r} "
+            f"({result['filtered_found']}/{result['filtered_souls']})"
+        )
+    lines = [header]
+
+    if not result.get("api_loaded"):
+        lines.append(
+            "[!] API Rift progress not loaded (missing profile_detail.json); "
+            "showing local Skyblocker Enigma Soul coords only."
+        )
+    else:
+        cloak = "Yes" if result.get("bought_cloak") else "No"
+        mont = "Unlocked" if result.get("montezuma_unlocked") else "Locked"
+        lines.append(
+            f"Summary: Timecharms: {result.get('timecharms', 0)} | "
+            f"Enigma Cloak: {cloak} | "
+            f"Montezuma: {mont} ({result.get('montezuma_cats', 0)} cats) | "
+            f"API Souls: {result.get('api_enigma_souls', 0)} | "
+            f"Motes: {result.get('motes', 0):,} (Lifetime: {result.get('lifetime_motes', 0):,}) | "
+            f"Visits: {result.get('visits', 0)}"
+        )
+
+    unmatched = result.get("unmatched_api_souls") or []
+    if unmatched:
+        lines.append(f"Unmapped API soul IDs: {', '.join(unmatched)}")
+
+    areas = result.get("areas") or []
+    if result.get("catalog_empty"):
+        lines.append("No Enigma Souls catalog loaded.")
+        return "\n".join(lines)
+    if not areas:
+        lines.append(f"No Rift areas matched filter '{result.get('area_filter')}'.")
+        return "\n".join(lines)
+
+    for area_entry in areas:
+        status = (
+            " [COMPLETE]"
+            if area_entry["missing_count"] == 0
+            else f" ({area_entry['missing_count']} missing)"
+        )
+        lines.append(
+            f"  {area_entry['area']} ({area_entry['found_count']}/{area_entry['total']}){status}:"
+        )
+        for soul in area_entry["missing_souls"]:
+            lines.append(f"    [ ] {soul['name']} @ {soul['position']}")
+        if show_found:
+            for soul in area_entry["found_souls"]:
+                src_str = ", ".join(soul["sources"])
+                lines.append(f"    [x] {soul['name']} @ {soul['position']} ({src_str})")
+
+    if not show_found:
+        hidden_found = sum(a["found_count"] for a in areas)
+        if hidden_found > 0:
+            lines.append(
+                f"({hidden_found} found souls hidden; pass --show-found to show)"
+            )
+    return "\n".join(lines)
+
+
+def _load_runtime_context(
+    refresh: bool = False, *, need_prices: bool = True
+) -> tuple[dict | None, dict, sb_prices.MarketPrices, list[dict], Path | None]:
     cfg: dict = {}
     if sb_sync.CONFIG_PATH.exists():
         try:
@@ -989,11 +1231,11 @@ def _load_runtime_context(refresh: bool = False) -> tuple[dict | None, dict, sb_
         except (OSError, json.JSONDecodeError, ValueError):
             cfg = {}
 
+    instance_dir = mc_local.get_mc_instance_dir(cfg)
     if not sb_sync.DETAIL_PATH.exists():
-        return None, cfg, sb_prices.MarketPrices(), [], None
+        return None, cfg, sb_prices.MarketPrices(), [], instance_dir
 
     detail = json.loads(sb_sync.DETAIL_PATH.read_text(encoding="utf-8", errors="replace"))
-    instance_dir = mc_local.get_mc_instance_dir(cfg)
     uuid = str(detail.get("uuid") or cfg.get("uuid") or "")
     profile_name = str(detail.get("profile") or cfg.get("profile") or "")
     island_chests = (
@@ -1001,7 +1243,11 @@ def _load_runtime_context(refresh: bool = False) -> tuple[dict | None, dict, sb_
         if instance_dir is not None and uuid and profile_name
         else []
     )
-    prices = sb_prices.load_market_prices(refresh=refresh)
+    prices = (
+        sb_prices.load_market_prices(refresh=refresh)
+        if need_prices
+        else sb_prices.MarketPrices()
+    )
     return detail, cfg, prices, island_chests, instance_dir
 
 
@@ -1015,7 +1261,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     parser = argparse.ArgumentParser(
-        description="Hypixel SkyBlock optimizers (missing-mp, donatable-museum, cheapest-minions, forge-profit)."
+        description="Hypixel SkyBlock optimizers (missing-mp, donatable-museum, cheapest-minions, forge-profit, rift-checklist)."
     )
     parser.add_argument(
         "--refresh",
@@ -1119,6 +1365,23 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include recipes requiring a higher HOTM tier than currently unlocked",
     )
+
+    p_rift = sub.add_parser(
+        "rift-checklist",
+        parents=[common],
+        help="Show Rift Timecharms, Montezuma, Enigma Cloak, and missing Enigma Souls with coords",
+    )
+    p_rift.add_argument(
+        "--area",
+        type=str,
+        default=None,
+        help="Filter Rift areas by case-insensitive substring",
+    )
+    p_rift.add_argument(
+        "--show-found",
+        action="store_true",
+        help="Also list already-found Enigma Souls",
+    )
     return parser
 
 
@@ -1126,14 +1389,30 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     refresh = bool(getattr(args, "refresh", False))
+    need_prices = args.command != "rift-checklist"
 
-    detail, _cfg, prices, island_chests, instance_dir = _load_runtime_context(refresh=refresh)
-    if detail is None:
+    detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
+        refresh=refresh, need_prices=need_prices
+    )
+    if detail is None and args.command != "rift-checklist":
         print(
             f"Missing {sb_sync.DETAIL_PATH}. Run tools/sb_sync.py first to sync profile data.",
             file=sys.stderr,
         )
         return 1
+
+    if args.command == "rift-checklist":
+        enigma_catalog = sb_prices.load_enigma_souls(instance_dir, refresh=refresh)
+        profile_name = str((detail or {}).get("profile") or cfg.get("profile") or "")
+        skyblocker_coords = read_skyblocker_enigma_souls(instance_dir, profile_name)
+        res = compute_rift_checklist(
+            detail,
+            enigma_catalog,
+            skyblocker_coords,
+            area=args.area,
+        )
+        print(format_rift_checklist(res, show_found=args.show_found))
+        return 0
 
     if args.command == "missing-mp":
         items_by_id = sb_prices.load_hypixel_items(refresh=refresh)

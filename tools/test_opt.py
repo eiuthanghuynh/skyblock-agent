@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for SkyBlock Phase 2 live pricing, recipe catalog, and optimizers."""
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -1423,6 +1425,250 @@ class TestForgeProfit(unittest.TestCase):
                     ),
                     0,
                 )
+
+
+class TestRiftChecklist(unittest.TestCase):
+    def _sample_enigma_catalog(self) -> dict:
+        return {
+            "areas": {
+                "Wyld Woods": [
+                    {"name": "Tough Bark", "position": "-15:91:94"},
+                    {"name": "Next to Enigma", "position": "-27:71:90"},
+                    {"name": "Woods Flower Pot", "position": "-6:60:226"},
+                ],
+                "Black Lagoon": [
+                    {"name": "Tel Kar", "position": "-115:69:61"},
+                    {"name": "Lagoon Cave", "position": "43:91:56"},
+                ],
+            }
+        }
+
+    def test_read_skyblocker_enigma_souls_reversed_exact_case_and_corrupt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = Path(tmp) / "mc"
+            sb_file = inst / "config" / "skyblocker" / "found_enigma_souls.json"
+            sb_file.parent.mkdir(parents=True, exist_ok=True)
+            sb_file.write_text(
+                json.dumps(
+                    {
+                        "ananaB": ["-6,60,226", " -27 , 71 , 90 "],
+                        "Apple": ["1:2:3"],
+                        "elgnam": ["4,5,6"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            self.assertEqual(
+                sb_opt.read_skyblocker_enigma_souls(inst, "Banana"),
+                {"-6:60:226", "-27:71:90"},
+            )
+            self.assertEqual(
+                sb_opt.read_skyblocker_enigma_souls(inst, "apple"),
+                {"1:2:3"},
+            )
+            self.assertEqual(
+                sb_opt.read_skyblocker_enigma_souls(inst, "MANGLE"),
+                {"4:5:6"},
+            )
+            self.assertEqual(sb_opt.read_skyblocker_enigma_souls(None, "Banana"), set())
+            self.assertEqual(
+                sb_opt.read_skyblocker_enigma_souls(inst, "UnknownProfile"), set()
+            )
+
+            # Corrupt JSON degrades gracefully to empty set
+            sb_file.write_text("{not valid json", encoding="utf-8")
+            self.assertEqual(sb_opt.read_skyblocker_enigma_souls(inst, "Banana"), set())
+
+    def test_compute_rift_checklist_merges_sources_filters_area_and_formats(self):
+        catalog = self._sample_enigma_catalog()
+        detail = {
+            "rift": {
+                "timecharms": 3,
+                "enigma_souls": 2,
+                "found_souls": ["RIFT_1", "WOODS_FLOWER_POT"],
+                "bought_cloak": True,
+                "motes": 12500,
+                "lifetime_motes": 50000,
+                "visits": 7,
+                "montezuma_cats": 4,
+                "montezuma_unlocked": False,
+            }
+        }
+        # "-6:60:226" overlaps WOODS_FLOWER_POT (must NOT double-count);
+        # "-27:71:90" matches Next to Enigma via Skyblocker only.
+        skyblocker_coords = {"-6:60:226", "-27:71:90"}
+
+        res = sb_opt.compute_rift_checklist(detail, catalog, skyblocker_coords)
+        self.assertTrue(res["api_loaded"])
+        self.assertEqual(res["total_souls"], 5)
+        self.assertEqual(res["total_found"], 2)
+        self.assertEqual(res["total_missing"], 3)
+        self.assertEqual(res["unmatched_api_souls"], ["RIFT_1"])
+
+        by_area = {a["area"]: a for a in res["areas"]}
+        self.assertEqual(by_area["Wyld Woods"]["found_count"], 2)
+        self.assertEqual(by_area["Wyld Woods"]["missing_count"], 1)
+        self.assertEqual(
+            [s["name"] for s in by_area["Wyld Woods"]["missing_souls"]],
+            ["Tough Bark"],
+        )
+        self.assertEqual(by_area["Black Lagoon"]["found_count"], 0)
+        self.assertEqual(by_area["Black Lagoon"]["missing_count"], 2)
+
+        rendered = sb_opt.format_rift_checklist(res, show_found=False)
+        self.assertIn("Timecharms: 3", rendered)
+        self.assertIn("Montezuma", rendered)
+        self.assertIn("4 cats", rendered)
+        self.assertIn("Enigma Cloak", rendered)
+        self.assertIn("Tough Bark", rendered)
+        self.assertIn("-15:91:94", rendered)
+        self.assertNotIn("Woods Flower Pot", rendered)
+        self.assertIn("--show-found", rendered)
+
+        rendered_all = sb_opt.format_rift_checklist(res, show_found=True)
+        self.assertIn("Woods Flower Pot", rendered_all)
+        self.assertIn("Next to Enigma", rendered_all)
+
+        # Case-insensitive area substring filter
+        res_lagoon = sb_opt.compute_rift_checklist(
+            detail, catalog, skyblocker_coords, area="lagoon"
+        )
+        self.assertEqual([a["area"] for a in res_lagoon["areas"]], ["Black Lagoon"])
+        self.assertEqual(res_lagoon["filtered_found"], 0)
+        self.assertEqual(res_lagoon["filtered_missing"], 2)
+
+    def test_compute_rift_checklist_without_api_detail_degrades_gracefully(self):
+        catalog = self._sample_enigma_catalog()
+        res = sb_opt.compute_rift_checklist(None, catalog, {"-27:71:90"})
+        self.assertFalse(res["api_loaded"])
+        self.assertEqual(res["total_found"], 1)
+        self.assertEqual(res["total_missing"], 4)
+        rendered = sb_opt.format_rift_checklist(res)
+        self.assertIn("not loaded", rendered.lower())
+        self.assertIn("Tough Bark", rendered)
+
+
+class TestOptCli(unittest.TestCase):
+    def test_rift_checklist_cli_end_to_end_with_and_without_detail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "mc_instance"
+            cache_dir = root / "cache"
+            cfg_path = root / "config.json"
+            detail_path = root / "profile_detail.json"
+
+            sh_enigma = inst / "skyhanni" / "shrepo" / "constants" / "EnigmaSouls.json"
+            sh_enigma.parent.mkdir(parents=True, exist_ok=True)
+            sh_enigma.write_text(
+                json.dumps(
+                    {
+                        "areas": {
+                            "Wyld Woods": [
+                                {"name": "Tough Bark", "position": "-15:91:94"},
+                                {"name": "Next to Enigma", "position": "-27:71:90"},
+                                {"name": "Woods Flower Pot", "position": "-6:60:226"},
+                            ],
+                            "Black Lagoon": [
+                                {"name": "Tel Kar", "position": "-115:69:61"},
+                            ],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            sb_souls = inst / "config" / "skyblocker" / "found_enigma_souls.json"
+            sb_souls.parent.mkdir(parents=True, exist_ok=True)
+            sb_souls.write_text(
+                json.dumps({"ananaB": ["-27,71,90"]}),
+                encoding="utf-8",
+            )
+
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "ign": "TestPlayer",
+                        "uuid": "00000000000040008000000000000001",
+                        "profile": "Banana",
+                        "mc_instance_dir": str(inst),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            detail_path.write_text(
+                json.dumps(
+                    {
+                        "uuid": "00000000000040008000000000000001",
+                        "profile": "Banana",
+                        "rift": {
+                            "timecharms": 3,
+                            "enigma_souls": 2,
+                            "found_souls": ["RIFT_1", "WOODS_FLOWER_POT"],
+                            "bought_cloak": True,
+                            "motes": 12000,
+                            "lifetime_motes": 45000,
+                            "visits": 6,
+                            "montezuma_cats": 4,
+                            "montezuma_unlocked": False,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path), \
+                 mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path), \
+                 mock.patch.object(sb_opt.sb_prices, "CACHE_DIR", cache_dir), \
+                 mock.patch("urllib.request.urlopen", side_effect=AssertionError("network call not allowed")):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = sb_opt.main(["rift-checklist"])
+                self.assertEqual(rc, 0)
+                out = buf.getvalue()
+                self.assertIn("2/4", out)
+                self.assertIn("Tough Bark", out)
+                self.assertIn("Tel Kar", out)
+                self.assertIn("Timecharms: 3", out)
+
+                buf_area = io.StringIO()
+                with contextlib.redirect_stdout(buf_area):
+                    rc_area = sb_opt.main(["rift-checklist", "--area", "wyld", "--show-found"])
+                self.assertEqual(rc_area, 0)
+                out_area = buf_area.getvalue()
+                self.assertIn("Woods Flower Pot", out_area)
+                self.assertIn("Next to Enigma", out_area)
+                self.assertNotIn("Black Lagoon", out_area)
+
+                # Degrades gracefully when profile_detail.json is missing
+                detail_path.unlink()
+                buf_noapi = io.StringIO()
+                with contextlib.redirect_stdout(buf_noapi):
+                    rc_noapi = sb_opt.main(["rift-checklist"])
+                self.assertEqual(rc_noapi, 0)
+                out_noapi = buf_noapi.getvalue()
+                self.assertIn("not loaded", out_noapi.lower())
+                self.assertIn("1/4", out_noapi)
+                self.assertIn("Tough Bark", out_noapi)
+
+    def test_api_dependent_subcommands_fail_cleanly_when_detail_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing_detail = root / "missing_detail.json"
+            missing_cfg = root / "missing_cfg.json"
+            with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", missing_detail), \
+                 mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", missing_cfg):
+                for cmd in (
+                    ["missing-mp"],
+                    ["donatable-museum"],
+                    ["cheapest-minions"],
+                    ["forge-profit"],
+                ):
+                    err = io.StringIO()
+                    with contextlib.redirect_stderr(err):
+                        rc = sb_opt.main(cmd)
+                    self.assertEqual(rc, 1, msg=f"{cmd} should return 1 when detail missing")
+                    self.assertIn("sb_sync.py", err.getvalue())
 
 
 if __name__ == "__main__":
