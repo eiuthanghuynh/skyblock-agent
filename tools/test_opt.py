@@ -1004,5 +1004,426 @@ class TestDonatableMuseum(unittest.TestCase):
                 self.assertEqual(sb_opt.main(["missing-mp", "--budget", "50k"]), 0)
 
 
+class TestCheapestMinions(unittest.TestCase):
+    def _sample_minion_catalog(self) -> dict:
+        return {
+            "source": "neurepo",
+            "forge": [],
+            "minions": {
+                "COAL_GENERATOR": {
+                    1: {
+                        "id": "COAL_GENERATOR_1",
+                        "name": "Coal Minion I",
+                        "tier": 1,
+                        "inputs": [("COAL", 80), ("WOOD_PICKAXE", 1)],
+                        "requires_prev": None,
+                    },
+                    4: {
+                        "id": "COAL_GENERATOR_4",
+                        "name": "Coal Minion IV",
+                        "tier": 4,
+                        "inputs": [("COAL", 512)],
+                        "requires_prev": "COAL_GENERATOR_3",
+                    },
+                    5: {
+                        "id": "COAL_GENERATOR_5",
+                        "name": "Coal Minion V",
+                        "tier": 5,
+                        "inputs": [("ENCHANTED_COAL", 8)],
+                        "requires_prev": "COAL_GENERATOR_4",
+                    },
+                    6: {
+                        "id": "COAL_GENERATOR_6",
+                        "name": "Coal Minion VI",
+                        "tier": 6,
+                        "inputs": [("ENCHANTED_COAL", 24)],
+                        "requires_prev": "COAL_GENERATOR_5",
+                    },
+                    7: {
+                        "id": "COAL_GENERATOR_7",
+                        "name": "Coal Minion VII",
+                        "tier": 7,
+                        "inputs": [("ENCHANTED_COAL", 64)],
+                        "requires_prev": "COAL_GENERATOR_6",
+                    },
+                    # Recipe-less T12 absent from catalog, as parsed by sb_prices
+                },
+                "IRON_GENERATOR": {
+                    1: {
+                        "id": "IRON_GENERATOR_1",
+                        "name": "Iron Minion I",
+                        "tier": 1,
+                        "inputs": [("IRON_INGOT", 80), ("WOOD_PICKAXE", 1)],
+                        "requires_prev": None,
+                    },
+                    2: {
+                        "id": "IRON_GENERATOR_2",
+                        "name": "Iron Minion II",
+                        "tier": 2,
+                        "inputs": [("IRON_INGOT", 160)],
+                        "requires_prev": "IRON_GENERATOR_1",
+                    },
+                    3: {
+                        "id": "IRON_GENERATOR_3",
+                        "name": "Iron Minion III",
+                        "tier": 3,
+                        "inputs": [("IRON_INGOT", 320)],
+                        "requires_prev": "IRON_GENERATOR_2",
+                    },
+                },
+                "REDSTONE_GENERATOR": {
+                    1: {
+                        "id": "REDSTONE_GENERATOR_1",
+                        "name": "Redstone Minion I",
+                        "tier": 1,
+                        "inputs": [("REDSTONE", 80), ("WOOD_PICKAXE", 1)],
+                        "requires_prev": None,
+                    },
+                    2: {
+                        "id": "REDSTONE_GENERATOR_2",
+                        "name": "Redstone Minion II",
+                        "tier": 2,
+                        "inputs": [("REDSTONE", 160)],
+                        "requires_prev": "REDSTONE_GENERATOR_1",
+                    },
+                },
+            },
+        }
+
+    def test_cumulative_cost_marginal_slot_sum_and_prerequisite_order(self):
+        catalog = self._sample_minion_catalog()
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "COAL": {"quick_status": {"buyPrice": 5.0, "sellPrice": 4.0}},
+                "ENCHANTED_COAL": {"quick_status": {"buyPrice": 1_000.0, "sellPrice": 900.0}},
+                "IRON_INGOT": {"quick_status": {"buyPrice": 50.0, "sellPrice": 40.0}},
+                "REDSTONE": {"quick_status": {"buyPrice": 500.0, "sellPrice": 450.0}},
+            }
+        )
+        # Player already crafted COAL up to T4, IRON T0, REDSTONE T0.
+        # Need 3 unique crafts to unlock next slot.
+        # Frontier costs:
+        #   IRON T1 = 80*50 + 20 = 4,020
+        #   IRON T2 = 160*50 = 8,000
+        #   COAL T5 = 8*1000 = 8,000 (NOT including T1..T4!)
+        #   IRON T3 = 320*50 = 16,000
+        #   COAL T6 = 24*1000 = 24,000 (cumulative = 8,000 + 24,000 = 32,000)
+        #   REDSTONE T1 = 80*500 + 20 = 40,020
+        detail = {
+            "minions": {
+                "unique_crafted": 12,
+                "next_slot_at": 15,
+                "to_next_slot": 3,
+                "by_type": {"COAL": 4},
+            }
+        }
+
+        res = sb_opt.compute_cheapest_minions(detail, catalog, prices, buy_mode="instant")
+        cands = res["candidates"]
+
+        # Prerequisite ordering: T1 before T2 before T3; COAL T5 before T6 before T7
+        coal_cands = [c for c in cands if c["minion_type"] == "COAL"]
+        self.assertEqual([c["tier"] for c in coal_cands], [5, 6, 7])
+        self.assertAlmostEqual(coal_cands[0]["step_cost"], 8_000.0)
+        self.assertAlmostEqual(coal_cands[0]["cumulative_cost"], 8_000.0)
+        self.assertAlmostEqual(coal_cands[1]["step_cost"], 24_000.0)
+        self.assertAlmostEqual(coal_cands[1]["cumulative_cost"], 32_000.0)
+        self.assertAlmostEqual(coal_cands[2]["step_cost"], 64_000.0)
+        self.assertAlmostEqual(coal_cands[2]["cumulative_cost"], 96_000.0)
+
+        # Next 3 crafts for slot: IRON T1 (4,020) + COAL T5 (8,000) + IRON T2 (8,000) = 20,020
+        self.assertEqual(res["to_next_slot"], 3)
+        self.assertAlmostEqual(res["slot_total_cost"], 20_020.0)
+        self.assertEqual(len(res["slot_picks"]), 3)
+
+        # When COAL T5 and COAL T6 are both picked, T5 is NOT double-counted in slot_total_cost
+        detail_coal_only = {
+            "minions": {
+                "unique_crafted": 13,
+                "next_slot_at": 15,
+                "to_next_slot": 2,
+                "by_type": {"COAL": 4, "IRON": 3, "REDSTONE": 2},
+            }
+        }
+        res_coal = sb_opt.compute_cheapest_minions(detail_coal_only, catalog, prices)
+        self.assertEqual([(c["minion_type"], c["tier"]) for c in res_coal["slot_picks"]], [("COAL", 5), ("COAL", 6)])
+        self.assertAlmostEqual(res_coal["slot_total_cost"], 8_000.0 + 24_000.0)
+
+        # Buy mode "order" uses sellPrice from quick_status
+        res_order = sb_opt.compute_cheapest_minions(detail_coal_only, catalog, prices, buy_mode="order")
+        self.assertAlmostEqual(res_order["slot_total_cost"], 8 * 900.0 + 24 * 900.0)
+
+    def test_prerequisite_frontier_blocks_cheaper_later_tier_until_prev_bought(self):
+        # Even if T6 step cost is artificially cheaper than T5, T5 must be picked before T6
+        catalog = {
+            "source": "neurepo",
+            "forge": [],
+            "minions": {
+                "COAL_GENERATOR": {
+                    5: {
+                        "id": "COAL_GENERATOR_5",
+                        "name": "Coal Minion V",
+                        "tier": 5,
+                        "inputs": [("ENCHANTED_COAL", 10)],
+                        "requires_prev": "COAL_GENERATOR_4",
+                    },
+                    6: {
+                        "id": "COAL_GENERATOR_6",
+                        "name": "Coal Minion VI",
+                        "tier": 6,
+                        "inputs": [("ENCHANTED_COAL", 1)],
+                        "requires_prev": "COAL_GENERATOR_5",
+                    },
+                },
+                "IRON_GENERATOR": {
+                    1: {
+                        "id": "IRON_GENERATOR_1",
+                        "name": "Iron Minion I",
+                        "tier": 1,
+                        "inputs": [("IRON_INGOT", 5)],
+                        "requires_prev": None,
+                    }
+                },
+            },
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "ENCHANTED_COAL": {"quick_status": {"buyPrice": 100.0, "sellPrice": 90.0}},
+                "IRON_INGOT": {"quick_status": {"buyPrice": 100.0, "sellPrice": 90.0}},
+            }
+        )
+        detail = {
+            "minions": {
+                "unique_crafted": 14,
+                "next_slot_at": 15,
+                "to_next_slot": 2,
+                "by_type": {"COAL": 4},
+            }
+        }
+        res = sb_opt.compute_cheapest_minions(detail, catalog, prices)
+        picks = [(c["minion_type"], c["tier"]) for c in res["slot_picks"]]
+        # IRON T1 (500) first, then COAL T5 (1000) — NOT COAL T6 (100) before COAL T5!
+        self.assertEqual(picks, [("IRON", 1), ("COAL", 5)])
+        self.assertAlmostEqual(res["slot_total_cost"], 1_500.0)
+
+    def test_recipeless_t12_skipped_and_empty_catalog_diagnostic(self):
+        # T11 present, T12 has no recipe (absent or empty inputs) -> never priced at 0 coins
+        catalog = {
+            "source": "neurepo",
+            "forge": [],
+            "minions": {
+                "COAL_GENERATOR": {
+                    11: {
+                        "id": "COAL_GENERATOR_11",
+                        "name": "Coal Minion XI",
+                        "tier": 11,
+                        "inputs": [("ENCHANTED_COAL_BLOCK", 8)],
+                        "requires_prev": "COAL_GENERATOR_10",
+                    },
+                    12: {
+                        "id": "COAL_GENERATOR_12",
+                        "name": "Coal Minion XII",
+                        "tier": 12,
+                        "inputs": [],
+                        "requires_prev": "COAL_GENERATOR_11",
+                    },
+                }
+            },
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={"ENCHANTED_COAL_BLOCK": {"quick_status": {"buyPrice": 100_000.0, "sellPrice": 95_000.0}}}
+        )
+        detail = {
+            "minions": {
+                "unique_crafted": 20,
+                "next_slot_at": 30,
+                "to_next_slot": 10,
+                "by_type": {"COAL": 10},
+            }
+        }
+        res = sb_opt.compute_cheapest_minions(detail, catalog, prices)
+        self.assertEqual([(c["minion_type"], c["tier"]) for c in res["candidates"]], [("COAL", 11)])
+        self.assertTrue(all(c["step_cost"] > 0 for c in res["candidates"]))
+
+        # Empty/missing catalog["minions"] returns graceful diagnostic message
+        empty_cat = {"source": "none", "forge": [], "minions": {}}
+        res_empty = sb_opt.compute_cheapest_minions(detail, empty_cat, prices)
+        self.assertEqual(res_empty["candidates"], [])
+        self.assertTrue(res_empty["catalog_empty"])
+        self.assertTrue(res_empty["diagnostic"])
+        rendered_empty = sb_opt.format_cheapest_minions(res_empty)
+        self.assertIn("no minion recipes", rendered_empty.lower())
+
+        # CLI invocation with mocked context
+        with tempfile.TemporaryDirectory() as tmp:
+            detail_path = Path(tmp) / "detail.json"
+            cfg_path = Path(tmp) / "cfg.json"
+            detail_path.write_text(json.dumps(detail), encoding="utf-8")
+            with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path), \
+                 mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path), \
+                 mock.patch.object(sb_opt.sb_prices, "load_market_prices", return_value=prices), \
+                 mock.patch.object(sb_opt.sb_prices, "load_recipe_catalog", return_value=catalog), \
+                 mock.patch("sys.stdout"):
+                self.assertEqual(sb_opt.main(["cheapest-minions", "--top", "5"]), 0)
+
+
+class TestForgeProfit(unittest.TestCase):
+    def test_quick_forge_reduction_exact_values(self):
+        self.assertEqual(sb_opt.quick_forge_reduction(-2), 0.0)
+        self.assertEqual(sb_opt.quick_forge_reduction(0), 0.0)
+        self.assertAlmostEqual(sb_opt.quick_forge_reduction(1), 0.105)
+        self.assertAlmostEqual(sb_opt.quick_forge_reduction(10), 0.15)
+        self.assertAlmostEqual(sb_opt.quick_forge_reduction(19), 0.195)
+        self.assertAlmostEqual(sb_opt.quick_forge_reduction(20), 0.30)
+        self.assertAlmostEqual(sb_opt.quick_forge_reduction(25), 0.30)
+
+    def test_forge_profit_nodes_taxes_slots_and_filters(self):
+        catalog = {
+            "source": "neurepo",
+            "minions": {},
+            "forge": [
+                {
+                    "output_id": "REFINED_DIAMOND",
+                    "name": "Refined Diamond",
+                    "count": 1,
+                    "duration": 28800,  # 8 hours base -> 5.6 hours at QF 20 (-30%)
+                    "inputs": [("ENCHANTED_DIAMOND_BLOCK", 2)],
+                    "hotm_req": 2,
+                },
+                {
+                    "output_id": "HIGH_HOTM_DRILL",
+                    "name": "High HOTM Drill",
+                    "count": 1,
+                    "duration": 3600,  # 1 hour base -> 0.7 hours at QF 20
+                    "inputs": [("ENCHANTED_DIAMOND_BLOCK", 1)],
+                    "hotm_req": 7,
+                },
+                {
+                    "output_id": "CHEAP_FUEL",
+                    "name": "Cheap Fuel",
+                    "count": 2,
+                    "duration": 3600,  # 1 hour base
+                    "inputs": [("COAL", 10)],
+                    "hotm_req": None,
+                },
+                {
+                    "output_id": "LOSS_ITEM",
+                    "name": "Loss Item",
+                    "count": 1,
+                    "duration": 3600,
+                    "inputs": [("ENCHANTED_DIAMOND_BLOCK", 10)],
+                    "hotm_req": 2,
+                },
+                {
+                    "output_id": "UNPRICED_FORGE",
+                    "name": "Unpriced Forge",
+                    "count": 1,
+                    "duration": 3600,
+                    "inputs": [("UNKNOWN_MAT", 1)],
+                    "hotm_req": 2,
+                },
+            ],
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "ENCHANTED_DIAMOND_BLOCK": {
+                    "quick_status": {"buyPrice": 200_000.0, "sellPrice": 180_000.0}
+                },
+                "REFINED_DIAMOND": {
+                    "quick_status": {"buyPrice": 500_000.0, "sellPrice": 480_000.0}
+                },
+                "COAL": {"quick_status": {"buyPrice": 10.0, "sellPrice": 8.0}},
+                "CHEAP_FUEL": {"quick_status": {"buyPrice": 5_000.0, "sellPrice": 4_500.0}},
+                "LOSS_ITEM": {"quick_status": {"buyPrice": 100.0, "sellPrice": 90.0}},
+            },
+            ah_lbin={
+                "HIGH_HOTM_DRILL": 2_000_000.0,  # >= 1M -> 2% AH tax => 1,960,000
+            },
+        )
+
+        # HOTM 4 => 4 slots; Quick Forge Lv 10 via "forge_time" (-15% duration)
+        detail_ft = {"hotm": {"tier": 4, "nodes": {"forge_time": 10}}}
+        res = sb_opt.compute_forge_profit(detail_ft, catalog, prices)
+        self.assertEqual(res["unlocked_slots"], 4)
+        self.assertEqual(res["quick_forge_level"], 10)
+        self.assertAlmostEqual(res["quick_forge_reduction"], 0.15)
+
+        ids = [r["output_id"] for r in res["recipes"]]
+        # HIGH_HOTM_DRILL (HOTM 7 > 4), LOSS_ITEM (negative profit), UNPRICED_FORGE excluded
+        self.assertEqual(ids, ["REFINED_DIAMOND", "CHEAP_FUEL"])
+
+        rd = res["recipes"][0]
+        # input: 2 * 200,000 = 400,000; sell (offer + 1.25% BZ tax): 500,000 * 0.9875 = 493,750
+        expected_net = 500_000.0 * 0.9875 - 400_000.0
+        expected_hours = 8.0 * 0.85
+        self.assertAlmostEqual(rd["input_cost"], 400_000.0)
+        self.assertAlmostEqual(rd["sell_value"], 493_750.0)
+        self.assertAlmostEqual(rd["net_profit"], expected_net)
+        self.assertAlmostEqual(rd["adj_hours"], expected_hours)
+        self.assertAlmostEqual(rd["profit_per_hour"], expected_net / expected_hours)
+        self.assertAlmostEqual(rd["all_slots_profit_per_hour"], 4 * (expected_net / expected_hours))
+
+        # Verify "quick_forge" fallback node name increases profit_per_hour further at lv 20
+        detail_qf20 = {"hotm": {"tier": 4, "nodes": {"quick_forge": 20}}}
+        res_qf20 = sb_opt.compute_forge_profit(detail_qf20, catalog, prices)
+        rd_20 = next(r for r in res_qf20["recipes"] if r["output_id"] == "REFINED_DIAMOND")
+        self.assertAlmostEqual(rd_20["adj_hours"], 8.0 * 0.70)
+        self.assertGreater(rd_20["profit_per_hour"], rd["profit_per_hour"])
+
+        # all_tiers=True includes HIGH_HOTM_DRILL with AH 2% tax
+        res_all = sb_opt.compute_forge_profit(
+            detail_qf20, catalog, prices, all_tiers=True, buy_mode="order", sell_mode="instant"
+        )
+        drill = next(r for r in res_all["recipes"] if r["output_id"] == "HIGH_HOTM_DRILL")
+        self.assertAlmostEqual(drill["input_cost"], 180_000.0)
+        self.assertAlmostEqual(drill["sell_value"], 2_000_000.0 * 0.98)
+        self.assertAlmostEqual(drill["net_profit"], 1_960_000.0 - 180_000.0)
+
+        # min_profit & max_hours filters
+        res_min = sb_opt.compute_forge_profit(detail_ft, catalog, prices, min_profit=20_000.0)
+        self.assertEqual([r["output_id"] for r in res_min["recipes"]], ["REFINED_DIAMOND"])
+
+        res_hrs = sb_opt.compute_forge_profit(detail_ft, catalog, prices, max_hours=2.0)
+        self.assertEqual([r["output_id"] for r in res_hrs["recipes"]], ["CHEAP_FUEL"])
+
+        rendered = sb_opt.format_forge_profit(res)
+        self.assertIn("Refined Diamond", rendered)
+        self.assertIn("4", rendered)
+
+        # Empty catalog diagnostic & CLI check
+        res_empty = sb_opt.compute_forge_profit(detail_ft, {"forge": [], "minions": {}}, prices)
+        self.assertTrue(res_empty["catalog_empty"])
+        self.assertIn("no forge recipes", sb_opt.format_forge_profit(res_empty).lower())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            detail_path = Path(tmp) / "detail.json"
+            cfg_path = Path(tmp) / "cfg.json"
+            detail_path.write_text(json.dumps(detail_ft), encoding="utf-8")
+            with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path), \
+                 mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path), \
+                 mock.patch.object(sb_opt.sb_prices, "load_market_prices", return_value=prices), \
+                 mock.patch.object(sb_opt.sb_prices, "load_recipe_catalog", return_value=catalog), \
+                 mock.patch("sys.stdout"):
+                self.assertEqual(
+                    sb_opt.main(
+                        [
+                            "forge-profit",
+                            "--top",
+                            "10",
+                            "--buy-mode",
+                            "order",
+                            "--sell-mode",
+                            "instant",
+                            "--min-profit",
+                            "1k",
+                            "--max-hours",
+                            "10",
+                            "--all-tiers",
+                        ]
+                    ),
+                    0,
+                )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

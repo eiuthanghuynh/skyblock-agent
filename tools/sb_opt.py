@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""SkyBlock Phase 2 optimizers: missing-mp and donatable-museum (with CLI scaffold)."""
+"""SkyBlock Phase 2 optimizers: missing-mp, donatable-museum, cheapest-minions, and forge-profit."""
 
 import argparse
 from collections import deque
+import heapq
 import json
 from pathlib import Path
 import re
@@ -622,6 +623,364 @@ def format_donatable_museum(result: dict) -> str:
     return "\n".join(lines)
 
 
+def _price_inputs(
+    inputs: list[tuple[str, int]],
+    prices: sb_prices.MarketPrices,
+    buy_mode: str,
+) -> float | None:
+    """Return total buy cost for an ingredient list, or None if any item is unpriced."""
+    total = 0.0
+    for item_id, qty in inputs:
+        unit_cost, _src = prices.buy_price(item_id, mode=buy_mode)
+        if unit_cost is None:
+            return None
+        total += float(unit_cost) * int(qty)
+    return total
+
+
+def _minion_base_type(minion_key: str) -> str:
+    key = str(minion_key).upper()
+    return key[:-10] if key.endswith("_GENERATOR") else key
+
+
+def compute_cheapest_minions(
+    detail: dict,
+    catalog: dict,
+    prices: sb_prices.MarketPrices,
+    *,
+    buy_mode: str = "instant",
+    top: int | None = None,
+) -> dict:
+    """Rank next uncrafted minion tiers globally by marginal step cost while respecting prerequisites."""
+    minions_info = detail.get("minions") or {}
+    unique_crafted = int(minions_info.get("unique_crafted") or 0)
+    next_slot_at = minions_info.get("next_slot_at")
+    to_next_slot = int(minions_info.get("to_next_slot") or 0)
+
+    by_type_norm: dict[str, int] = {}
+    for raw_k, raw_v in (minions_info.get("by_type") or {}).items():
+        base = _minion_base_type(raw_k)
+        tier_val = int(raw_v or 0)
+        if tier_val > by_type_norm.get(base, 0):
+            by_type_norm[base] = tier_val
+
+    minions_catalog = (catalog or {}).get("minions") or {}
+    chains: list[list[dict]] = []
+    for cat_key in sorted(minions_catalog):
+        tiers_map = minions_catalog.get(cat_key)
+        if not isinstance(tiers_map, dict) or not tiers_map:
+            continue
+        base_type = _minion_base_type(cat_key)
+        current_max = by_type_norm.get(base_type, 0)
+        prev_tier = current_max
+        cum_cost = 0.0
+        chain: list[dict] = []
+
+        for tier in sorted(tiers_map):
+            if tier <= current_max:
+                continue
+            entry = tiers_map[tier]
+            if not isinstance(entry, dict):
+                break
+            if tier != prev_tier + 1 and entry.get("requires_prev") is not None:
+                break
+            inputs = list(entry.get("inputs") or [])
+            if not inputs:
+                break
+            step_cost = _price_inputs(inputs, prices, buy_mode)
+            if step_cost is None:
+                break
+            cum_cost += step_cost
+            chain.append(
+                {
+                    "id": str(entry.get("id") or f"{cat_key}_{tier}"),
+                    "name": str(entry.get("name") or f"{base_type} T{tier}"),
+                    "minion_type": base_type,
+                    "catalog_key": str(cat_key),
+                    "tier": int(tier),
+                    "current_tier": current_max,
+                    "step_cost": step_cost,
+                    "cumulative_cost": cum_cost,
+                    "inputs": inputs,
+                    "in_next_slot": False,
+                }
+            )
+            prev_tier = tier
+
+        if chain:
+            chains.append(chain)
+
+    heap: list[tuple[float, str, int, int, int]] = []
+    for chain_idx, chain in enumerate(chains):
+        first = chain[0]
+        heapq.heappush(
+            heap,
+            (first["step_cost"], first["minion_type"], first["tier"], chain_idx, 0),
+        )
+
+    ranked: list[dict] = []
+    while heap:
+        _cost, _mtype, _tier, chain_idx, pos = heapq.heappop(heap)
+        item = chains[chain_idx][pos]
+        ranked.append(item)
+        nxt_pos = pos + 1
+        if nxt_pos < len(chains[chain_idx]):
+            nxt = chains[chain_idx][nxt_pos]
+            heapq.heappush(
+                heap,
+                (nxt["step_cost"], nxt["minion_type"], nxt["tier"], chain_idx, nxt_pos),
+            )
+
+    slot_craftable_count = min(to_next_slot, len(ranked)) if to_next_slot > 0 else 0
+    for idx in range(slot_craftable_count):
+        ranked[idx]["in_next_slot"] = True
+    slot_picks = ranked[:slot_craftable_count]
+
+    if to_next_slot <= 0:
+        slot_total_cost: float | None = 0.0
+    elif slot_craftable_count == 0:
+        slot_total_cost = None
+    else:
+        slot_total_cost = sum(c["step_cost"] for c in slot_picks)
+
+    displayed = ranked[:top] if top is not None and top > 0 else ranked
+
+    catalog_empty = not bool(minions_catalog)
+    diagnostic: str | None = None
+    if catalog_empty:
+        diagnostic = (
+            "No minion recipes found in catalog (configure local Minecraft mod repo or run with local item data)."
+        )
+    elif not ranked:
+        diagnostic = "No uncrafted minion tiers with complete recipe pricing remain."
+
+    return {
+        "unique_crafted": unique_crafted,
+        "next_slot_at": next_slot_at,
+        "to_next_slot": to_next_slot,
+        "slot_craftable_count": slot_craftable_count,
+        "slot_total_cost": slot_total_cost,
+        "slot_picks": slot_picks,
+        "candidates": displayed,
+        "total_candidates": len(ranked),
+        "buy_mode": buy_mode,
+        "top": top,
+        "catalog_empty": catalog_empty,
+        "diagnostic": diagnostic,
+        "stale_sources": list(prices.stale_sources),
+    }
+
+
+def format_cheapest_minions(result: dict) -> str:
+    """Format compute_cheapest_minions output as a scannable CLI report."""
+    next_slot_at = result.get("next_slot_at")
+    to_next = int(result.get("to_next_slot") or 0)
+    slot_label = (
+        f"next slot at {next_slot_at} ({to_next} crafts needed)"
+        if next_slot_at is not None
+        else "max slot threshold reached"
+    )
+    lines = [
+        f"Cheapest Minion Crafts (unique crafted: {result.get('unique_crafted', 0)}, {slot_label}, buy_mode={result.get('buy_mode', 'instant')})"
+    ]
+    if result.get("stale_sources"):
+        lines.append(
+            f"[!] Stale price cache fallback used for: {', '.join(result['stale_sources'])}"
+        )
+
+    if result.get("diagnostic"):
+        lines.append(result["diagnostic"])
+        return "\n".join(lines)
+
+    if to_next > 0:
+        covered = result.get("slot_craftable_count", 0)
+        total_cost = sb_prices.fmt_coins(result.get("slot_total_cost"))
+        suffix = f" ({covered}/{to_next} craftable)" if covered < to_next else ""
+        lines.append(f"Total cost for next {to_next} crafts{suffix}: {total_cost}")
+
+    cands = result.get("candidates") or []
+    lines.append(f"Ranked Minion Tiers ({len(cands)} shown of {result.get('total_candidates', len(cands))}):")
+    lines.append(
+        f"  {'Minion':<24} {'Tier':>4} {'Step Cost':>11} {'Cum Cost':>11} {'Slot':>5}  Materials"
+    )
+    for cand in cands:
+        mats = ", ".join(f"{qty}x {item_id}" for item_id, qty in cand["inputs"])
+        if len(mats) > 48:
+            mats = mats[:45] + "..."
+        slot_mark = "*" if cand.get("in_next_slot") else ""
+        name = cand["name"]
+        if len(name) > 24:
+            name = name[:21] + "..."
+        lines.append(
+            f"  {name:<24} {cand['tier']:>4} "
+            f"{sb_prices.fmt_coins(cand['step_cost']):>11} "
+            f"{sb_prices.fmt_coins(cand['cumulative_cost']):>11} "
+            f"{slot_mark:>5}  {mats}"
+        )
+    total_cands = result.get("total_candidates", len(cands))
+    if total_cands > len(cands):
+        lines.append(
+            f"  ... ({total_cands - len(cands)} more; use --top {total_cands} to view all)"
+        )
+    return "\n".join(lines)
+
+
+def quick_forge_reduction(level: int) -> float:
+    """Return official SkyBlock Quick Forge duration reduction fraction (0.0 to 0.30)."""
+    lvl = int(level or 0)
+    if lvl <= 0:
+        return 0.0
+    if lvl >= 20:
+        return 0.30
+    return (10.0 + 0.5 * lvl) / 100.0
+
+
+def compute_forge_profit(
+    detail: dict,
+    catalog: dict,
+    prices: sb_prices.MarketPrices,
+    *,
+    buy_mode: str = "instant",
+    sell_mode: str = "offer",
+    min_profit: float = 0.0,
+    max_hours: float = 0.0,
+    all_tiers: bool = False,
+) -> dict:
+    """Rank Forge recipes by after-tax coins/hour adjusted for Quick Forge and HOTM slots."""
+    hotm = detail.get("hotm") or {}
+    hotm_tier = int(hotm.get("tier") or 0)
+    nodes = hotm.get("nodes") or {}
+    qf_level = int(nodes.get("forge_time") or nodes.get("quick_forge") or 0)
+    reduction = quick_forge_reduction(qf_level)
+    unlocked_slots = sb_sync.FORGE_SLOTS_BY_HOTM.get(
+        hotm_tier, 7 if hotm_tier >= 7 else 0
+    )
+
+    forge_catalog = (catalog or {}).get("forge") or []
+    recipes: list[dict] = []
+
+    for rec in forge_catalog:
+        if not isinstance(rec, dict):
+            continue
+        hotm_req = rec.get("hotm_req")
+        if not all_tiers and hotm_req is not None and int(hotm_req) > hotm_tier:
+            continue
+        duration = int(rec.get("duration") or 0)
+        if duration <= 0:
+            continue
+        adj_seconds = duration * (1.0 - reduction)
+        adj_hours = adj_seconds / 3600.0
+        if max_hours and max_hours > 0 and adj_hours > max_hours:
+            continue
+
+        inputs = list(rec.get("inputs") or [])
+        input_cost = _price_inputs(inputs, prices, buy_mode)
+        if input_cost is None:
+            continue
+
+        output_id = str(rec.get("output_id") or "")
+        count = int(rec.get("count") or 1)
+        unit_sell, sell_source = prices.sell_price(
+            output_id, mode=sell_mode, apply_tax=True
+        )
+        if unit_sell is None:
+            continue
+
+        sell_value = float(unit_sell) * count
+        net_profit = sell_value - input_cost
+        if net_profit < min_profit:
+            continue
+
+        profit_per_hour = net_profit / adj_hours
+        recipes.append(
+            {
+                "output_id": output_id,
+                "name": str(rec.get("name") or output_id),
+                "count": count,
+                "hotm_req": int(hotm_req) if hotm_req is not None else None,
+                "base_duration": duration,
+                "adj_duration": adj_seconds,
+                "base_hours": duration / 3600.0,
+                "adj_hours": adj_hours,
+                "input_cost": input_cost,
+                "sell_value": sell_value,
+                "sell_source": sell_source,
+                "net_profit": net_profit,
+                "profit_per_hour": profit_per_hour,
+                "all_slots_profit_per_hour": profit_per_hour * unlocked_slots,
+                "inputs": inputs,
+            }
+        )
+
+    recipes.sort(key=lambda r: (-r["profit_per_hour"], -r["net_profit"], r["output_id"]))
+
+    catalog_empty = not bool(forge_catalog)
+    diagnostic: str | None = None
+    if catalog_empty:
+        diagnostic = (
+            "No Forge recipes found in catalog (configure local Minecraft mod repo or run with local item data)."
+        )
+    elif not recipes:
+        diagnostic = "No Forge recipes matched your current HOTM/profit/time filters."
+
+    return {
+        "hotm_tier": hotm_tier,
+        "quick_forge_level": qf_level,
+        "quick_forge_reduction": reduction,
+        "unlocked_slots": unlocked_slots,
+        "buy_mode": buy_mode,
+        "sell_mode": sell_mode,
+        "min_profit": float(min_profit),
+        "max_hours": float(max_hours),
+        "all_tiers": bool(all_tiers),
+        "recipes": recipes,
+        "catalog_empty": catalog_empty,
+        "diagnostic": diagnostic,
+        "stale_sources": list(prices.stale_sources),
+    }
+
+
+def format_forge_profit(result: dict, top: int = 15) -> str:
+    """Format compute_forge_profit output as a scannable CLI report."""
+    slots = int(result.get("unlocked_slots") or 0)
+    qf_lvl = int(result.get("quick_forge_level") or 0)
+    red_pct = float(result.get("quick_forge_reduction") or 0.0) * 100.0
+    lines = [
+        f"Forge Profit Rankings (HOTM {result.get('hotm_tier', 0)}, slots: {slots}, "
+        f"Quick Forge Lv {qf_lvl} [-{red_pct:.1f}%], buy={result.get('buy_mode', 'instant')}, sell={result.get('sell_mode', 'offer')})"
+    ]
+    if result.get("stale_sources"):
+        lines.append(
+            f"[!] Stale price cache fallback used for: {', '.join(result['stale_sources'])}"
+        )
+
+    if result.get("diagnostic"):
+        lines.append(result["diagnostic"])
+        return "\n".join(lines)
+
+    recipes = result.get("recipes") or []
+    shown = recipes[:top] if top and top > 0 else recipes
+    lines.append(f"Profitable Recipes ({len(shown)} shown of {len(recipes)}):")
+    lines.append(
+        f"  {'Item':<26} {'HOTM':>4} {'Time':>7} {'Cost':>10} {'Net':>10} {'Profit/hr':>10} {'All-Slots/hr':>12}"
+    )
+    for rec in shown:
+        name = rec["name"]
+        if len(name) > 26:
+            name = name[:23] + "..."
+        req_str = f"T{rec['hotm_req']}" if rec.get("hotm_req") is not None else "-"
+        lines.append(
+            f"  {name:<26} {req_str:>4} {rec['adj_hours']:>6.2f}h "
+            f"{sb_prices.fmt_coins(rec['input_cost']):>10} "
+            f"{sb_prices.fmt_coins(rec['net_profit']):>10} "
+            f"{sb_prices.fmt_coins(rec['profit_per_hour']):>10} "
+            f"{sb_prices.fmt_coins(rec['all_slots_profit_per_hour']):>12}"
+        )
+    if len(recipes) > len(shown):
+        lines.append(f"  ... ({len(recipes) - len(shown)} more; use --top {len(recipes)} to view all)")
+    return "\n".join(lines)
+
+
 def _load_runtime_context(refresh: bool = False) -> tuple[dict | None, dict, sb_prices.MarketPrices, list[dict], Path | None]:
     cfg: dict = {}
     if sb_sync.CONFIG_PATH.exists():
@@ -656,7 +1015,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     parser = argparse.ArgumentParser(
-        description="Hypixel SkyBlock optimizers (missing-mp, donatable-museum)."
+        description="Hypixel SkyBlock optimizers (missing-mp, donatable-museum, cheapest-minions, forge-profit)."
     )
     parser.add_argument(
         "--refresh",
@@ -711,6 +1070,55 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also scan currently equipped armor and equipment slots",
     )
+
+    p_min = sub.add_parser(
+        "cheapest-minions",
+        parents=[common],
+        help="Rank cheapest next uncrafted minion tiers toward the next minion slot",
+    )
+    p_min.add_argument("--top", type=int, default=15, help="Max ranked minion tiers to display (default 15)")
+    p_min.add_argument(
+        "--buy-mode",
+        choices=("instant", "order"),
+        default="instant",
+        help="Bazaar buy pricing mode (default instant)",
+    )
+
+    p_forge = sub.add_parser(
+        "forge-profit",
+        parents=[common],
+        help="Rank Forge recipes by after-tax coins per hour with Quick Forge adjustment",
+    )
+    p_forge.add_argument("--top", type=int, default=15, help="Max recipes to display (default 15)")
+    p_forge.add_argument(
+        "--buy-mode",
+        choices=("instant", "order"),
+        default="instant",
+        help="Bazaar buy pricing mode for ingredients (default instant)",
+    )
+    p_forge.add_argument(
+        "--sell-mode",
+        choices=("instant", "offer"),
+        default="offer",
+        help="Bazaar sell pricing mode for outputs (default offer)",
+    )
+    p_forge.add_argument(
+        "--min-profit",
+        type=_parse_coins,
+        default=0.0,
+        help="Minimum net profit per forge (supports k/M/B suffixes, default 0)",
+    )
+    p_forge.add_argument(
+        "--max-hours",
+        type=float,
+        default=0.0,
+        help="Maximum Quick-Forge adjusted duration in hours (0 = no limit)",
+    )
+    p_forge.add_argument(
+        "--all-tiers",
+        action="store_true",
+        help="Include recipes requiring a higher HOTM tier than currently unlocked",
+    )
     return parser
 
 
@@ -727,9 +1135,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    items_by_id = sb_prices.load_hypixel_items(refresh=refresh)
-
     if args.command == "missing-mp":
+        items_by_id = sb_prices.load_hypixel_items(refresh=refresh)
         neu_misc = sb_prices.load_neu_misc(instance_dir, refresh=refresh)
         res = compute_missing_mp(
             detail,
@@ -745,6 +1152,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "donatable-museum":
+        items_by_id = sb_prices.load_hypixel_items(refresh=refresh)
         res = compute_donatable_museum(
             detail,
             items_by_id,
@@ -755,6 +1163,33 @@ def main(argv: list[str] | None = None) -> int:
             include_equipped=args.include_equipped,
         )
         print(format_donatable_museum(res))
+        return 0
+
+    if args.command == "cheapest-minions":
+        catalog = sb_prices.load_recipe_catalog(instance_dir, refresh=refresh)
+        res = compute_cheapest_minions(
+            detail,
+            catalog,
+            prices,
+            buy_mode=args.buy_mode,
+            top=args.top,
+        )
+        print(format_cheapest_minions(res))
+        return 0
+
+    if args.command == "forge-profit":
+        catalog = sb_prices.load_recipe_catalog(instance_dir, refresh=refresh)
+        res = compute_forge_profit(
+            detail,
+            catalog,
+            prices,
+            buy_mode=args.buy_mode,
+            sell_mode=args.sell_mode,
+            min_profit=args.min_profit,
+            max_hours=args.max_hours,
+            all_tiers=args.all_tiers,
+        )
+        print(format_forge_profit(res, top=args.top))
         return 0
 
     return 1
