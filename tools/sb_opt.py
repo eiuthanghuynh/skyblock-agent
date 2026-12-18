@@ -224,6 +224,7 @@ def compute_missing_mp(
             soulbound_all.append(
                 {
                     "id": item_id,
+                    "family_id": fam,
                     "name": name,
                     "tier": tier,
                     "target_mp": target_mp,
@@ -241,6 +242,7 @@ def compute_missing_mp(
             soulbound_all.append(
                 {
                     "id": item_id,
+                    "family_id": fam,
                     "name": name,
                     "tier": tier,
                     "target_mp": target_mp,
@@ -256,6 +258,7 @@ def compute_missing_mp(
         buyable_all.append(
             {
                 "id": item_id,
+                "family_id": fam,
                 "name": name,
                 "tier": tier,
                 "target_mp": target_mp,
@@ -270,16 +273,18 @@ def compute_missing_mp(
 
     buyable_all.sort(key=lambda c: (c["coins_per_mp"], c["cost"], c["id"]))
 
-    if budget is not None:
-        selected: list[dict] = []
-        spent = 0.0
-        for cand in buyable_all:
-            if spent + cand["cost"] <= budget:
-                selected.append(cand)
-                spent += cand["cost"]
-        buyable = selected
-    else:
-        buyable = buyable_all
+    buyable: list[dict] = []
+    seen_families: set[str] = set()
+    spent = 0.0
+    for cand in buyable_all:
+        fam = cand["family_id"]
+        if fam in seen_families:
+            continue
+        if budget is not None and spent + cand["cost"] > budget:
+            continue
+        buyable.append(cand)
+        seen_families.add(fam)
+        spent += cand["cost"]
 
     soulbound_all.sort(key=lambda c: (-c["delta_mp"], c["id"]))
     soulbound = soulbound_all if include_soulbound else []

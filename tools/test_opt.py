@@ -652,6 +652,53 @@ class TestMissingMp(unittest.TestCase):
         self.assertIn("RIFT_PRISM", rendered)
         self.assertIn("stale", rendered.lower())
 
+    def test_unowned_family_dedup_and_budget_no_double_counting(self):
+        items = _sample_items_for_mp()
+        neu_misc = _sample_neu_misc()
+        prices = sb_prices.MarketPrices(
+            ah_lbin={
+                "BAT_TALISMAN": 16_000.0,  # +8 MP => 2k/MP
+                "BAT_RING": 60_000.0,      # +12 MP => 5k/MP
+                "BAT_ARTIFACT": 160_000.0, # +16 MP => 10k/MP
+                "SPEED_TALISMAN": 30_000.0,  # +3 MP => 10k/MP
+            }
+        )
+        detail = {
+            "gear": {
+                "talisman_bag": [],
+                "inventory": [],
+                "ender_chest": [],
+                "personal_vault": [],
+                "backpacks": {},
+            }
+        }
+
+        # 1. Without budget: at most one tier from BAT family and no double-counted MP
+        res_all = sb_opt.compute_missing_mp(detail, items, neu_misc, prices)
+        bat_cands_all = [c for c in res_all["buyable"] if c["id"].startswith("BAT_")]
+        self.assertEqual(len(bat_cands_all), 1)
+        self.assertEqual(bat_cands_all[0]["id"], "BAT_TALISMAN")
+        self.assertEqual(bat_cands_all[0]["family_id"], res_all["buyable"][0]["family_id"])
+        self.assertEqual(
+            res_all["total_buyable_mp"],
+            sum(c["delta_mp"] for c in res_all["buyable"]),
+        )
+        self.assertEqual(res_all["total_buyable_mp"], 8 + 3)
+
+        # 2. With budget: never buys two tiers of BAT family even when both fit in 100k
+        res_budget = sb_opt.compute_missing_mp(
+            detail, items, neu_misc, prices, budget=100_000.0
+        )
+        bat_cands_budget = [c for c in res_budget["buyable"] if c["id"].startswith("BAT_")]
+        self.assertEqual(len(bat_cands_budget), 1)
+        self.assertEqual(bat_cands_budget[0]["id"], "BAT_TALISMAN")
+        self.assertLessEqual(res_budget["total_buyable_cost"], 100_000.0)
+        self.assertEqual(
+            res_budget["total_buyable_mp"],
+            sum(c["delta_mp"] for c in res_budget["buyable"]),
+        )
+        self.assertEqual(res_budget["total_buyable_mp"], 8 + 3)
+
 
 def _sample_items_for_museum() -> dict[str, dict]:
     return {
