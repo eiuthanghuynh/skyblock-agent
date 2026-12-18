@@ -1,0 +1,1119 @@
+#!/usr/bin/env python3
+"""Unit tests for the local telemetry pipeline (sb_ledger.py and upcoming local modules)."""
+
+import contextlib
+import datetime
+import gzip
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import mc_local  # noqa: E402
+import sb_inspect  # noqa: E402
+import sb_ledger  # noqa: E402
+import sb_watch  # noqa: E402
+
+
+class TestLedger(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmp.name) / "data" / "ledger.db"
+        self.conn = sb_ledger.init_db(self.db_path)
+
+    def tearDown(self):
+        self.conn.close()
+        self._tmp.cleanup()
+
+    def test_init_db_wal_and_schema(self):
+        self.assertTrue(self.db_path.exists())
+        mode = self.conn.execute("PRAGMA journal_mode;").fetchone()[0]
+        timeout = self.conn.execute("PRAGMA busy_timeout;").fetchone()[0]
+        self.assertEqual(str(mode).lower(), "wal")
+        self.assertEqual(int(timeout), 5000)
+
+        tables = {
+            row[0]
+            for row in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        self.assertTrue({"events", "ingested_files", "watcher_state", "snapshots"}.issubset(tables))
+
+    def test_idempotent_insert_and_distinct_same_second_occurrences(self):
+        ts = "2026-12-18T13:33:19Z"
+        day = "2026-12-18"
+        batch = [
+            {
+                "profile_name": "Banana",
+                "utc_ts": ts,
+                "utc_day": day,
+                "event_type": "hotf_starlyn_daily",
+                "detail": "+1,200 HOTF Exp (Daily Bonus)",
+                "source_file": "latest.log",
+                "occurrence_idx": 0,
+            },
+            {
+                "profile_name": "Banana",
+                "utc_ts": ts,
+                "utc_day": day,
+                "event_type": "hotf_starlyn_daily",
+                "detail": "+1,200 HOTF Exp (Daily Bonus)",
+                "source_file": "latest.log",
+                "occurrence_idx": 1,
+            },
+        ]
+        self.assertEqual(sb_ledger.insert_events(self.conn, batch), 2)
+        self.assertEqual(sb_ledger.insert_events(self.conn, batch), 0)
+
+        now_utc = datetime.datetime(2026, 12, 18, 14, 15, 0, tzinfo=datetime.timezone.utc)
+        summary = sb_ledger.get_daily_summary(self.conn, "Banana", now_utc=now_utc)
+        self.assertEqual(summary["utc_day"], "2026-12-18")
+        self.assertEqual(summary["hotf_starlyn_daily"], 2)
+        self.assertEqual(summary["reset_in_minutes"], 9 * 60 + 45)
+        self.assertEqual(summary["reset_in_str"], "9h 45m")
+        self.assertEqual(len(summary["events_today"]), 2)
+
+    def test_profile_isolation_and_kings_met(self):
+        day = "2026-12-18"
+        events = [
+            {
+                "profile_name": "Banana",
+                "utc_ts": f"{day}T10:0{i}:00Z",
+                "utc_day": day,
+                "event_type": "hotm_commission",
+                "detail": f"Commission {i}",
+                "source_file": "latest.log",
+                "occurrence_idx": 0,
+            }
+            for i in range(4)
+        ] + [
+            {
+                "profile_name": "Bingo",
+                "utc_ts": f"{day}T11:0{i}:00Z",
+                "utc_day": day,
+                "event_type": "hotm_commission",
+                "detail": f"Bingo Commission {i}",
+                "source_file": "latest.log",
+                "occurrence_idx": 0,
+            }
+            for i in range(2)
+        ] + [
+            {
+                "profile_name": "Banana",
+                "utc_ts": f"{day}T10:30:00Z",
+                "utc_day": day,
+                "event_type": "king_talked",
+                "detail": "5/7",
+                "source_file": "latest.log",
+                "occurrence_idx": 0,
+            }
+        ]
+        self.assertEqual(sb_ledger.insert_events(self.conn, events), 7)
+
+        now_utc = datetime.datetime(2026, 12, 18, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        banana = sb_ledger.get_daily_summary(self.conn, "Banana", now_utc=now_utc)
+        bingo = sb_ledger.get_daily_summary(self.conn, "Bingo", now_utc=now_utc)
+        self.assertEqual(banana["hotm_commissions"], 4)
+        self.assertEqual(bingo["hotm_commissions"], 2)
+        self.assertEqual(sb_ledger.get_kings_met(self.conn, "Banana"), 5)
+        self.assertEqual(sb_ledger.get_kings_met(self.conn, "Bingo"), 0)
+
+    def test_snapshot_hourly_upsert_and_velocity(self):
+        t0 = datetime.datetime(2026, 12, 16, 10, 10, 0, tzinfo=datetime.timezone.utc)
+        t0_same_hour = datetime.datetime(2026, 12, 16, 10, 45, 0, tzinfo=datetime.timezone.utc)
+        t1 = datetime.datetime(2026, 12, 18, 10, 45, 0, tzinfo=datetime.timezone.utc)
+
+        sb_ledger.record_snapshot(
+            self.conn,
+            "Banana",
+            {"sb_level": 50.0, "total_cash": 1_000_000, "mp": 200, "hotm_xp": 70_000},
+            now_utc=t0,
+        )
+        sb_ledger.record_snapshot(
+            self.conn,
+            "Banana",
+            {
+                "leveling": {"sb_level": 51.0, "skill_avg": 20.5},
+                "economy": {"total_cash": 2_000_000},
+                "combat": {"mp": 210, "catacombs_xp": 5000.0},
+                "hotm": {
+                    "xp": 75_000,
+                    "mithril_powder": {"total": 100_000},
+                    "gemstone_powder": {"total": 5_000},
+                },
+                "hotf": {"xp": 15_000},
+                "museum": {"items_count": 12},
+                "minions": {"unique_crafted": 40},
+            },
+            now_utc=t0_same_hour,
+        )
+        count_after_same_hour = self.conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0]
+        self.assertEqual(count_after_same_hour, 1)
+
+        sb_ledger.record_snapshot(
+            self.conn,
+            "Banana",
+            {"sb_level": 53.0, "total_cash": 5_000_000, "mp": 225, "hotm_xp": 85_000},
+            now_utc=t1,
+        )
+
+        vel = sb_ledger.get_velocity(self.conn, "Banana", days=7, now_utc=t1)
+        self.assertEqual(vel["sample_count"], 2)
+        self.assertAlmostEqual(vel["span_hours"], 48.0, places=2)
+        self.assertAlmostEqual(vel["delta_sb_level"], 2.0, places=2)
+        self.assertAlmostEqual(vel["delta_cash"], 3_000_000.0, places=2)
+        self.assertEqual(vel["delta_mp"], 15)
+        self.assertAlmostEqual(vel["delta_hotm_xp"], 10_000.0, places=1)
+        self.assertAlmostEqual(vel["hotm_xp_per_day"], 5_000.0, places=1)
+        self.assertEqual(vel["next_hotm_tier"], 5)
+        self.assertAlmostEqual(vel["eta_days_next_hotm"], 2.4, places=2)
+
+    def test_ingested_files_and_watcher_state(self):
+        self.assertFalse(sb_ledger.is_file_ingested(self.conn, "2026-12-18-1.log.gz", 1024, 1700000000.0))
+        sb_ledger.mark_file_ingested(self.conn, "2026-12-18-1.log.gz", 1024, 1700000000.0)
+        self.assertTrue(sb_ledger.is_file_ingested(self.conn, "2026-12-18-1.log.gz", 1024, 1700000000.0))
+        self.assertFalse(sb_ledger.is_file_ingested(self.conn, "2026-12-18-1.log.gz", 2048, 1700000000.0))
+
+        self.assertIsNone(sb_ledger.get_state(self.conn, "last_heartbeat_utc"))
+        self.assertEqual(sb_ledger.get_state(self.conn, "missing", "fallback"), "fallback")
+        sb_ledger.set_state(self.conn, "last_heartbeat_utc", "2026-12-18T12:00:00Z")
+        self.assertEqual(sb_ledger.get_state(self.conn, "last_heartbeat_utc"), "2026-12-18T12:00:00Z")
+
+    def test_daily_summary_rift_experiments_and_history(self):
+        events = [
+            {
+                "profile_name": "Banana",
+                "utc_ts": "2026-12-17T23:30:00Z",
+                "utc_day": "2026-12-17",
+                "event_type": "rift_infusion_consumed",
+                "detail": "consumed",
+                "source_file": "2026-12-17-1.log.gz",
+                "occurrence_idx": 0,
+            },
+            {
+                "profile_name": "Banana",
+                "utc_ts": "2026-12-17T23:45:00Z",
+                "utc_day": "2026-12-17",
+                "event_type": "sb_level_up",
+                "detail": "145",
+                "source_file": "2026-12-17-1.log.gz",
+                "occurrence_idx": 0,
+            },
+            {
+                "profile_name": "Banana",
+                "utc_ts": "2026-12-18T01:00:00Z",
+                "utc_day": "2026-12-18",
+                "event_type": "experiment_superpairs",
+                "detail": "Superpairs",
+                "source_file": "latest.log",
+                "occurrence_idx": 0,
+            },
+            {
+                "profile_name": "Banana",
+                "utc_ts": "2026-12-18T01:01:00Z",
+                "utc_day": "2026-12-18",
+                "event_type": "experiment_addon",
+                "detail": "Chronomatron",
+                "source_file": "latest.log",
+                "occurrence_idx": 0,
+            },
+            {
+                "profile_name": "Banana",
+                "utc_ts": "2026-12-18T01:05:00Z",
+                "utc_day": "2026-12-18",
+                "event_type": "fetchur_done",
+                "detail": "Fetchur",
+                "source_file": "latest.log",
+                "occurrence_idx": 0,
+            },
+            {
+                "profile_name": "Banana",
+                "utc_ts": "2026-12-18T01:06:00Z",
+                "utc_day": "2026-12-18",
+                "event_type": "puzzler_done",
+                "detail": "Puzzler",
+                "source_file": "latest.log",
+                "occurrence_idx": 0,
+            },
+        ]
+        sb_ledger.insert_events(self.conn, events)
+        now_utc = datetime.datetime(2026, 12, 18, 2, 0, 0, tzinfo=datetime.timezone.utc)
+        summary = sb_ledger.get_daily_summary(self.conn, "Banana", now_utc=now_utc)
+        self.assertEqual(summary["experiments_superpairs"], 1)
+        self.assertEqual(summary["experiments_addon"], 1)
+        self.assertEqual(summary["rift_infusions"], 0)
+        self.assertEqual(summary["last_rift_utc"], "2026-12-17T23:30:00Z")
+        self.assertEqual(summary["last_rift_ago_str"], "2h 30m ago")
+        self.assertTrue(summary["fetchur_done"])
+        self.assertTrue(summary["puzzler_done"])
+
+        history = sb_ledger.get_history(self.conn, "Banana", days=7, now_utc=now_utc)
+        self.assertEqual(len(history), 2)
+        by_day = {row["utc_day"]: row for row in history}
+        self.assertEqual(by_day["2026-12-17"]["rift_infusions"], 1)
+        self.assertIn("SB Level 145", by_day["2026-12-17"]["milestones"])
+        self.assertEqual(by_day["2026-12-18"]["experiments_superpairs"], 1)
+        self.assertTrue(by_day["2026-12-18"]["fetchur_done"])
+
+
+class TestMcLocal(unittest.TestCase):
+    GMT7 = datetime.timezone(datetime.timedelta(hours=7))
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmp.name)
+        self.db_path = self.tmp_path / "data" / "ledger.db"
+        self.conn = sb_ledger.init_db(self.db_path)
+
+    def tearDown(self):
+        self.conn.close()
+        self._tmp.cleanup()
+
+    def test_utc_bucket_early_morning_gmt7(self):
+        lines = [
+            "[01:07:02] [Render thread/INFO]: [CHAT] LAVA SPRINGS MITHRIL Commission Complete! Visit the King to claim your rewards!",
+            "[20:33:19] [Render thread/INFO]: [CHAT] TITANIUM MINER Commission Complete! Visit the King to claim your rewards!",
+        ]
+        events, prof = mc_local.parse_chat_lines(
+            lines,
+            base_local_date=datetime.date(2026, 12, 18),
+            source_file="2026-12-18-1.log.gz",
+            default_profile="Banana",
+            local_tz=self.GMT7,
+        )
+        self.assertEqual(prof, "Banana")
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0]["utc_ts"], "2026-12-17T18:07:02Z")
+        self.assertEqual(events[0]["utc_day"], "2026-12-17")
+        self.assertEqual(events[1]["utc_ts"], "2026-12-18T13:33:19Z")
+        self.assertEqual(events[1]["utc_day"], "2026-12-18")
+
+    def test_midnight_wraparound_inside_single_log(self):
+        lines = [
+            "[23:55:00] [Render thread/INFO]: [CHAT] RAMPART'S QUARRY MITHRIL Commission Complete! Visit the King to claim your rewards!",
+            "[00:05:00] [Render thread/INFO]: [CHAT] ROYAL MINES TITANIUM Commission Complete! Visit the King to claim your rewards!",
+        ]
+        events, _ = mc_local.parse_chat_lines(
+            lines,
+            base_local_date=datetime.date(2026, 12, 17),
+            source_file="2026-12-17-1.log.gz",
+            default_profile="Banana",
+            local_tz=self.GMT7,
+        )
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0]["utc_ts"], "2026-12-17T16:55:00Z")
+        self.assertEqual(events[0]["utc_day"], "2026-12-17")
+        self.assertEqual(events[1]["utc_ts"], "2026-12-17T17:05:00Z")
+        self.assertEqual(events[1]["utc_day"], "2026-12-17")
+
+    def test_chat_patches_suffix_and_all_verified_patterns(self):
+        lines = [
+            "[02:10:48] [Render thread/INFO]: [CHAT]     §7§8+§a1,200 HOTF Exp §e(Daily Bonus)",
+            "[02:10:48] [Render thread/INFO]: [CHAT]     §7§8+§a1,200 HOTF Exp §e(Daily Bonus) (2)",
+            "[02:10:48] [Render thread/INFO]: [CHAT]   STARLYN CONTEST REWARDS CLAIMED",
+            "[02:10:49] [Render thread/INFO]: [CHAT] You claimed the Superpairs rewards!",
+            "[02:10:50] [Render thread/INFO]: [CHAT] You claimed the Chronomatron rewards!",
+            "[02:10:51] [Render thread/INFO]: [CHAT] You claimed the Ultrasequencer rewards!",
+            "[02:10:52] [Render thread/INFO]: [CHAT] TITANIUM MINER Commission Complete! Visit the King to claim your rewards!",
+            "[02:10:53] [Render thread/INFO]: [CHAT]     Your dimensional infusion has been consumed!",
+            "[02:10:54] [Render thread/INFO]: [CHAT] You have met 5/7 Kings. A reward may follow.",
+            "[02:10:55] [Render thread/INFO]: [CHAT]                               Level 36 ➡ [37]",
+            "[02:10:56] [Render thread/INFO]: [CHAT]   §6§lCOLLECTION LEVEL UP §eMithril §8IV➜§eV",
+            "[02:10:57] [Render thread/INFO]: [CHAT] [NPC] Fetchur: thanks thats probably what i needed",
+            "[02:10:58] [Render thread/INFO]: [CHAT] [NPC] Puzzler: Nice! You solved it!",
+        ]
+        events, _ = mc_local.parse_chat_lines(
+            lines,
+            base_local_date=datetime.date(2026, 12, 18),
+            source_file="latest.log",
+            default_profile="Banana",
+            local_tz=self.GMT7,
+        )
+        self.assertEqual(len(events), 13)
+        self.assertEqual(events[0]["event_type"], "hotf_starlyn_daily")
+        self.assertEqual(events[1]["event_type"], "hotf_starlyn_daily")
+        self.assertEqual(events[0]["detail"], "+1,200 HOTF Exp (Daily Bonus)")
+        self.assertEqual(events[1]["detail"], "+1,200 HOTF Exp (Daily Bonus)")
+        self.assertNotEqual(events[0]["occurrence_idx"], events[1]["occurrence_idx"])
+        self.assertEqual(sb_ledger.insert_events(self.conn, events), 13)
+
+        types = [e["event_type"] for e in events]
+        self.assertEqual(
+            types,
+            [
+                "hotf_starlyn_daily",
+                "hotf_starlyn_daily",
+                "hotf_starlyn_claim",
+                "experiment_superpairs",
+                "experiment_addon",
+                "experiment_addon",
+                "hotm_commission",
+                "rift_infusion_consumed",
+                "king_talked",
+                "sb_level_up",
+                "collection_level_up",
+                "fetchur_done",
+                "puzzler_done",
+            ],
+        )
+        self.assertEqual(events[4]["detail"], "Chronomatron")
+        self.assertEqual(events[5]["detail"], "Ultrasequencer")
+        self.assertEqual(events[6]["detail"], "TITANIUM MINER")
+        self.assertEqual(events[8]["detail"], "5/7")
+        self.assertEqual(events[9]["detail"], "37")
+        self.assertIn("Mithril", events[10]["detail"])
+        self.assertIn("V", events[10]["detail"])
+
+    def test_profile_switch_isolates_bingo_events(self):
+        lines = [
+            "[12:00:00] [Render thread/INFO]: [CHAT] §aYou are playing on profile: §eBingo",
+            "[12:05:00] [Render thread/INFO]: [CHAT] LAVA SPRINGS MITHRIL Commission Complete! Visit the King to claim your rewards!",
+            "[12:10:00] [Render thread/INFO]: [CHAT] §aYou are playing on profile: §eBanana (2)",
+            "[12:15:00] [Render thread/INFO]: [CHAT] TITANIUM MINER Commission Complete! Visit the King to claim your rewards!",
+        ]
+        events, ending = mc_local.parse_chat_lines(
+            lines,
+            base_local_date=datetime.date(2026, 12, 18),
+            source_file="latest.log",
+            default_profile="Banana",
+            local_tz=self.GMT7,
+        )
+        self.assertEqual(ending, "Banana")
+        self.assertEqual(len(events), 2)
+        self.assertEqual(events[0]["profile_name"], "Bingo")
+        self.assertEqual(events[1]["profile_name"], "Banana")
+
+    def test_skyocean_chests_and_corrupt_json_resilience(self):
+        inst = self.tmp_path / "mc_inst"
+        uuid_dashless = "00000000000040008000000000000001"
+        uuid_dashed = "00000000-0000-4000-8000-000000000001"
+
+        # Valid SkyOcean chests.json with dict custom_name and nested extra list
+        chests_path = inst / "config" / "skyocean" / "data" / uuid_dashed / "Banana" / "chests.json"
+        chests_path.parent.mkdir(parents=True, exist_ok=True)
+        chests_payload = {
+            "@skyocean:data": [
+                {
+                    "item_stack": {
+                        "id": "minecraft:player_head",
+                        "components": {
+                            "minecraft:custom_name": {"text": "Wheat Minion VII", "color": "blue"},
+                            "minecraft:custom_data": {"id": "WHEAT_GENERATOR_7"},
+                        },
+                    },
+                    "slot": 0,
+                    "pos": [5, 100, 3],
+                    "pos2": [6, 100, 3],
+                },
+                {
+                    "item_stack": {
+                        "id": "minecraft:diamond_pickaxe",
+                        "count": 2,
+                        "components": {
+                            "minecraft:custom_name": {
+                                "text": "",
+                                "extra": [{"text": "Refined "}, {"text": "Mithril Pickaxe"}],
+                            },
+                            "minecraft:custom_data": {"id": "MITHRIL_PICKAXE"},
+                        },
+                    },
+                    "slot": 1,
+                    "pos": [5, 100, 3],
+                },
+                {
+                    "item_stack": {
+                        "id": "minecraft:emerald",
+                        "count": 64,
+                        "components": {
+                            "minecraft:custom_name": ["§aEnchanted ", {"text": "Emerald"}],
+                            "minecraft:custom_data": {"id": "ENCHANTED_EMERALD"},
+                        },
+                    },
+                    "slot": 2,
+                    "pos": [8, 100, 3],
+                },
+            ]
+        }
+        chests_path.write_text(json.dumps(chests_payload), encoding="utf-8")
+
+        chests = mc_local.read_skyocean_chests(inst, uuid_dashless, "Banana")
+        self.assertEqual(len(chests), 3)
+        self.assertEqual(chests[0], {"name": "Wheat Minion VII", "id": "WHEAT_GENERATOR_7", "count": 1, "pos": [5, 100, 3]})
+        self.assertEqual(chests[1], {"name": "Refined Mithril Pickaxe", "id": "MITHRIL_PICKAXE", "count": 2, "pos": [5, 100, 3]})
+        self.assertEqual(chests[2], {"name": "Enchanted Emerald", "id": "ENCHANTED_EMERALD", "count": 64, "pos": [8, 100, 3]})
+
+        # Corrupt SkyHanni & SkyBlockAPI JSON + valid partial SkyBlockAPI JSON + corrupt .log.gz
+        sh_path = inst / "config" / "skyhanni" / "config.json"
+        sh_path.parent.mkdir(parents=True, exist_ok=True)
+        sh_path.write_text("{corrupt json", encoding="utf-8")
+
+        sbapi_dir = inst / "config" / "skyblockapi"
+        sbapi_dir.mkdir(parents=True, exist_ok=True)
+        (sbapi_dir / "effects.json").write_text("{broken", encoding="utf-8")
+        (sbapi_dir / "currency.json").write_text(
+            json.dumps({"@skyblockapi:data": {uuid_dashed: {"Banana": {"purse": 123.0, "coopBank": 5000.0}}}}),
+            encoding="utf-8",
+        )
+
+        logs_dir = inst / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        (logs_dir / "2026-12-17-1.log.gz").write_bytes(b"not a real gzip stream")
+        with gzip.open(logs_dir / "2026-12-18-1.log.gz", "wt", encoding="utf-8") as gz:
+            gz.write("[10:00:00] [Render thread/INFO]: [CHAT] You have met 6/7 Kings. A reward may follow.\n")
+
+        bf = mc_local.backfill_logs(self.conn, inst, default_profile="Banana", local_tz=self.GMT7)
+        self.assertEqual(bf["events_added"], 1)
+        self.assertEqual(len(bf["errors"]), 1)
+        self.assertIn("2026-12-17-1.log.gz", bf["errors"][0])
+
+        # Re-running backfill skips already-ingested valid gz without duplicating events
+        bf2 = mc_local.backfill_logs(self.conn, inst, default_profile="Banana", local_tz=self.GMT7)
+        self.assertEqual(bf2["events_added"], 0)
+
+        merged = mc_local.read_all_local_snapshots(inst, uuid_dashless, "Banana", conn=self.conn)
+        self.assertEqual(merged["local_currency"]["purse"], 123.0)
+        self.assertEqual(merged["island_chests_count"], 3)
+        self.assertEqual(merged["kings_met"], 6)
+        self.assertGreaterEqual(len(merged["errors"]), 2)
+
+    def test_skyhanni_skyblockapi_snapshots_and_latest_log_midnight_anchor(self):
+        inst = self.tmp_path / "mc_inst_2"
+        uuid_dashless = "00000000000040008000000000000001"
+        uuid_dashed = "00000000-0000-4000-8000-000000000001"
+
+        sh_path = inst / "config" / "skyhanni" / "config.json"
+        sh_path.parent.mkdir(parents=True, exist_ok=True)
+        sh_path.write_text(
+            json.dumps(
+                {
+                    "storage": {
+                        "players": {
+                            uuid_dashed: {
+                                "profiles": {
+                                    "banana": {
+                                        "minions": {"1.5:100.0:2.5": {"displayName": "Redstone Minion 7", "lastClicked": 123}},
+                                        "mining": {"kingsTalkedTo": ["King Brammor", "King Emkam"]},
+                                        "bazaarOrders": {"buyOrders": {"ENCHANTED_REDSTONE": {}}, "sellOffers": {}},
+                                        "chocolateFactory": {"rawChocPerSecond": 3625, "chocolateMultiplier": 1.183, "currentRabbits": 31, "maxRabbits": 40},
+                                        "powderTracker": {"totalChestPicked": 29, "rewards": {"GEMSTONE_POWDER": 10480}},
+                                        "experimentation": {"dryStreak": {"attemptsSince": 3, "xpSince": 433500}},
+                                        "stats": {"health": 739.0, "mining_speed": 692.0},
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        sbapi_dir = inst / "config" / "skyblockapi"
+        sbapi_dir.mkdir(parents=True, exist_ok=True)
+        (sbapi_dir / "effects.json").write_text(
+            json.dumps({"@skyblockapi:data": {uuid_dashed: {"Banana": {"boosterCookieExpireTime": 1797606286610, "godPotionDuration": 0}}}}),
+            encoding="utf-8",
+        )
+        (sbapi_dir / "personal_compactor.json").write_text(
+            json.dumps({"@skyblockapi:data": {uuid_dashed: {"Banana": {"sack_threshold": {"mining": False}, "items": {"mining": {"item:enchanted_coal": True}}}}}}),
+            encoding="utf-8",
+        )
+        (sbapi_dir / "crystal_data.json").write_text(
+            json.dumps({"@skyblockapi:data": {uuid_dashed: {"Banana": {"crystals": {"JADE": "FOUND", "AMBER": "NOT_FOUND"}}}}}),
+            encoding="utf-8",
+        )
+        (sbapi_dir / "community_center.json").write_text(
+            json.dumps({"@skyblockapi:data": {uuid_dashed: {"rank": "new_player", "gems": 75, "bitsAvailable": {}}}}),
+            encoding="utf-8",
+        )
+        (sbapi_dir / "currency.json").write_text(
+            json.dumps({"@skyblockapi:data": {uuid_dashed: {"Banana": {"purse": 5.0, "coopBank": 17500000}}}}),
+            encoding="utf-8",
+        )
+
+        # latest.log spanning midnight: 23:55 -> 00:05 GMT+7 on mtime 2026-12-18 00:05:10+07:00
+        logs_dir = inst / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        latest = logs_dir / "latest.log"
+        latest.write_text(
+            "[23:55:00] [Render thread/INFO]: [CHAT] LAVA SPRINGS MITHRIL Commission Complete! Visit the King to claim your rewards!\n"
+            "[00:05:00] [Render thread/INFO]: [CHAT] TITANIUM MINER Commission Complete! Visit the King to claim your rewards!\n",
+            encoding="utf-8",
+        )
+        mtime_dt = datetime.datetime(2026, 12, 18, 0, 5, 10, tzinfo=self.GMT7)
+        os.utime(latest, (mtime_dt.timestamp(), mtime_dt.timestamp()))
+
+        bf = mc_local.backfill_logs(self.conn, inst, default_profile="Banana", local_tz=self.GMT7)
+        self.assertEqual(bf["events_added"], 2)
+        rows = self.conn.execute("SELECT utc_ts FROM events ORDER BY utc_ts ASC").fetchall()
+        self.assertEqual([r[0] for r in rows], ["2026-12-17T16:55:00Z", "2026-12-17T17:05:00Z"])
+
+        merged = mc_local.read_all_local_snapshots(inst, uuid_dashless, "Banana", conn=self.conn)
+        self.assertEqual(len(merged["placed_minions"]), 1)
+        self.assertEqual(merged["placed_minions"][0]["name"], "Redstone Minion 7")
+        self.assertEqual(merged["bazaar_orders"]["buy_count"], 1)
+        self.assertEqual(merged["bazaar_orders"]["sell_count"], 0)
+        self.assertEqual(merged["crystals"]["JADE"], "FOUND")
+        self.assertEqual(merged["community_center"]["gems"], 75)
+        self.assertEqual(merged["kings_met"], 2)
+        self.assertEqual(merged["errors"], [])
+
+        self.assertEqual(mc_local.get_mc_instance_dir({"mc_instance_dir": str(inst)}), inst)
+        self.assertIsNone(mc_local.get_mc_instance_dir({}))
+
+
+class TestWatcher(unittest.TestCase):
+    GMT7 = datetime.timezone(datetime.timedelta(hours=7))
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmp.name)
+        self.db_path = self.tmp_path / "data" / "ledger.db"
+        self.conn = sb_ledger.init_db(self.db_path)
+        self.inst_dir = self.tmp_path / "mc_inst"
+        self.logs_dir = self.inst_dir / "logs"
+        self.logs_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        self.conn.close()
+        self._tmp.cleanup()
+
+    def test_poll_once_tails_new_lines_and_recovers_from_truncation(self):
+        latest = self.logs_dir / "latest.log"
+        line1 = "[10:00:00] [Render thread/INFO]: [CHAT] LAVA SPRINGS MITHRIL Commission Complete! Visit the King to claim your rewards!\n"
+        latest.write_text(line1, encoding="utf-8")
+        t1 = datetime.datetime(2026, 12, 18, 10, 0, 5, tzinfo=self.GMT7)
+        os.utime(latest, (t1.timestamp(), t1.timestamp()))
+
+        state = {}
+        r1 = sb_watch.poll_once(self.conn, self.inst_dir, "Banana", state, local_tz=self.GMT7, now_utc=t1.astimezone(datetime.timezone.utc))
+        self.assertEqual(r1["new_events"], 1)
+        self.assertFalse(r1["rotated"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], 1)
+
+        # Append 1 more commission -> poll_once adds 1 more event (total 2, no dup)
+        line2 = "[10:05:00] [Render thread/INFO]: [CHAT] TITANIUM MINER Commission Complete! Visit the King to claim your rewards!\n"
+        with open(latest, "a", encoding="utf-8") as f:
+            f.write(line2)
+        t2 = datetime.datetime(2026, 12, 18, 10, 5, 5, tzinfo=self.GMT7)
+        os.utime(latest, (t2.timestamp(), t2.timestamp()))
+
+        r2 = sb_watch.poll_once(self.conn, self.inst_dir, "Banana", state, local_tz=self.GMT7, now_utc=t2.astimezone(datetime.timezone.utc))
+        self.assertEqual(r2["new_events"], 1)
+        self.assertFalse(r2["rotated"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], 2)
+
+        # No-op poll adds 0 events
+        r_noop = sb_watch.poll_once(self.conn, self.inst_dir, "Banana", state, local_tz=self.GMT7, now_utc=t2.astimezone(datetime.timezone.utc))
+        self.assertEqual(r_noop["new_events"], 0)
+        self.assertFalse(r_noop["rotated"])
+
+        # Truncate & overwrite latest.log with brand-new session containing 1 Rift infusion
+        line3 = "[11:00:00] [Render thread/INFO]: [CHAT] Your dimensional infusion has been consumed!\n"
+        latest.write_text(line3, encoding="utf-8")
+        t3 = datetime.datetime(2026, 12, 18, 11, 0, 5, tzinfo=self.GMT7)
+        os.utime(latest, (t3.timestamp(), t3.timestamp()))
+
+        r3 = sb_watch.poll_once(self.conn, self.inst_dir, "Banana", state, local_tz=self.GMT7, now_utc=t3.astimezone(datetime.timezone.utc))
+        self.assertTrue(r3["rotated"])
+        self.assertEqual(r3["new_events"], 1)
+        types = [row[0] for row in self.conn.execute("SELECT event_type FROM events ORDER BY id ASC").fetchall()]
+        self.assertEqual(types, ["hotm_commission", "hotm_commission", "rift_infusion_consumed"])
+        self.assertEqual(
+            sb_ledger.get_state(self.conn, "last_heartbeat_utc"),
+            t3.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+
+    def test_poll_once_detects_first_line_hash_rotation_and_new_gz(self):
+        latest = self.logs_dir / "latest.log"
+        latest.write_text("[10:00:00] [Render thread/INFO]: [CHAT] [NPC] Fetchur: thanks\n", encoding="utf-8")
+        t1 = datetime.datetime(2026, 12, 18, 10, 0, 5, tzinfo=self.GMT7)
+        os.utime(latest, (t1.timestamp(), t1.timestamp()))
+
+        state = {}
+        r1 = sb_watch.poll_once(self.conn, self.inst_dir, "Banana", state, local_tz=self.GMT7, now_utc=t1.astimezone(datetime.timezone.utc))
+        self.assertEqual(r1["new_events"], 1)
+        self.assertFalse(r1["rotated"])
+
+        # Overwrite with a LARGER file whose first line differs -> still detected as rotated=True
+        latest.write_text(
+            "[12:00:00] [Render thread/INFO]: [CHAT] LAVA SPRINGS MITHRIL Commission Complete! Visit the King to claim your rewards!\n"
+            "[12:01:00] [Render thread/INFO]: [CHAT] [NPC] Puzzler: Nice! You solved it!\n",
+            encoding="utf-8",
+        )
+        with gzip.open(self.logs_dir / "2026-12-18-1.log.gz", "wt", encoding="utf-8") as gz:
+            gz.write("[09:00:00] [Render thread/INFO]: [CHAT] You claimed the Superpairs rewards!\n")
+
+        t2 = datetime.datetime(2026, 12, 18, 12, 1, 5, tzinfo=self.GMT7)
+        os.utime(latest, (t2.timestamp(), t2.timestamp()))
+
+        r2 = sb_watch.poll_once(self.conn, self.inst_dir, "Banana", state, local_tz=self.GMT7, now_utc=t2.astimezone(datetime.timezone.utc))
+        self.assertTrue(r2["rotated"])
+        self.assertEqual(r2["new_events"], 3)
+
+        # Subsequent poll skips already-ingested .log.gz
+        r3 = sb_watch.poll_once(self.conn, self.inst_dir, "Banana", state, local_tz=self.GMT7, now_utc=t2.astimezone(datetime.timezone.utc))
+        self.assertEqual(r3["new_events"], 0)
+        self.assertFalse(r3["rotated"])
+
+    def test_poll_once_preserves_profile_and_midnight_wrap_across_tails(self):
+        latest = self.logs_dir / "latest.log"
+        latest.write_text(
+            "[23:55:00] [Render thread/INFO]: [CHAT] §aYou are playing on profile: §eBingo\n",
+            encoding="utf-8",
+        )
+        t1 = datetime.datetime(2026, 12, 17, 23, 55, 10, tzinfo=self.GMT7)
+        os.utime(latest, (t1.timestamp(), t1.timestamp()))
+
+        state = {}
+        r1 = sb_watch.poll_once(self.conn, self.inst_dir, "Banana", state, local_tz=self.GMT7, now_utc=t1.astimezone(datetime.timezone.utc))
+        self.assertEqual(r1["new_events"], 0)
+
+        with open(latest, "a", encoding="utf-8") as f:
+            f.write("[00:05:00] [Render thread/INFO]: [CHAT] TITANIUM MINER Commission Complete! Visit the King to claim your rewards!\n")
+        t2 = datetime.datetime(2026, 12, 18, 0, 5, 10, tzinfo=self.GMT7)
+        os.utime(latest, (t2.timestamp(), t2.timestamp()))
+
+        r2 = sb_watch.poll_once(self.conn, self.inst_dir, "Banana", state, local_tz=self.GMT7, now_utc=t2.astimezone(datetime.timezone.utc))
+        self.assertEqual(r2["new_events"], 1)
+        row = self.conn.execute("SELECT profile_name, utc_ts, utc_day FROM events").fetchone()
+        self.assertEqual(row, ("Bingo", "2026-12-17T17:05:00Z", "2026-12-17"))
+
+    def test_stale_pid_lock_is_reclaimed(self):
+        pid_path = self.tmp_path / "data" / "watcher.pid"
+        pid_path.parent.mkdir(parents=True, exist_ok=True)
+        pid_path.write_text("99999999", encoding="utf-8")
+
+        self.assertFalse(sb_watch.is_pid_running(99999999))
+        self.assertTrue(sb_watch.is_pid_running(os.getpid()))
+
+        acquired = sb_watch.acquire_pid_lock(pid_path)
+        self.assertEqual(acquired, os.getpid())
+        self.assertEqual(pid_path.read_text(encoding="utf-8").strip(), str(os.getpid()))
+
+        sb_watch.release_pid_lock(pid_path)
+        self.assertFalse(pid_path.exists())
+
+    def test_active_pid_lock_rejects_duplicate(self):
+        pid_path = self.tmp_path / "data" / "watcher.pid"
+        pid_path.parent.mkdir(parents=True, exist_ok=True)
+        other_pid = os.getpid() + 12345
+        pid_path.write_text(str(other_pid), encoding="utf-8")
+
+        orig_check = sb_watch.is_pid_running
+        try:
+            sb_watch.is_pid_running = lambda pid: pid == other_pid
+            with self.assertRaises(RuntimeError):
+                sb_watch.acquire_pid_lock(pid_path)
+        finally:
+            sb_watch.is_pid_running = orig_check
+
+        # release_pid_lock must not delete another process's lock
+        sb_watch.release_pid_lock(pid_path)
+        self.assertTrue(pid_path.exists())
+
+    def test_watcher_log_rotation(self):
+        log_path = self.tmp_path / "data" / "watcher.log"
+        old_path = self.tmp_path / "data" / "watcher.log.old"
+        sb_watch.write_watcher_log("A" * 200, log_path=log_path, max_bytes=256)
+        self.assertTrue(log_path.exists())
+        self.assertFalse(old_path.exists())
+
+        sb_watch.write_watcher_log("B" * 200, log_path=log_path, max_bytes=256)
+        sb_watch.write_watcher_log("C" * 50, log_path=log_path, max_bytes=256)
+        self.assertTrue(old_path.exists())
+        self.assertIn("C" * 50, log_path.read_text(encoding="utf-8"))
+
+    def test_schtasks_command_and_status_formatting(self):
+        py_dir = self.tmp_path / "py"
+        py_dir.mkdir(parents=True, exist_ok=True)
+        py_exe = py_dir / "python.exe"
+        pyw_exe = py_dir / "pythonw.exe"
+        py_exe.write_bytes(b"")
+        pyw_exe.write_bytes(b"")
+
+        install_cmd = sb_watch.build_install_task_cmd(python_exe=py_exe)
+        self.assertEqual(install_cmd[:6], ["schtasks", "/Create", "/TN", "SkyblockAgentWatcher", "/SC", "ONLOGON"])
+        self.assertIn("/TR", install_cmd)
+        tr_val = install_cmd[install_cmd.index("/TR") + 1]
+        self.assertIn(str(pyw_exe), tr_val)
+        self.assertIn("sb_watch.py", tr_val)
+        self.assertTrue(tr_val.endswith(" run"))
+        self.assertEqual(install_cmd[-1], "/F")
+
+        uninstall_cmd = sb_watch.build_uninstall_task_cmd()
+        self.assertEqual(uninstall_cmd, ["schtasks", "/Delete", "/TN", "SkyblockAgentWatcher", "/F"])
+
+        status_text = sb_watch.format_status(
+            self.conn,
+            "Banana",
+            pid_path=self.tmp_path / "data" / "watcher.pid",
+            now_utc=datetime.datetime(2026, 12, 18, 12, 0, 0, tzinfo=datetime.timezone.utc),
+        )
+        self.assertIn("Stopped", status_text)
+        self.assertIn("2026-12-18", status_text)
+        self.assertIn("HOTM Comms 0/4", status_text)
+
+    def test_stop_watcher_cleans_stale_and_stops_process(self):
+        pid_path = self.tmp_path / "data" / "watcher.pid"
+        pid_path.parent.mkdir(parents=True, exist_ok=True)
+        pid_path.write_text("99999999", encoding="utf-8")
+
+        stopped, msg = sb_watch.stop_watcher(pid_path=pid_path, grace_seconds=0.1)
+        self.assertFalse(stopped)
+        self.assertIn("not running", msg.lower())
+        self.assertFalse(pid_path.exists())
+
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+        try:
+            self.assertTrue(sb_watch.is_pid_running(proc.pid))
+            pid_path.write_text(str(proc.pid), encoding="utf-8")
+            stopped2, msg2 = sb_watch.stop_watcher(pid_path=pid_path, grace_seconds=0.1)
+            proc.wait(timeout=2)
+            self.assertTrue(stopped2)
+            self.assertIn(str(proc.pid), msg2)
+            self.assertFalse(sb_watch.is_pid_running(proc.pid))
+            self.assertFalse(pid_path.exists())
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+    def test_poll_once_defers_partial_line_and_split_utf8(self):
+        latest = self.logs_dir / "latest.log"
+        line1 = (
+            "[10:00:00] [Render thread/INFO]: [CHAT] LAVA SPRINGS MITHRIL "
+            "Commission Complete! Visit the King to claim your rewards!\n"
+        ).encode("utf-8")
+        line2 = (
+            "[10:05:00] [Render thread/INFO]: [CHAT] §aTITANIUM MINER "
+            "Commission Complete! Visit the King to claim your rewards!\n"
+        ).encode("utf-8")
+        split_idx = line2.index(b"\xc2\xa7") + 1  # split mid-char inside UTF-8 '§'
+        part2_head, part2_tail = line2[:split_idx], line2[split_idx:]
+
+        latest.write_bytes(line1 + part2_head)
+        t1 = datetime.datetime(2026, 12, 18, 10, 0, 5, tzinfo=self.GMT7)
+        os.utime(latest, (t1.timestamp(), t1.timestamp()))
+
+        state = {}
+        r1 = sb_watch.poll_once(self.conn, self.inst_dir, "Banana", state, local_tz=self.GMT7, now_utc=t1.astimezone(datetime.timezone.utc))
+        self.assertEqual(r1["new_events"], 1)
+        self.assertEqual(state["offset"], len(line1))
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], 1)
+
+        # Polling again with no newline still defers consuming the partial line
+        r_still_partial = sb_watch.poll_once(self.conn, self.inst_dir, "Banana", state, local_tz=self.GMT7, now_utc=t1.astimezone(datetime.timezone.utc))
+        self.assertEqual(r_still_partial["new_events"], 0)
+        self.assertEqual(state["offset"], len(line1))
+
+        # Complete line2 by appending the remaining UTF-8 byte + rest of line + '\n'
+        with open(latest, "ab") as f:
+            f.write(part2_tail)
+        t2 = datetime.datetime(2026, 12, 18, 10, 5, 5, tzinfo=self.GMT7)
+        os.utime(latest, (t2.timestamp(), t2.timestamp()))
+
+        r2 = sb_watch.poll_once(self.conn, self.inst_dir, "Banana", state, local_tz=self.GMT7, now_utc=t2.astimezone(datetime.timezone.utc))
+        self.assertEqual(r2["new_events"], 1)
+        self.assertEqual(state["offset"], len(line1) + len(line2))
+        rows = self.conn.execute("SELECT event_type, detail FROM events ORDER BY id ASC").fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1][0], "hotm_commission")
+        self.assertIn("TITANIUM MINER", rows[1][1])
+
+    def test_run_watcher_preserves_stop_sentinel_when_lock_held(self):
+        data_dir = self.tmp_path / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        pid_path = data_dir / "watcher.pid"
+        stop_path = data_dir / "watcher.stop"
+        log_path = data_dir / "watcher.log"
+
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])
+        try:
+            self.assertTrue(sb_watch.is_pid_running(proc.pid))
+            pid_path.write_text(str(proc.pid), encoding="utf-8")
+            stop_path.write_text("stop\n", encoding="utf-8")
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc = sb_watch.run_watcher(pid_path=pid_path, log_path=log_path, db_path=self.db_path)
+
+            self.assertEqual(rc, 1)
+            self.assertTrue(stop_path.exists())
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+
+
+class TestInspectOffline(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmp.name)
+        self.db_path = self.tmp_path / "data" / "ledger.db"
+        self.pid_path = self.tmp_path / "data" / "watcher.pid"
+        self.detail_path = self.tmp_path / ".cache" / "missing_profile_detail.json"
+        self.inst_dir = self.tmp_path / "mc_inst"
+        self.cfg_path = self.tmp_path / "profile" / "config.json"
+        self.cfg_path.parent.mkdir(parents=True, exist_ok=True)
+        self.uuid_dashed = "00000000-0000-4000-8000-000000000001"
+        self.uuid_dashless = "00000000000040008000000000000001"
+        self.cfg_path.write_text(
+            json.dumps({
+                "ign": "TestPlayer",
+                "uuid": self.uuid_dashless,
+                "profile_name": "Banana",
+                "mc_instance_dir": str(self.inst_dir),
+            }),
+            encoding="utf-8",
+        )
+        self._populate_fixtures()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _populate_fixtures(self):
+        logs_dir = self.inst_dir / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        local_now = datetime.datetime.now().astimezone()
+        ts = local_now.strftime("%H:%M:%S")
+        (logs_dir / "latest.log").write_text(
+            "\n".join([
+                f"[{ts}] [Render thread/INFO]: [CHAT] TITANIUM MINER Commission Complete! Visit the King to claim your rewards!",
+                f"[{ts}] [Render thread/INFO]: [CHAT] +1,200 HOTF Exp (Daily Bonus)",
+                f"[{ts}] [Render thread/INFO]: [CHAT] You claimed the Superpairs rewards!",
+                f"[{ts}] [Render thread/INFO]: [CHAT] Your dimensional infusion has been consumed!",
+                f"[{ts}] [Render thread/INFO]: [CHAT] [NPC] Fetchur: thanks thats probably what i needed",
+                f"[{ts}] [Render thread/INFO]: [CHAT] [NPC] Puzzler: Nice! You solved it!",
+            ]) + "\n",
+            encoding="utf-8",
+        )
+
+        # SkyHanni fixture
+        sh_path = self.inst_dir / "config" / "skyhanni" / "config.json"
+        sh_path.parent.mkdir(parents=True, exist_ok=True)
+        sh_path.write_text(
+            json.dumps({
+                "storage": {
+                    "players": {
+                        self.uuid_dashed: {
+                            "profiles": {
+                                "banana": {
+                                    "minions": {
+                                        "1.5:100.0:2.5": {"displayName": "Redstone Minion 7", "lastClicked": 123},
+                                        "3.5:100.0:2.5": {"displayName": "Lapis Minion 5", "lastClicked": 124},
+                                    },
+                                    "mining": {"kingsTalkedTo": ["King Brammor", "King Emkam"]},
+                                    "bazaarOrders": {
+                                        "buyOrders": {"ENCHANTED_REDSTONE": {"amount": 64}},
+                                        "sellOffers": {},
+                                    },
+                                    "stats": {
+                                        "health": 739.0,
+                                        "defense": 687.0,
+                                        "mining_speed": 692.0,
+                                        "mining_fortune": 148.6,
+                                    },
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            encoding="utf-8",
+        )
+
+        # SkyBlockAPI fixtures
+        sbapi_dir = self.inst_dir / "config" / "skyblockapi"
+        sbapi_dir.mkdir(parents=True, exist_ok=True)
+        future_ms = int((datetime.datetime.now(datetime.timezone.utc).timestamp() + 7200) * 1000)
+        (sbapi_dir / "effects.json").write_text(
+            json.dumps({"@skyblockapi:data": {self.uuid_dashed: {"Banana": {"boosterCookieExpireTime": future_ms, "godPotionDuration": 3_600_000}}}}),
+            encoding="utf-8",
+        )
+        (sbapi_dir / "personal_compactor.json").write_text(
+            json.dumps({"@skyblockapi:data": {self.uuid_dashed: {"Banana": {"sack_threshold": {"mining": False}, "items": {"mining": {"item:enchanted_coal": True, "item:enchanted_cobblestone": False}}}}}}),
+            encoding="utf-8",
+        )
+        (sbapi_dir / "crystal_data.json").write_text(
+            json.dumps({"@skyblockapi:data": {self.uuid_dashed: {"Banana": {"crystals": {"JADE": "FOUND", "AMBER": "NOT_FOUND"}}}}}),
+            encoding="utf-8",
+        )
+        (sbapi_dir / "community_center.json").write_text(
+            json.dumps({"@skyblockapi:data": {self.uuid_dashed: {"rank": "new_player", "gems": 75, "bitsAvailable": {}}}}),
+            encoding="utf-8",
+        )
+        (sbapi_dir / "currency.json").write_text(
+            json.dumps({"@skyblockapi:data": {self.uuid_dashed: {"Banana": {"purse": 500.0, "coopBank": 1000000.0}}}}),
+            encoding="utf-8",
+        )
+
+        # SkyOcean chests fixture (same item across 4 chests + 1 non-minion item)
+        chests_path = self.inst_dir / "config" / "skyocean" / "data" / self.uuid_dashed / "Banana" / "chests.json"
+        chests_path.parent.mkdir(parents=True, exist_ok=True)
+        chest_entries = [
+            {
+                "item_stack": {
+                    "id": "minecraft:player_head",
+                    "count": 1,
+                    "components": {
+                        "minecraft:custom_name": {"text": "Wheat Minion VII"},
+                        "minecraft:custom_data": {"id": "WHEAT_GENERATOR_7"},
+                    },
+                },
+                "slot": 0,
+                "pos": [i, 100, 3],
+            }
+            for i in range(1, 5)
+        ] + [
+            {
+                "item_stack": {
+                    "id": "minecraft:emerald",
+                    "count": 64,
+                    "components": {
+                        "minecraft:custom_name": {"text": "Enchanted Emerald"},
+                        "minecraft:custom_data": {"id": "ENCHANTED_EMERALD"},
+                    },
+                },
+                "slot": 1,
+                "pos": [9, 100, 3],
+            }
+        ]
+        chests_path.write_text(json.dumps({"@skyocean:data": chest_entries}), encoding="utf-8")
+
+        # Seed ledger snapshots for velocity tests
+        conn = sb_ledger.init_db(self.db_path)
+        try:
+            now_utc = datetime.datetime.now(datetime.timezone.utc)
+            t0 = now_utc - datetime.timedelta(days=2)
+            sb_ledger.record_snapshot(
+                conn,
+                "Banana",
+                {"sb_level": 50.0, "total_cash": 1_000_000, "mp": 200, "hotm_xp": 70_000},
+                now_utc=t0,
+            )
+            sb_ledger.record_snapshot(
+                conn,
+                "Banana",
+                {"sb_level": 52.0, "total_cash": 3_500_000, "mp": 220, "hotm_xp": 80_000},
+                now_utc=now_utc,
+            )
+            sb_ledger.set_state(conn, "last_heartbeat_utc", "2026-12-18T12:00:00Z")
+        finally:
+            conn.close()
+
+    def _run_inspect_cli(self, *cli_args: str) -> str:
+        buf = io.StringIO()
+        with (
+            mock.patch.object(sb_inspect, "DETAIL_PATH", self.detail_path),
+            mock.patch.object(sb_inspect, "CONFIG_PATH", self.cfg_path),
+            mock.patch.object(sb_inspect, "DB_PATH", self.db_path),
+            mock.patch.object(sb_inspect, "PID_PATH", self.pid_path),
+            mock.patch.object(sys, "argv", ["sb_inspect.py", *cli_args]),
+            contextlib.redirect_stdout(buf),
+        ):
+            sb_inspect.main()
+        return buf.getvalue()
+
+    def test_show_hotm_prints_forge_slots(self):
+        detail = {
+            "hotm": {
+                "tier": 4,
+                "xp": 45000,
+                "selected_ability": "mining_speed_boost",
+                "greater_mines_visited": True,
+                "mithril_powder": {"available": 1000, "spent": 500, "total": 1500},
+                "gemstone_powder": {"available": 200, "spent": 100, "total": 300},
+                "glacite_powder": {"available": 0, "spent": 0, "total": 0},
+                "nodes": {"mining_speed": 10},
+            },
+            "forge": {
+                "unlocked_slots": 4,
+                "active_count": 2,
+                "ready_count": 1,
+                "slots": [
+                    {"slot": 1, "id": "REFINED_DIAMOND", "start_time_ms": 1700000000000, "notified": False},
+                    {"slot": 2, "id": "MITHRIL_PLATE", "start_time_ms": 1700000100000, "notified": True},
+                ],
+            },
+        }
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sb_inspect.show_hotm(detail, None)
+        out = buf.getvalue()
+        self.assertIn("2/4", out)
+        self.assertIn("REFINED_DIAMOND", out)
+        self.assertIn("MITHRIL_PLATE", out)
+        self.assertIn("READY", out)
+
+    def test_offline_sections_registered_and_work_without_detail_file(self):
+        self.assertFalse(self.detail_path.exists())
+        for key in ("dailies", "history", "local", "island-chests"):
+            self.assertIn(key, sb_inspect.HANDLERS)
+            self.assertIn(key, sb_inspect.LOCAL_HANDLERS)
+
+        # 1. dailies
+        dailies_out = self._run_inspect_cli("dailies")
+        self.assertIn("HOTM Comms: 1/4", dailies_out)
+        self.assertIn("HOTF Starlyn: 1/3", dailies_out)
+        self.assertIn("Superpairs 1/1", dailies_out)
+        self.assertIn("Rift Infusions: 1", dailies_out)
+        self.assertIn("Fetchur: DONE", dailies_out)
+        self.assertIn("Puzzler: DONE", dailies_out)
+        self.assertIn("reset in", dailies_out)
+        self.assertIn("TITANIUM MINER", dailies_out)
+
+        # 2. history --days 7
+        history_out = self._run_inspect_cli("history", "--days", "7")
+        self.assertIn("Last 7 day(s)", history_out)
+        self.assertIn("Δ SB Level", history_out)
+        self.assertIn("Δ Cash", history_out)
+        self.assertIn("Δ MP", history_out)
+        self.assertIn("Δ HOTM XP", history_out)
+        self.assertIn("ETA to HOTM 5", history_out)
+
+        # 3. local
+        local_out = self._run_inspect_cli("local")
+        self.assertIn("STOPPED", local_out)
+        self.assertIn("2026-12-18T12:00:00Z", local_out)
+        self.assertIn("last worn", local_out.lower())
+        self.assertIn("739", local_out)
+        self.assertIn("Redstone Minion 7", local_out)
+        self.assertIn("1.5:100.0:2.5", local_out)
+        self.assertIn("2/7", local_out)
+        self.assertIn("ENCHANTED_REDSTONE", local_out)
+        self.assertIn("JADE", local_out)
+        self.assertIn("enchanted_coal", local_out)
+        self.assertNotIn("enchanted_cobblestone", local_out)
+        self.assertIn("Cookie", local_out)
+        self.assertIn("GodPot", local_out)
+        self.assertIn("75", local_out)
+
+        # 4. island-chests (unfiltered & filtered)
+        chests_all = self._run_inspect_cli("island-chests")
+        self.assertIn("Wheat Minion VII", chests_all)
+        self.assertIn("x4", chests_all)
+        self.assertIn("[1, 100, 3]", chests_all)
+        self.assertIn("[3, 100, 3]", chests_all)
+        self.assertNotIn("[4, 100, 3]", chests_all)
+        self.assertIn("+1 more", chests_all)
+        self.assertIn("Enchanted Emerald", chests_all)
+
+        chests_filtered = self._run_inspect_cli("island-chests", "--filter", "Minion")
+        self.assertIn("Wheat Minion VII", chests_filtered)
+        self.assertNotIn("Enchanted Emerald", chests_filtered)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

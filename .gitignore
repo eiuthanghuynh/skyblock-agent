@@ -1,0 +1,13 @@
+# Secrets & local runtime data
+.env
+data/
+tools/.cache/
+*.log
+*.db
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/

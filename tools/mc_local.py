@@ -1,0 +1,601 @@
+#!/usr/bin/env python3
+"""Read-only Minecraft log parser, backfill, and local mod JSON snapshot readers."""
+
+import datetime
+import gzip
+import json
+import re
+import sqlite3
+import zlib
+from pathlib import Path
+
+import sb_ledger
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_CONFIG_PATH = ROOT / "profile" / "config.json"
+
+_MC_COLOR_RE = re.compile(r"§[0-9a-fk-orA-FK-OR]")
+_LOG_TIME_RE = re.compile(r"^\[(\d{2}):(\d{2}):(\d{2})\]")
+_CHAT_LINE_RE = re.compile(r"^\[(\d{2}):(\d{2}):(\d{2})\]\s+\[[^\]]+\]:\s+\[CHAT\]\s+(.*)$")
+_CHAT_REPEAT_RE = re.compile(r"^(.*?)(?:\s*\((\d+)\))?$")
+_GZ_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-|\.)")
+
+_PROFILE_SWITCH_RE = re.compile(r"^You are playing on profile:\s+([A-Za-z0-9_]+)")
+_HOTM_COMMISSION_RE = re.compile(r"^(.+?)\s+Commission Complete!")
+_HOTF_STARLYN_DAILY_RE = re.compile(r"\+\s*[\d,]+\s+HOTF Exp\s+\(Daily Bonus\)")
+_HOTF_STARLYN_CLAIM_RE = re.compile(r"^STARLYN CONTEST REWARDS CLAIMED$")
+_EXP_SUPERPAIRS_RE = re.compile(r"^You claimed the Superpairs rewards!$")
+_EXP_ADDON_RE = re.compile(r"^You claimed the (Chronomatron|Ultrasequencer) rewards!$")
+_RIFT_INFUSION_RE = re.compile(r"^Your dimensional infusion has been consumed!$")
+_KING_TALKED_RE = re.compile(r"^You have met (\d+)/7 Kings\.")
+_FETCHUR_DONE_RE = re.compile(r"^\[NPC\]\s*Fetchur:\s*thanks\b", re.IGNORECASE)
+_PUZZLER_DONE_RE = re.compile(r"^\[NPC\]\s*Puzzler:.*\bsolved\b", re.IGNORECASE)
+_SB_LEVEL_UP_RE = re.compile(r"^Level \d+\s*[-➡➜→>]+\s*\[(\d+)\]")
+_COLLECTION_UP_RE = re.compile(
+    r"^COLLECTION LEVEL UP\s+(.+?)\s+([IVX\d]+)(?:\s*[-➜➡→>]+\s*([IVX\d]+))?$"
+)
+
+
+def _local_tzinfo(local_tz: datetime.tzinfo | None = None) -> datetime.tzinfo:
+    if local_tz is not None:
+        return local_tz
+    return datetime.datetime.now().astimezone().tzinfo or datetime.timezone.utc
+
+
+def _uuid_variants(uuid: str) -> tuple[str, str]:
+    raw = str(uuid or "").strip().lower().replace("-", "")
+    if len(raw) == 32:
+        dashed = f"{raw[:8]}-{raw[8:12]}-{raw[12:16]}-{raw[16:20]}-{raw[20:]}"
+        return dashed, raw
+    return str(uuid or "").strip().lower(), raw
+
+
+def _lookup_uuid_key(mapping: object, uuid: str):
+    if not isinstance(mapping, dict):
+        return None
+    dashed, dashless = _uuid_variants(uuid)
+    for key in (dashed, dashless):
+        if key in mapping:
+            return mapping[key]
+    for k, v in mapping.items():
+        if str(k).strip().lower().replace("-", "") == dashless:
+            return v
+    return None
+
+
+def _lookup_profile_key(mapping: object, profile_name: str):
+    if not isinstance(mapping, dict):
+        return None
+    target = str(profile_name or "").strip()
+    for key in (target, target.lower(), target.capitalize()):
+        if key in mapping:
+            return mapping[key]
+    target_low = target.lower()
+    for k, v in mapping.items():
+        if str(k).strip().lower() == target_low:
+            return v
+    return None
+
+
+def _read_json_readonly(path: Path) -> tuple[object | None, str | None]:
+    if not path.exists():
+        return None, None
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return json.load(f), None
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        return None, f"{path.name}: {exc}"
+
+
+def get_mc_instance_dir(cfg: dict | None = None) -> Path | None:
+    """Return configured Minecraft instance Path from cfg or profile/config.json, else None."""
+    data = cfg
+    if data is None:
+        loaded, err = _read_json_readonly(DEFAULT_CONFIG_PATH)
+        if err or not isinstance(loaded, dict):
+            return None
+        data = loaded
+    if not isinstance(data, dict):
+        return None
+    raw = str(data.get("mc_instance_dir") or "").strip()
+    return Path(raw) if raw else None
+
+
+def strip_mc(text: str) -> str:
+    """Strip Minecraft color and formatting codes (§0-§9, §a-§f, §k-§o, §r)."""
+    return _MC_COLOR_RE.sub("", text)
+
+
+def _match_chat_event(text: str) -> tuple[str, str] | None:
+    if m := _HOTM_COMMISSION_RE.match(text):
+        return "hotm_commission", m.group(1).strip()
+    if _HOTF_STARLYN_DAILY_RE.search(text):
+        return "hotf_starlyn_daily", text
+    if _HOTF_STARLYN_CLAIM_RE.match(text):
+        return "hotf_starlyn_claim", "Starlyn Contest"
+    if _EXP_SUPERPAIRS_RE.match(text):
+        return "experiment_superpairs", "Superpairs"
+    if m := _EXP_ADDON_RE.match(text):
+        return "experiment_addon", m.group(1)
+    if _RIFT_INFUSION_RE.match(text):
+        return "rift_infusion_consumed", "consumed"
+    if m := _KING_TALKED_RE.match(text):
+        return "king_talked", f"{m.group(1)}/7"
+    if _FETCHUR_DONE_RE.match(text):
+        return "fetchur_done", "Fetchur"
+    if _PUZZLER_DONE_RE.match(text):
+        return "puzzler_done", "Puzzler"
+    if m := _SB_LEVEL_UP_RE.match(text):
+        return "sb_level_up", m.group(1)
+    if m := _COLLECTION_UP_RE.match(text):
+        item, tier_from, tier_to = m.group(1).strip(), m.group(2), m.group(3)
+        detail = f"{item} {tier_from}->{tier_to}" if tier_to else f"{item} {tier_from}"
+        return "collection_level_up", detail
+    return None
+
+
+def parse_chat_lines(
+    lines: list[str],
+    base_local_date: datetime.date,
+    source_file: str,
+    default_profile: str = "Banana",
+    local_tz: datetime.tzinfo | None = None,
+) -> tuple[list[dict], str]:
+    """Parse log lines into UTC-bucketed event dicts and return (events, ending_profile_name)."""
+    tz = _local_tzinfo(local_tz)
+    cur_date = base_local_date
+    prev_secs: int | None = None
+    active_profile = str(default_profile or "Banana")
+    events: list[dict] = []
+    seen_in_sec: dict[tuple[str, str, str, str], int] = {}
+
+    for raw_line in lines:
+        line = raw_line.rstrip("\r\n")
+        tm = _LOG_TIME_RE.match(line)
+        if not tm:
+            continue
+        hh, mm, ss = int(tm.group(1)), int(tm.group(2)), int(tm.group(3))
+        if not (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59):
+            continue
+        cur_secs = hh * 3600 + mm * 60 + ss
+        if prev_secs is not None and cur_secs + 3600 < prev_secs:
+            cur_date += datetime.timedelta(days=1)
+        prev_secs = cur_secs
+
+        cm = _CHAT_LINE_RE.match(line)
+        if not cm:
+            continue
+
+        cleaned = strip_mc(cm.group(4)).strip()
+        if not cleaned:
+            continue
+
+        rm = _CHAT_REPEAT_RE.match(cleaned)
+        base_text = rm.group(1).strip() if rm else cleaned
+        repeat_num = int(rm.group(2)) if (rm and rm.group(2)) else None
+
+        if pm := _PROFILE_SWITCH_RE.match(base_text):
+            active_profile = pm.group(1)
+            continue
+
+        matched = _match_chat_event(base_text)
+        if matched is None:
+            continue
+
+        event_type, detail = matched
+        local_dt = datetime.datetime(
+            cur_date.year, cur_date.month, cur_date.day, hh, mm, ss, tzinfo=tz
+        )
+        utc_dt = local_dt.astimezone(datetime.timezone.utc)
+        utc_ts = utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        utc_day = utc_dt.strftime("%Y-%m-%d")
+
+        sec_key = (active_profile, utc_ts, event_type, detail)
+        next_idx = seen_in_sec.get(sec_key, 0)
+        occ_idx = max(next_idx, repeat_num - 1) if repeat_num is not None else next_idx
+        seen_in_sec[sec_key] = occ_idx + 1
+
+        events.append(
+            {
+                "profile_name": active_profile,
+                "utc_ts": utc_ts,
+                "utc_day": utc_day,
+                "event_type": event_type,
+                "detail": detail,
+                "source_file": source_file,
+                "occurrence_idx": occ_idx,
+            }
+        )
+
+    return events, active_profile
+
+
+def anchor_latest_log_date(
+    lines: list[str],
+    mtime: float,
+    local_tz: datetime.tzinfo | None = None,
+) -> datetime.date:
+    """Resolve starting local calendar date of latest.log from file mtime and midnight wraps."""
+    tz = _local_tzinfo(local_tz)
+    mtime_dt = datetime.datetime.fromtimestamp(mtime, tz=tz)
+    end_date = mtime_dt.date()
+    mtime_secs = mtime_dt.hour * 3600 + mtime_dt.minute * 60 + mtime_dt.second
+
+    prev_secs: int | None = None
+    last_secs: int | None = None
+    wrap_count = 0
+    for line in lines:
+        tm = _LOG_TIME_RE.match(line)
+        if not tm:
+            continue
+        hh, mm, ss = int(tm.group(1)), int(tm.group(2)), int(tm.group(3))
+        if not (0 <= hh <= 23 and 0 <= mm <= 59 and 0 <= ss <= 59):
+            continue
+        cur_secs = hh * 3600 + mm * 60 + ss
+        if prev_secs is not None and cur_secs + 3600 < prev_secs:
+            wrap_count += 1
+        prev_secs = cur_secs
+        last_secs = cur_secs
+
+    if last_secs is not None and last_secs > mtime_secs + 3600:
+        end_date -= datetime.timedelta(days=1)
+
+    return end_date - datetime.timedelta(days=wrap_count)
+
+
+def backfill_logs(
+    conn: sqlite3.Connection,
+    instance_dir: Path,
+    default_profile: str = "Banana",
+    local_tz: datetime.tzinfo | None = None,
+) -> dict:
+    """Read-only scan of un-ingested *.log.gz archives and latest.log into SQLite ledger."""
+    logs_dir = Path(instance_dir) / "logs"
+    result = {"files_scanned": 0, "events_added": 0, "errors": []}
+    if not logs_dir.is_dir():
+        return result
+
+    tz = _local_tzinfo(local_tz)
+    gz_files = sorted(
+        (p for p in logs_dir.iterdir() if p.is_file() and p.name.endswith(".log.gz")),
+        key=lambda p: p.name,
+    )
+
+    for gz_path in gz_files:
+        try:
+            st = gz_path.stat()
+        except OSError as exc:
+            result["errors"].append(f"{gz_path.name}: {exc}")
+            continue
+
+        if sb_ledger.is_file_ingested(conn, gz_path.name, st.st_size, st.st_mtime):
+            continue
+
+        dm = _GZ_DATE_RE.match(gz_path.name)
+        if dm:
+            try:
+                base_date = datetime.date.fromisoformat(dm.group(1))
+            except ValueError:
+                base_date = datetime.datetime.fromtimestamp(st.st_mtime, tz=tz).date()
+        else:
+            base_date = datetime.datetime.fromtimestamp(st.st_mtime, tz=tz).date()
+
+        try:
+            with gzip.open(gz_path, "rt", encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+        except (OSError, EOFError, gzip.BadGzipFile, zlib.error) as exc:
+            result["errors"].append(f"{gz_path.name}: {exc}")
+            continue
+
+        events, _ = parse_chat_lines(
+            lines,
+            base_local_date=base_date,
+            source_file=gz_path.name,
+            default_profile=default_profile,
+            local_tz=tz,
+        )
+        result["events_added"] += sb_ledger.insert_events(conn, events)
+        sb_ledger.mark_file_ingested(conn, gz_path.name, st.st_size, st.st_mtime)
+        result["files_scanned"] += 1
+
+    latest_path = logs_dir / "latest.log"
+    if latest_path.is_file():
+        try:
+            st = latest_path.stat()
+            with open(latest_path, "r", encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+            base_date = anchor_latest_log_date(lines, st.st_mtime, local_tz=tz)
+            events, _ = parse_chat_lines(
+                lines,
+                base_local_date=base_date,
+                source_file="latest.log",
+                default_profile=default_profile,
+                local_tz=tz,
+            )
+            result["events_added"] += sb_ledger.insert_events(conn, events)
+            result["files_scanned"] += 1
+        except OSError as exc:
+            result["errors"].append(f"latest.log: {exc}")
+
+    return result
+
+
+def read_skyhanni_snapshot(instance_dir: Path, uuid: str, profile_name: str) -> dict:
+    """Read SkyHanni config/skyhanni/config.json profile storage read-only."""
+    out = {
+        "placed_minions": [],
+        "kings_talked_to": [],
+        "bazaar_orders": {"buy_count": 0, "sell_count": 0, "buy_orders": {}, "sell_offers": {}},
+        "chocolate_factory": {},
+        "powder_tracker": {},
+        "experimentation": {},
+        "stats": {},
+        "errors": [],
+    }
+    cfg_path = Path(instance_dir) / "config" / "skyhanni" / "config.json"
+    data, err = _read_json_readonly(cfg_path)
+    if err:
+        out["errors"].append(f"skyhanni/{err}")
+        return out
+    if not isinstance(data, dict):
+        return out
+
+    storage = data.get("storage") if isinstance(data.get("storage"), dict) else {}
+    players = storage.get("players") if isinstance(storage.get("players"), dict) else {}
+    player_obj = _lookup_uuid_key(players, uuid)
+    if not isinstance(player_obj, dict):
+        return out
+
+    prof = _lookup_profile_key(player_obj.get("profiles", {}), profile_name)
+    if not isinstance(prof, dict):
+        return out
+
+    minions_raw = prof.get("minions")
+    if isinstance(minions_raw, dict):
+        out["placed_minions"] = [
+            {
+                "name": str(val.get("displayName") or ""),
+                "pos": str(pos),
+                "last_clicked": val.get("lastClicked", 0),
+            }
+            for pos, val in sorted(minions_raw.items())
+            if isinstance(val, dict)
+        ]
+
+    mining = prof.get("mining")
+    if isinstance(mining, dict) and isinstance(mining.get("kingsTalkedTo"), list):
+        out["kings_talked_to"] = list(mining["kingsTalkedTo"])
+
+    bz = prof.get("bazaarOrders")
+    if isinstance(bz, dict):
+        buy_orders = bz.get("buyOrders") if isinstance(bz.get("buyOrders"), dict) else {}
+        sell_offers = bz.get("sellOffers") if isinstance(bz.get("sellOffers"), dict) else {}
+        out["bazaar_orders"] = {
+            "buy_count": len(buy_orders),
+            "sell_count": len(sell_offers),
+            "buy_orders": buy_orders,
+            "sell_offers": sell_offers,
+        }
+
+    cf = prof.get("chocolateFactory")
+    if isinstance(cf, dict):
+        out["chocolate_factory"] = {
+            k: cf[k]
+            for k in (
+                "rawChocPerSecond",
+                "chocolateMultiplier",
+                "currentRabbits",
+                "maxRabbits",
+                "currentChocolate",
+                "maxChocolate",
+            )
+            if k in cf
+        }
+
+    pt = prof.get("powderTracker")
+    if isinstance(pt, dict):
+        out["powder_tracker"] = {
+            "totalChestPicked": pt.get("totalChestPicked", 0),
+            "totalHardStoneCompacted": pt.get("totalHardStoneCompacted", 0),
+            "rewards": pt.get("rewards") if isinstance(pt.get("rewards"), dict) else {},
+        }
+
+    exp = prof.get("experimentation")
+    if isinstance(exp, dict):
+        dry = exp.get("dryStreak") if isinstance(exp.get("dryStreak"), dict) else {}
+        tracker = exp.get("experimentsProfitTracker") if isinstance(exp.get("experimentsProfitTracker"), dict) else {}
+        out["experimentation"] = {
+            "dryStreak": dry,
+            "experimentsDone": tracker.get("experimentsDone", 0),
+            "xpGained": tracker.get("xpGained", 0),
+        }
+
+    stats = prof.get("stats")
+    if isinstance(stats, dict):
+        out["stats"] = dict(stats)
+
+    return out
+
+
+def _read_skyblockapi_file(
+    sbapi_dir: Path,
+    filename: str,
+    uuid: str,
+    profile_name: str | None,
+    errors: list[str],
+) -> dict:
+    data, err = _read_json_readonly(sbapi_dir / filename)
+    if err:
+        errors.append(f"skyblockapi/{err}")
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    root_data = data.get("@skyblockapi:data")
+    user_obj = _lookup_uuid_key(root_data, uuid)
+    if not isinstance(user_obj, dict):
+        return {}
+    if profile_name is None:
+        return dict(user_obj)
+    prof_obj = _lookup_profile_key(user_obj, profile_name)
+    return dict(prof_obj) if isinstance(prof_obj, dict) else {}
+
+
+def read_skyblockapi_snapshot(instance_dir: Path, uuid: str, profile_name: str) -> dict:
+    """Read SkyBlockAPI JSONs (effects, personal_compactor, crystal_data, community_center, currency)."""
+    sbapi_dir = Path(instance_dir) / "config" / "skyblockapi"
+    errors: list[str] = []
+
+    effects = _read_skyblockapi_file(sbapi_dir, "effects.json", uuid, profile_name, errors)
+    compactor = _read_skyblockapi_file(sbapi_dir, "personal_compactor.json", uuid, profile_name, errors)
+    crystal_raw = _read_skyblockapi_file(sbapi_dir, "crystal_data.json", uuid, profile_name, errors)
+    crystals = crystal_raw.get("crystals") if isinstance(crystal_raw.get("crystals"), dict) else crystal_raw
+    community_center = _read_skyblockapi_file(sbapi_dir, "community_center.json", uuid, None, errors)
+    local_currency = _read_skyblockapi_file(sbapi_dir, "currency.json", uuid, profile_name, errors)
+
+    return {
+        "effects": effects,
+        "personal_compactor": compactor,
+        "crystals": crystals if isinstance(crystals, dict) else {},
+        "community_center": community_center,
+        "local_currency": local_currency,
+        "errors": errors,
+    }
+
+
+def _extract_mc_text_component(comp: object) -> str:
+    if comp is None:
+        return ""
+    if isinstance(comp, str):
+        return strip_mc(comp)
+    if isinstance(comp, list):
+        return "".join(_extract_mc_text_component(item) for item in comp)
+    if isinstance(comp, dict):
+        parts = [_extract_mc_text_component(comp.get("text"))]
+        extra = comp.get("extra")
+        if isinstance(extra, list):
+            parts.append("".join(_extract_mc_text_component(item) for item in extra))
+        return "".join(parts)
+    return str(comp)
+
+
+def _resolve_skyocean_chests_path(instance_dir: Path, uuid: str, profile_name: str) -> Path | None:
+    data_dir = Path(instance_dir) / "config" / "skyocean" / "data"
+    if not data_dir.is_dir():
+        return None
+
+    dashed, dashless = _uuid_variants(uuid)
+    uuid_dir: Path | None = None
+    for cand in (dashed, dashless):
+        p = data_dir / cand
+        if p.is_dir():
+            uuid_dir = p
+            break
+    if uuid_dir is None:
+        for child in data_dir.iterdir():
+            if child.is_dir() and child.name.lower().replace("-", "") == dashless:
+                uuid_dir = child
+                break
+    if uuid_dir is None:
+        return None
+
+    target_low = str(profile_name or "").strip().lower()
+    prof_dir = uuid_dir / str(profile_name or "").strip()
+    if not prof_dir.is_dir():
+        prof_dir = None
+        for child in uuid_dir.iterdir():
+            if child.is_dir() and child.name.lower() == target_low:
+                prof_dir = child
+                break
+    if prof_dir is None:
+        return None
+
+    chests_path = prof_dir / "chests.json"
+    return chests_path if chests_path.is_file() else None
+
+
+def _read_skyocean_chests_with_errors(
+    instance_dir: Path,
+    uuid: str,
+    profile_name: str,
+) -> tuple[list[dict], list[str]]:
+    chests_path = _resolve_skyocean_chests_path(instance_dir, uuid, profile_name)
+    if chests_path is None:
+        return [], []
+
+    data, err = _read_json_readonly(chests_path)
+    if err:
+        return [], [f"skyocean/{err}"]
+    if not isinstance(data, dict):
+        return [], []
+
+    raw_items = data.get("@skyocean:data")
+    if not isinstance(raw_items, list):
+        return [], []
+
+    normalized: list[dict] = []
+    for entry in raw_items:
+        if not isinstance(entry, dict):
+            continue
+        stack = entry.get("item_stack")
+        if not isinstance(stack, dict):
+            continue
+        comps = stack.get("components") if isinstance(stack.get("components"), dict) else {}
+        custom_data = comps.get("minecraft:custom_data") if isinstance(comps.get("minecraft:custom_data"), dict) else {}
+        mc_id = str(stack.get("id") or "")
+        sb_id = str(custom_data.get("id") or mc_id)
+        name = _extract_mc_text_component(comps.get("minecraft:custom_name")).strip()
+        if not name:
+            name = mc_id.removeprefix("minecraft:").replace("_", " ").title()
+        count = int(stack.get("count", 1) or 1)
+        pos = entry.get("pos")
+        normalized.append(
+            {
+                "name": name,
+                "id": sb_id,
+                "count": count,
+                "pos": list(pos) if isinstance(pos, list) else pos,
+            }
+        )
+    return normalized, []
+
+
+def read_skyocean_chests(instance_dir: Path, uuid: str, profile_name: str) -> list[dict]:
+    """Read SkyOcean chests.json and return normalized [{name, id, count, pos}]."""
+    items, _ = _read_skyocean_chests_with_errors(instance_dir, uuid, profile_name)
+    return items
+
+
+def read_all_local_snapshots(
+    instance_dir: Path,
+    uuid: str,
+    profile_name: str,
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    """Merge SkyHanni, SkyBlockAPI, SkyOcean chest counts, and ledger kings_met."""
+    sh = read_skyhanni_snapshot(instance_dir, uuid, profile_name)
+    sbapi = read_skyblockapi_snapshot(instance_dir, uuid, profile_name)
+    chests, chest_errors = _read_skyocean_chests_with_errors(instance_dir, uuid, profile_name)
+
+    ledger_kings = sb_ledger.get_kings_met(conn, profile_name) if conn is not None else 0
+    kings_met = max(len(sh.get("kings_talked_to", [])), ledger_kings)
+
+    errors = [*sh.get("errors", []), *sbapi.get("errors", []), *chest_errors]
+
+    return {
+        "placed_minions": sh["placed_minions"],
+        "kings_talked_to": sh["kings_talked_to"],
+        "kings_met": kings_met,
+        "bazaar_orders": sh["bazaar_orders"],
+        "chocolate_factory": sh["chocolate_factory"],
+        "powder_tracker": sh["powder_tracker"],
+        "experimentation": sh["experimentation"],
+        "stats": sh["stats"],
+        "effects": sbapi["effects"],
+        "personal_compactor": sbapi["personal_compactor"],
+        "crystals": sbapi["crystals"],
+        "community_center": sbapi["community_center"],
+        "local_currency": sbapi["local_currency"],
+        "island_chests_count": len(chests),
+        "island_chests_total_items": sum(int(c.get("count", 1)) for c in chests),
+        "errors": errors,
+    }

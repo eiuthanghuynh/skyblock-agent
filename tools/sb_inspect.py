@@ -1,0 +1,585 @@
+#!/usr/bin/env python3
+"""Tier-2 deep profile inspector reading profile_detail.json and live local telemetry/mods."""
+
+import argparse
+import datetime
+import json
+import sys
+from pathlib import Path
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+TOOLS_DIR = Path(__file__).resolve().parent
+ROOT = TOOLS_DIR.parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import mc_local  # noqa: E402
+import sb_ledger  # noqa: E402
+import sb_watch  # noqa: E402
+
+DETAIL_PATH = TOOLS_DIR / ".cache" / "profile_detail.json"
+CONFIG_PATH = ROOT / "profile" / "config.json"
+DB_PATH = sb_ledger.DEFAULT_DB_PATH
+PID_PATH = sb_watch.PID_PATH
+LOCAL_HANDLERS = {"dailies", "history", "local", "island-chests"}
+
+
+def fmt_num(val) -> str:
+    if val is None:
+        return "N/A"
+    val = float(val)
+    if val >= 1_000_000_000:
+        return f"{val / 1_000_000_000:.2f}B"
+    if val >= 1_000_000:
+        return f"{val / 1_000_000:.2f}M"
+    if val >= 1_000:
+        return f"{val / 1_000:.1f}k"
+    return f"{int(val):,}"
+
+
+def fmt_item_full(it: dict) -> str:
+    head = it["name"]
+    if it.get("count", 1) > 1:
+        head += f" x{it['count']}"
+    meta = []
+    if it.get("id"):
+        meta.append(it["id"])
+    if it.get("stars"):
+        meta.append(f"{it['stars']}*")
+    if it.get("recomb"):
+        meta.append("Recomb")
+    if it.get("hpb"):
+        meta.append(f"HPB:{it['hpb']}")
+    if it.get("soulbound"):
+        meta.append("Soulbound")
+    line = f"- {head}" + (f" ({', '.join(meta)})" if meta else "")
+    ench = it.get("enchants") or {}
+    if ench:
+        e_str = ", ".join(f"{k}:{v}" for k, v in sorted(ench.items()))
+        line += f"\n    Enchants: {e_str}"
+    gems = it.get("gems") or {}
+    if gems:
+        g_str = ", ".join(f"{k}:{v}" for k, v in sorted(gems.items()))
+        line += f"\n    Gems: {g_str}"
+    return line
+
+
+def load_detail() -> dict:
+    if not DETAIL_PATH.exists():
+        print("[ERROR] Chưa có dữ liệu cache. Hãy chạy `python tools/sb_sync.py` trước.", file=sys.stderr)
+        sys.exit(1)
+    return json.loads(DETAIL_PATH.read_text(encoding="utf-8"))
+
+
+def match_filter(text: str, flt: str | None) -> bool:
+    if not flt:
+        return True
+    return flt.lower() in text.lower()
+
+
+def show_hotm(d: dict, _flt):
+    h = d["hotm"]
+    print(f"=== HOTM (Tier {h['tier']} | {fmt_num(h['xp'])} XP) ===")
+    print(f"Pickaxe Ability: {h['selected_ability']} | Greater Mines visited: {h['greater_mines_visited']}")
+    for pkey, label in [("mithril_powder", "Mithril"), ("gemstone_powder", "Gemstone"), ("glacite_powder", "Glacite")]:
+        p = h[pkey]
+        print(f"  {label} Powder: {fmt_num(p['available'])} avail + {fmt_num(p['spent'])} spent = {fmt_num(p['total'])} total")
+    forge = d.get("forge") or {}
+    unlocked = int(forge.get("unlocked_slots", 0) or 0)
+    active = int(forge.get("active_count", 0) or 0)
+    ready = int(forge.get("ready_count", 0) or 0)
+    print(f"Forge: {active}/{unlocked} active ({ready} ready)")
+    for slot in forge.get("slots") or []:
+        sid = slot.get("id", "?")
+        slot_num = slot.get("slot", "?")
+        start_ms = int(slot.get("start_time_ms") or 0)
+        if start_ms > 0:
+            started = datetime.datetime.fromtimestamp(start_ms / 1000, tz=datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        else:
+            started = "unknown"
+        status = "READY" if slot.get("notified") else "Forging"
+        print(f"  - Slot {slot_num}: {sid} | started {started} | {status}")
+    print(f"Unlocked Perks ({len(h['nodes'])}):")
+    for k, v in sorted(h["nodes"].items()):
+        print(f"  - {k}: Lv {v}")
+
+
+def show_hotf(d: dict, _flt):
+    h = d["hotf"]
+    print(f"=== HOTF (Tier {h['tier']} | {fmt_num(h['xp'])} XP) ===")
+    print(f"Axe Ability: {h['selected_ability']}")
+    for wkey, label in [("forest_whispers", "Forest"), ("desert_whispers", "Desert")]:
+        w = h[wkey]
+        print(f"  {label} Whispers: {fmt_num(w['available'])} avail + {fmt_num(w['spent'])} spent = {fmt_num(w['total'])} total")
+    print(f"Unlocked Perks ({len(h['nodes'])}):")
+    for k, v in sorted(h["nodes"].items()):
+        print(f"  - {k}: Lv {v}")
+
+
+def show_gear(d: dict, flt):
+    g = d["gear"]
+    for key, title in [("armor", "Armor"), ("equipment", "Equipment"), ("inventory", "Inventory"), ("wardrobe", "Wardrobe")]:
+        items = [it for it in g.get(key) or [] if match_filter(it["name"] + " " + it.get("id", ""), flt)]
+        print(f"=== {title} ({len(items)}) ===")
+        for it in items:
+            print(fmt_item_full(it))
+
+
+def show_accessories(d: dict, flt):
+    c = d["combat"]
+    accs = [it for it in d["gear"].get("talisman_bag") or [] if match_filter(it["name"] + " " + it.get("id", ""), flt)]
+    print(f"=== Accessories ({len(accs)} shown) | MP: {c['mp']} | Power: {c['selected_power']} ===")
+    print(f"Unlocked Powers: {', '.join(c.get('unlocked_powers') or []) or 'None'}")
+    tuning = {k: v for k, v in (c.get("tuning_slot0") or {}).items() if v}
+    print(f"Tuning ({c['tuning_spent']}/{c['tuning_max']}): {tuning or 'None'}")
+    for it in accs:
+        tags = []
+        if it.get("recomb"):
+            tags.append("Recomb")
+        if it.get("soulbound"):
+            tags.append("SB")
+        suffix = f" [{' '.join(tags)}]" if tags else ""
+        print(f"- {it['name']} ({it.get('id', '')}){suffix}")
+
+
+def show_museum(d: dict, flt):
+    m = d["museum"]
+    print(f"=== Museum | Enabled: {m['enabled']} | Items: {m['items_count']} | Special: {m['special_count']} | Value: {fmt_num(m['value'])} ===")
+    if not m["enabled"]:
+        print("Museum API đang OFF (hoặc chưa donate món nào). Bật trong SkyBlock Settings -> API Settings -> Museum API.")
+        return
+    for iid, info in sorted((m.get("items") or {}).items()):
+        names = ", ".join(info.get("names") or [])
+        line = f"- {iid}" + (f" ({names})" if names else "") + (" [BORROWING]" if info.get("borrowing") else "")
+        if match_filter(line, flt):
+            print(line)
+
+
+def show_chests(d: dict, flt):
+    g = d["gear"]
+    for key, title in [("ender_chest", "Enderchest"), ("personal_vault", "Personal Vault")]:
+        items = [it for it in g.get(key) or [] if match_filter(it["name"] + " " + it.get("id", ""), flt)]
+        print(f"=== {title} ({len(items)}) ===")
+        for it in items:
+            print(fmt_item_full(it))
+    bps = g.get("backpacks") or {}
+    for slot, b_items in bps.items():
+        filtered = [it for it in b_items if match_filter(it["name"] + " " + it.get("id", ""), flt)]
+        if filtered:
+            print(f"=== Backpack #{slot} ({len(filtered)}) ===")
+            for it in filtered:
+                print(fmt_item_full(it))
+    sacks = {k: v for k, v in (g.get("sacks") or {}).items() if match_filter(k, flt)}
+    if sacks:
+        top_sacks = sorted(sacks.items(), key=lambda kv: kv[1], reverse=True)[:25]
+        print(f"=== Top Sacks ({len(sacks)} total matching) ===")
+        for k, v in top_sacks:
+            print(f"- {k}: {v:,}")
+
+
+def show_garden(d: dict, _flt):
+    g = d["garden"]
+    print(f"=== Garden | Enabled: {g['enabled']} | Level: {g['level']} ({fmt_num(g['xp'])} XP) ===")
+    if not g["enabled"]:
+        return
+    print(f"Copper: {fmt_num(g['copper'])} | Visitors: {g.get('visitors_served', 0)} ({g.get('unique_visitors', 0)} unique) | Plots: {g.get('unlocked_plots', 0)}")
+    crops = g.get("crop_milestones") or {}
+    if crops:
+        print("Crops Collected:")
+        for k, v in sorted(crops.items(), key=lambda kv: kv[1], reverse=True):
+            print(f"  - {k}: {int(v):,}")
+    if g.get("greenhouse"):
+        print("Greenhouse/Composter:", json.dumps(g["greenhouse"], ensure_ascii=False)[:400])
+
+
+def show_rift(d: dict, _flt):
+    r = d["rift"]
+    vamp = d["combat"]["slayers"]["vampire"]
+    print("=== Rift ===")
+    print(f"Timecharms: {r['timecharms']} | Enigma Souls: {r['enigma_souls']} | Motes: {fmt_num(r['motes'])} (Lifetime: {fmt_num(r['lifetime_motes'])}) | Visits: {r.get('visits', 0)}")
+    print(f"Enigma Cloak: {r.get('bought_cloak', False)} | Montezuma Unlocked: {r.get('montezuma_unlocked', False)} ({r.get('montezuma_cats', 0)} cats)")
+    ww = r.get("wyld_woods") or {}
+    if ww:
+        print(f"Wyld Woods: {ww}")
+    if r.get("found_souls"):
+        print(f"Found Souls: {', '.join(r['found_souls'])}")
+    for key, title in [("equipment", "Rift Equipment"), ("armor", "Rift Armor"), ("inventory", "Rift Inventory"), ("ender_chest", "Rift Enderchest")]:
+        items = r.get(key) or []
+        if items:
+            print(f"{title} ({len(items)}): " + ", ".join(f"{it['name']}" + (f" x{it['count']}" if it.get('count', 1) > 1 else "") for it in items))
+    print(f"Vampire Slayer: Lv {vamp['level']} ({vamp['xp']} XP)")
+
+
+def show_crimson(d: dict, _flt):
+    c = d["crimson"]
+    print("=== Crimson Isle ===")
+    print(f"Faction: {c['faction']} | Mage Rep: {c['mage_rep']} | Barbarian Rep: {c['barbarian_rep']}")
+    print(f"Kuudra Completions: {c['kuudra_tiers'] or 'None'}")
+    print(f"Trophy Fish: {c['trophy_fish_total']} caught ({c['trophy_fish_unique']} unique entries) | Dojo Score: {c['dojo_score']}")
+
+
+def show_minions(d: dict, flt):
+    m = d["minions"]
+    print(f"=== Minions | Unique Crafted: {m['unique_crafted']} | Next Slot: {m['next_slot_at']} (need {m['to_next_slot']}) ===")
+    for k, v in (m.get("by_type") or {}).items():
+        if match_filter(k, flt):
+            print(f"- {k}: max Tier {v}")
+
+
+def show_collections(d: dict, flt):
+    colls = d.get("collections") or {}
+    rows = [(cid, info) for cid, info in sorted(colls.items()) if match_filter(cid + " " + info.get("name", ""), flt)]
+    print(f"=== Collections ({len(rows)} matching) ===")
+    for cid, info in rows[:60]:
+        print(f"- {info['name']} ({cid}): Tier {info['tier']}/{info['max_tier']} ({info['amount']:,})")
+    if len(rows) > 60:
+        print(f"... ({len(rows) - 60} more; pass --filter <keyword> to narrow)")
+
+
+def show_pets(d: dict, flt):
+    p = d["pets"]
+    print(f"=== Pets ({p['count']} total) | Active: {p['active']} ===")
+    for pet in p.get("list") or []:
+        line = f"- {str(pet.get('tier', '')).title()} {pet.get('type')} (XP: {fmt_num(pet.get('exp'))}, Item: {pet.get('heldItem') or 'None'})" + (" [ACTIVE]" if pet.get("active") else "")
+        if match_filter(line, flt):
+            print(line)
+
+
+def _load_config() -> tuple[dict, str, str, Path | None]:
+    cfg = {}
+    if CONFIG_PATH.is_file():
+        try:
+            loaded = json.loads(CONFIG_PATH.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, dict):
+                cfg = loaded
+        except (OSError, json.JSONDecodeError, ValueError):
+            cfg = {}
+    profile_name = str(cfg.get("profile_name") or "Banana").strip() or "Banana"
+    uuid = str(cfg.get("uuid") or "").strip()
+    instance_dir = mc_local.get_mc_instance_dir(cfg)
+    return cfg, profile_name, uuid, instance_dir
+
+
+def _fmt_duration(seconds: float) -> str:
+    secs = max(0, int(seconds))
+    if secs >= 86400:
+        return f"{secs // 86400}d {(secs % 86400) // 3600}h"
+    if secs >= 3600:
+        return f"{secs // 3600}h {(secs % 3600) // 60}m"
+    if secs >= 60:
+        return f"{secs // 60}m"
+    return f"{secs}s"
+
+
+def _fmt_signed_num(val: float) -> str:
+    sign = "+" if val >= 0 else "-"
+    return f"{sign}{fmt_num(abs(val))}"
+
+
+def show_dailies(_d, flt):
+    _, profile_name, _, instance_dir = _load_config()
+    conn = sb_ledger.init_db(DB_PATH)
+    try:
+        if instance_dir is not None and instance_dir.is_dir():
+            bf = mc_local.backfill_logs(conn, instance_dir, default_profile=profile_name)
+        else:
+            bf = {"files_scanned": 0, "events_added": 0, "errors": []}
+        summary = sb_ledger.get_daily_summary(conn, profile_name)
+    finally:
+        conn.close()
+
+    print(f"=== Dailies ({profile_name} | UTC {summary['utc_day']} | reset in {summary['reset_in_str']}) ===")
+    print(f"HOTM Comms: {summary['hotm_commissions']}/4")
+    print(f"HOTF Starlyn: {summary['hotf_starlyn_daily']}/3 (claims: {summary['hotf_starlyn_claims']})")
+    print(f"Experiments: Superpairs {summary['experiments_superpairs']}/1 | Addons: {summary['experiments_addon']}")
+    rift_extra = (
+        f" (last: {summary['last_rift_ago_str']} at {summary['last_rift_utc']})"
+        if summary.get("last_rift_ago_str")
+        else " (none recorded)"
+    )
+    print(f"Rift Infusions: {summary['rift_infusions']} used today{rift_extra}")
+    fetchur = "DONE" if summary["fetchur_done"] else "Not done"
+    puzzler = "DONE" if summary["puzzler_done"] else "Not done"
+    print(f"Fetchur: {fetchur} | Puzzler: {puzzler}")
+    if bf.get("errors"):
+        print(f"Backfill warnings: {'; '.join(bf['errors'])}")
+
+    events = [
+        ev
+        for ev in (summary.get("events_today") or [])
+        if match_filter(f"{ev.get('utc_ts', '')} {ev.get('event_type', '')} {ev.get('detail', '')}", flt)
+    ]
+    print(f"Today's Events ({len(events)}):")
+    if not events:
+        print("  - None")
+        return
+    for ev in events:
+        detail_part = f": {ev['detail']}" if ev.get("detail") else ""
+        src_part = f" ({ev['source_file']})" if ev.get("source_file") else ""
+        print(f"  - [{ev['utc_ts']}] {ev['event_type']}{detail_part}{src_part}")
+
+
+def show_history(_d, flt, days: int = 7):
+    _, profile_name, _, _ = _load_config()
+    span = max(1, int(days))
+    conn = sb_ledger.init_db(DB_PATH)
+    try:
+        rows = sb_ledger.get_history(conn, profile_name, days=span)
+        vel = sb_ledger.get_velocity(conn, profile_name, days=span)
+    finally:
+        conn.close()
+
+    filtered = [
+        r
+        for r in rows
+        if match_filter(f"{r['utc_day']} {' '.join(r.get('milestones') or [])}", flt)
+    ]
+    print(f"=== History ({profile_name} | Last {span} day(s)) ===")
+    if not filtered:
+        print(f"No events recorded in the last {span} day(s).")
+    else:
+        print("UTC Date    | Comms | Starlyn | Exp   | Rift | NPCs | Milestones")
+        for r in filtered:
+            exp_str = f"{r['experiments_superpairs']}+{r['experiments_addon']}"
+            npcs_str = ("F" if r["fetchur_done"] else "-") + "/" + ("P" if r["puzzler_done"] else "-")
+            miles_str = ", ".join(r.get("milestones") or []) or "-"
+            print(
+                f"{r['utc_day']:<11} | {r['hotm_commissions']:>3}/4 | {r['hotf_starlyn_daily']:>5}/3 | "
+                f"{exp_str:<5} | {r['rift_infusions']:>4} | {npcs_str:<4} | {miles_str}"
+            )
+
+    print(f"\nVelocity ({vel['sample_count']} snapshot(s), {vel['span_hours']:.1f}h span):")
+    if vel["sample_count"] == 0:
+        print("  No snapshots recorded yet (run `python tools/sb_sync.py` to start tracking velocity).")
+        return
+    print(
+        f"  Δ SB Level: {vel['delta_sb_level']:+.2f} | "
+        f"Δ Cash: {_fmt_signed_num(vel['delta_cash'])} | "
+        f"Δ MP: {vel['delta_mp']:+d} | "
+        f"Δ HOTM XP: {_fmt_signed_num(vel['delta_hotm_xp'])} ({fmt_num(vel['hotm_xp_per_day'])}/day)"
+    )
+    if vel["next_hotm_tier"] is not None:
+        eta_str = f"{vel['eta_days_next_hotm']:.2f} days" if vel["eta_days_next_hotm"] is not None else "N/A (0 XP/day)"
+        print(f"  ETA to HOTM {vel['next_hotm_tier']}: {eta_str}")
+    else:
+        print("  HOTM Tier: Max tier reached")
+
+
+def show_local(_d, flt):
+    _, profile_name, uuid, instance_dir = _load_config()
+    pid = sb_watch.read_pid_file(PID_PATH)
+    if pid is not None and sb_watch.is_pid_running(pid):
+        watcher_status = f"RUNNING (PID {pid})"
+    elif pid is not None:
+        watcher_status = f"STOPPED (stale PID {pid})"
+    else:
+        watcher_status = "STOPPED"
+
+    conn = sb_ledger.init_db(DB_PATH)
+    try:
+        heartbeat = sb_ledger.get_state(conn, "last_heartbeat_utc") or "never"
+        if instance_dir is None or not instance_dir.is_dir():
+            print(f"=== Local Telemetry ({profile_name}) ===")
+            print(f"Watcher: {watcher_status} | Last heartbeat (UTC): {heartbeat}")
+            print("Local mods unavailable: mc_instance_dir is not configured or missing.")
+            return
+        snap = mc_local.read_all_local_snapshots(instance_dir, uuid, profile_name, conn=conn)
+    finally:
+        conn.close()
+
+    print(f"=== Local Telemetry ({profile_name}) ===")
+    print(f"Watcher: {watcher_status} | Last heartbeat (UTC): {heartbeat}")
+
+    # SkyHanni real computed stats (last-worn-gear caveat)
+    stats = snap.get("stats") or {}
+    stat_items = [
+        (k, v)
+        for k, v in stats.items()
+        if match_filter(k, flt)
+    ]
+    print("\nSkyHanni Real Computed Stats (reflects gear/pet last worn in-game):")
+    if not stat_items:
+        print("  - None")
+    else:
+        formatted_stats = [
+            f"{k}: {int(v) if isinstance(v, (int, float)) and float(v).is_integer() else v}"
+            for k, v in stat_items
+        ]
+        for i in range(0, len(formatted_stats), 5):
+            print("  " + " | ".join(formatted_stats[i : i + 5]))
+
+    # Placed Minions
+    minions = [
+        m for m in (snap.get("placed_minions") or [])
+        if match_filter(f"{m.get('name', '')} {m.get('pos', '')}", flt)
+    ]
+    print(f"\nPlaced Minions ({len(minions)}):")
+    if not minions:
+        print("  - None")
+    else:
+        for m in minions:
+            print(f"  - {m.get('name') or 'Unknown'} @ {m.get('pos')}")
+
+    # 7 Kings
+    kings_talked = snap.get("kings_talked_to") or []
+    kings_suffix = f" ({', '.join(kings_talked)})" if kings_talked else ""
+    print(f"\n7 Kings: {snap.get('kings_met', 0)}/7 met{kings_suffix}")
+
+    # Bazaar Orders
+    bz = snap.get("bazaar_orders") or {}
+    buy_orders = bz.get("buy_orders") or {}
+    sell_offers = bz.get("sell_offers") or {}
+    print(f"Bazaar Orders: {bz.get('buy_count', 0)} buy | {bz.get('sell_count', 0)} sell")
+    for label, orders in [("Buy", buy_orders), ("Sell", sell_offers)]:
+        for item_key, order_info in orders.items():
+            if match_filter(f"{label} {item_key}", flt):
+                print(f"  - [{label}] {item_key}: {order_info}")
+
+    # Crystal Nucleus
+    crystals = snap.get("crystals") or {}
+    crystal_items = [(k, v) for k, v in crystals.items() if match_filter(f"{k} {v}", flt)]
+    if crystal_items:
+        c_str = ", ".join(f"{k}={v}" for k, v in crystal_items)
+        print(f"Crystal Nucleus: {c_str}")
+    else:
+        print("Crystal Nucleus: None")
+
+    # Personal Compactor
+    pc = snap.get("personal_compactor") or {}
+    pc_thresh = pc.get("sack_threshold") or {}
+    pc_items = pc.get("items") or {}
+    print("Personal Compactor:")
+    if not pc_items and not pc_thresh:
+        print("  - None")
+    else:
+        for cat in sorted(set(pc_thresh.keys()) | set(pc_items.keys())):
+            raw_cat = pc_items.get(cat)
+            if isinstance(raw_cat, dict):
+                enabled = sorted(k.removeprefix("item:") for k, on in raw_cat.items() if on)
+            elif isinstance(raw_cat, list):
+                enabled = [str(x).removeprefix("item:") for x in raw_cat]
+            else:
+                enabled = []
+            enabled = [x for x in enabled if match_filter(f"{cat} {x}", flt)]
+            thresh_str = f"sack_threshold={pc_thresh[cat]}" if cat in pc_thresh else ""
+            items_str = ", ".join(enabled) if enabled else "none"
+            meta_str = f" ({thresh_str})" if thresh_str else ""
+            print(f"  - {cat}{meta_str}: {items_str}")
+
+    # Cookie / GodPot timers
+    effects = snap.get("effects") or {}
+    now_ms = int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000)
+    cookie_exp = effects.get("boosterCookieExpireTime") or 0
+    if isinstance(cookie_exp, (int, float)) and cookie_exp > now_ms:
+        cookie_str = f"{_fmt_duration((cookie_exp - now_ms) / 1000)} remaining"
+    else:
+        cookie_str = "OFF"
+    god_dur = effects.get("godPotionDuration") or 0
+    if isinstance(god_dur, (int, float)) and god_dur > 0:
+        god_str = f"{_fmt_duration(god_dur / 1000)} remaining"
+    else:
+        god_str = "OFF"
+    print(f"Effects: Cookie {cookie_str} | GodPot {god_str}")
+
+    # Community Center & Local Currency/Chests summary
+    cc = snap.get("community_center") or {}
+    if cc:
+        bits_avail = cc.get("bitsAvailable")
+        bits_str = bits_avail if bits_avail else 0
+        print(f"Community Center: Rank={cc.get('rank', 'N/A')} | Gems={cc.get('gems', 0)} | BitsAvail={bits_str}")
+    curr = snap.get("local_currency") or {}
+    if curr:
+        print(
+            f"Local Currency (client snapshot): Purse={fmt_num(curr.get('purse'))} | "
+            f"CoopBank={fmt_num(curr.get('coopBank'))} | Motes={fmt_num(curr.get('motes'))} | "
+            f"Bits={fmt_num(curr.get('bits'))}"
+        )
+    print(
+        f"SkyOcean Island Chests: {snap.get('island_chests_total_items', 0):,} item(s) "
+        f"across {snap.get('island_chests_count', 0):,} stack(s)"
+    )
+
+    if snap.get("errors"):
+        print(f"Warnings: {'; '.join(snap['errors'])}")
+
+
+def show_island_chests(_d, flt):
+    _, profile_name, uuid, instance_dir = _load_config()
+    if instance_dir is None or not instance_dir.is_dir():
+        print(f"=== Island Chests ({profile_name}) ===")
+        print("SkyOcean chests unavailable: mc_instance_dir is not configured or missing.")
+        return
+
+    items = mc_local.read_skyocean_chests(instance_dir, uuid, profile_name)
+    grouped: dict[tuple[str, str], dict] = {}
+    matched_stacks = 0
+    for it in items:
+        name = str(it.get("name") or "Unknown")
+        sb_id = str(it.get("id") or "")
+        if not match_filter(f"{name} {sb_id}", flt):
+            continue
+        matched_stacks += 1
+        key = (name, sb_id)
+        entry = grouped.get(key)
+        if entry is None:
+            entry = {"name": name, "id": sb_id, "total": 0, "coords": []}
+            grouped[key] = entry
+        entry["total"] += int(it.get("count", 1) or 1)
+        pos = it.get("pos")
+        if pos is not None and pos not in entry["coords"]:
+            entry["coords"].append(pos)
+
+    total_qty = sum(e["total"] for e in grouped.values())
+    print(
+        f"=== Island Chests ({profile_name} | {len(grouped)} unique item(s), "
+        f"{total_qty:,} total across {matched_stacks} stack(s)) ==="
+    )
+    if not grouped:
+        print("  - None")
+        return
+    for e in sorted(grouped.values(), key=lambda x: (-x["total"], x["name"].lower())):
+        coords_shown = ", ".join(str(c) for c in e["coords"][:3]) or "unknown"
+        extra = f" (+{len(e['coords']) - 3} more chest(s))" if len(e["coords"]) > 3 else ""
+        id_part = f" ({e['id']})" if e["id"] else ""
+        print(f"- {e['name']}{id_part} x{e['total']:,} @ {coords_shown}{extra}")
+
+
+HANDLERS = {
+    "hotm": show_hotm,
+    "hotf": show_hotf,
+    "gear": show_gear,
+    "accessories": show_accessories,
+    "museum": show_museum,
+    "chests": show_chests,
+    "garden": show_garden,
+    "rift": show_rift,
+    "crimson": show_crimson,
+    "minions": show_minions,
+    "collections": show_collections,
+    "pets": show_pets,
+    "dailies": show_dailies,
+    "history": show_history,
+    "local": show_local,
+    "island-chests": show_island_chests,
+}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Inspect cached Tier-2 SkyBlock profile details and live local telemetry")
+    parser.add_argument("section", choices=sorted(HANDLERS.keys()))
+    parser.add_argument("--filter", help="Optional case-insensitive substring filter")
+    parser.add_argument("--days", type=int, default=7, help="Number of UTC days for history (default: 7)")
+    args = parser.parse_args()
+    if args.section in LOCAL_HANDLERS:
+        if args.section == "history":
+            show_history(None, args.filter, days=args.days)
+        else:
+            HANDLERS[args.section](None, args.filter)
+        return
+    detail = load_detail()
+    HANDLERS[args.section](detail, args.filter)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,551 @@
+#!/usr/bin/env python3
+"""Unit tests for nbt_parser.py, sb_sync.py (Official Hypixel API v2), and sb_inspect.py."""
+
+import base64
+import contextlib
+import datetime
+import gzip
+import io
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TOOLS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS_DIR))
+
+import nbt_parser  # noqa: E402
+import sb_inspect  # noqa: E402
+import sb_sync  # noqa: E402
+
+
+# Minimal NBT binary encoder for realistic fixture creation
+def _nbt_str(s: str) -> bytes:
+    b = s.encode("utf-8")
+    return struct.pack(">H", len(b)) + b
+
+
+def _nbt_tag(tag_type: int, name: str, payload: bytes) -> bytes:
+    return struct.pack(">b", tag_type) + _nbt_str(name) + payload
+
+
+def _nbt_compound(fields: list[bytes]) -> bytes:
+    return b"".join(fields) + b"\x00"
+
+
+def _nbt_list(elem_type: int, items: list[bytes]) -> bytes:
+    return struct.pack(">bi", elem_type, len(items)) + b"".join(items)
+
+
+def make_item_nbt_compound(
+    name: str,
+    item_id: str,
+    count: int = 1,
+    reforge: str = "",
+    stars: int = 0,
+    hpb: int = 0,
+    recomb: int = 0,
+    enchants: dict | None = None,
+    lore: list[str] | None = None,
+    gems: dict | None = None,
+    donated_museum: bool = False,
+) -> bytes:
+    extra_fields = [_nbt_tag(8, "id", _nbt_str(item_id))]
+    if reforge:
+        extra_fields.append(_nbt_tag(8, "modifier", _nbt_str(reforge)))
+    if stars:
+        extra_fields.append(_nbt_tag(3, "upgrade_level", struct.pack(">i", stars)))
+    if hpb:
+        extra_fields.append(_nbt_tag(3, "hot_potato_count", struct.pack(">i", hpb)))
+    if recomb:
+        extra_fields.append(_nbt_tag(3, "rarity_upgrades", struct.pack(">i", recomb)))
+    if donated_museum:
+        extra_fields.append(_nbt_tag(1, "donated_museum", struct.pack(">b", 1)))
+    if enchants:
+        e_fields = [_nbt_tag(3, k, struct.pack(">i", v)) for k, v in enchants.items()]
+        extra_fields.append(_nbt_tag(10, "enchantments", _nbt_compound(e_fields)))
+    if gems:
+        g_fields = [_nbt_tag(8, k, _nbt_str(v)) for k, v in gems.items()]
+        extra_fields.append(_nbt_tag(10, "gems", _nbt_compound(g_fields)))
+
+    disp_fields = [_nbt_tag(8, "Name", _nbt_str(name))]
+    if lore:
+        disp_fields.append(_nbt_tag(9, "Lore", _nbt_list(8, [_nbt_str(l) for l in lore])))
+
+    tag_comp = _nbt_compound([
+        _nbt_tag(10, "display", _nbt_compound(disp_fields)),
+        _nbt_tag(10, "ExtraAttributes", _nbt_compound(extra_fields)),
+    ])
+    return _nbt_compound([
+        _nbt_tag(1, "Count", struct.pack(">b", count)),
+        _nbt_tag(10, "tag", tag_comp),
+    ])
+
+
+def encode_inv_b64(item_compounds: list[bytes]) -> str:
+    root = _nbt_tag(10, "", _nbt_compound([_nbt_tag(9, "i", _nbt_list(10, item_compounds))]))
+    gz = gzip.compress(root)
+    return base64.b64encode(gz).decode("ascii")
+
+
+class TestSkyBlockOfficialSync(unittest.TestCase):
+    def test_nbt_parser_decodes_full_item_metadata(self):
+        b64 = encode_inv_b64([
+            _nbt_compound([]),  # empty slot 0
+            make_item_nbt_compound(
+                "§6Sharp Aspect of the Dragons",
+                "ASPECT_OF_THE_DRAGON",
+                reforge="sharp",
+                stars=5,
+                hpb=10,
+                recomb=1,
+                enchants={"sharpness": 6, "critical": 6},
+                gems={"JASPER_0": "FINE"},
+                lore=["§7Damage: §c+225", "§8* Co-op Soulbound *"],
+                donated_museum=True,
+            ),
+        ])
+        items = nbt_parser.decode_inventory_b64(b64)
+        self.assertEqual(len(items), 1)
+        it = items[0]
+        self.assertEqual(it["slot"], 1)
+        self.assertEqual(it["name"], "Sharp Aspect of the Dragons")
+        self.assertEqual(it["id"], "ASPECT_OF_THE_DRAGON")
+        self.assertEqual(it["stars"], 5)
+        self.assertEqual(it["hpb"], 10)
+        self.assertEqual(it["recomb"], 1)
+        self.assertEqual(it["enchants"], {"sharpness": 6, "critical": 6})
+        self.assertEqual(it["gems"], {"JASPER_0": "FINE"})
+        self.assertTrue(it["soulbound"])
+
+    def test_build_detail_render_state_and_inspect_all_sections(self):
+        uuid = "00000000000040008000000000000001"
+        armor_b64 = encode_inv_b64([
+            make_item_nbt_compound("§6Fierce Strong Dragon Boots", "STRONG_DRAGON_BOOTS", reforge="fierce", hpb=10),
+            make_item_nbt_compound("§6Fierce Strong Dragon Helmet", "STRONG_DRAGON_HELMET", reforge="fierce"),
+        ])
+        inv_b64 = encode_inv_b64([
+            make_item_nbt_compound("§6Spicy Aspect of the Dragons", "ASPECT_OF_THE_DRAGON", reforge="spicy", stars=3, enchants={"sharpness": 5}),
+            make_item_nbt_compound("§5Pickonimbus 2000", "PICKONIMBUS"),
+        ])
+        acc_b64 = encode_inv_b64([
+            make_item_nbt_compound("§5Cheetah Talisman", "CHEETAH_TALISMAN", lore=["§8* Soulbound *"]),
+            make_item_nbt_compound("§9Night Crystal", "NIGHT_CRYSTAL", recomb=1),
+        ])
+        bp_b64 = encode_inv_b64([
+            make_item_nbt_compound("§9Enchanted Redstone Block", "ENCHANTED_REDSTONE_BLOCK", count=32),
+        ])
+        museum_item_b64 = encode_inv_b64([
+            make_item_nbt_compound("§5Treecapitator", "TREECAPITATOR_AXE", donated_museum=True),
+        ])
+
+        now = datetime.datetime(2026, 12, 14, 20, 0)
+        last_save_ms = int((now - datetime.timedelta(minutes=2)).timestamp() * 1000)
+
+        profile_obj = {
+            "profile_id": "11111111111141118111111111111111",
+            "cute_name": "Banana",
+            "banking": {"balance": 14_800_000.0},
+            "members": {
+                uuid: {
+                    "profile": {"last_save": last_save_ms, "bank_account": 200_000.0, "cookie_buff_active": False},
+                    "currencies": {"coin_purse": 57_031.5, "motes": 4200},
+                    "leveling": {"experience": 3510},
+                    "player_data": {
+                        "experience": {"SKILL_MINING": 500_000, "SKILL_COMBAT": 300_000, "SKILL_HUNTING": 8_250},
+                        "crafted_generators": ["REDSTONE_1", "REDSTONE_2", "REDSTONE_10", "SNOW_1", "SNOW_2"],
+                    },
+                    "accessory_bag_storage": {
+                        "highest_magical_power": 215,
+                        "selected_power": "silky",
+                        "unlocked_powers": ["silky", "sighted"],
+                        "tuning": {"slot_0": {"strength": 10, "critical_damage": 10}},
+                    },
+                    "dungeons": {
+                        "dungeon_types": {"catacombs": {"experience": 500, "tier_completions": {"0": 1, "1": 2}}},
+                        "player_classes": {"berserk": {"experience": 300}},
+                    },
+                    "slayer": {
+                        "slayer_bosses": {"zombie": {"xp": 250}, "wolf": {"xp": 15}},
+                    },
+                    "skill_tree": {
+                        "experience": {"mining": 45_000, "foraging": 15_000},
+                        "nodes": {
+                            "mining": {"mining_speed": 25, "mining_fortune": 15, "mining_speed_boost": 1},
+                            "foraging": {"sweep_boost": 10},
+                        },
+                        "selected_ability": {"mining": "mining_speed_boost", "foraging": "maniac_chop"},
+                    },
+                    "mining_core": {
+                        "powder_mithril": 315_000,
+                        "powder_spent_mithril": 148_000,
+                        "powder_gemstone": 7_000,
+                        "powder_spent_gemstone": 3_000,
+                        "greater_mines_last_access": last_save_ms,
+                    },
+                    "foraging_core": {"forests_whispers": 2_500, "forests_whispers_spent": 1_000},
+                    "inventory": {
+                        "inv_armor": {"data": armor_b64},
+                        "inv_contents": {"data": inv_b64},
+                        "bag_contents": {"talisman_bag": {"data": acc_b64}},
+                        "backpack_contents": {"0": {"data": bp_b64}},
+                        "personal_vault_contents": {"data": encode_inv_b64([])},
+                        "sacks_counts": {"MITHRIL_ORE": 1200},
+                    },
+                    "pets_data": {"pets": [{"type": "SILVERFISH", "tier": "LEGENDARY", "exp": 2_300_000, "active": True, "heldItem": "PET_ITEM_MINING_SKILL_BOOST_RARE"}]},
+                    "collection": {"REDSTONE": 10_000_000, "EMERALD": 1_500},
+                    "fairy_soul": {"total_collected": 11},
+                    "events": {"easter": {"chocolate_level": 2, "rabbits": {"r1": 1, "r2": 2}}},
+                    "attributes": {"stacks": {"speed": 1}},
+                    "shards": {"owned": ["A", "B"]},
+                    "rift": {"gallery": {"secured_trophies": [{"type": "a"}]}, "enigma": {"found_souls": ["s1", "s2"]}, "lifetime_motes": 10000},
+                    "nether_island_player_data": {"selected_faction": "MAGES", "mages_reputation": 120, "barbarians_reputation": 0, "kuudra_completed_tiers": {"none": 1}},
+                    "trophy_fish": {"total_caught": 5, "blobfish_bronze": 2},
+                }
+            },
+        }
+        museum_resp = {
+            "success": True,
+            "members": {
+                uuid: {
+                    "value": 1_250_000,
+                    "appraisal": True,
+                    "items": {"TREECAPITATOR_AXE": {"borrowing": True, "items": {"data": museum_item_b64}}},
+                    "special": [],
+                }
+            },
+        }
+        garden_resp = {
+            "success": True,
+            "garden": {
+                "garden_experience": 1_500,
+                "unlocked_plots_ids": ["beginning", "plot1"],
+                "commission_data": {"total_completed": 12, "unique_npcs_served": 8},
+                "resources_collected": {"WHEAT": 50000},
+            },
+        }
+        skills_res = {
+            "skills": {
+                "MINING": {"levels": [{"level": 1, "totalExpRequired": 50}, {"level": 20, "totalExpRequired": 400_000}]},
+                "COMBAT": {"levels": [{"level": 1, "totalExpRequired": 50}, {"level": 18, "totalExpRequired": 220_000}]},
+                "HUNTING": {"levels": [{"level": 1, "totalExpRequired": 50}, {"level": 5, "totalExpRequired": 5_000}]},
+            }
+        }
+        colls_res = {
+            "collections": {
+                "MINING": {
+                    "items": {
+                        "REDSTONE": {"name": "Redstone Dust", "maxTiers": 16, "tiers": [{"tier": 11, "amountRequired": 1_000_000}]},
+                        "EMERALD": {"name": "Emerald", "maxTiers": 9, "tiers": [{"tier": 3, "amountRequired": 1_000}, {"tier": 5, "amountRequired": 5_000}]},
+                    }
+                }
+            }
+        }
+
+        detail = sb_sync.build_profile_detail("TestPlayer", uuid, profile_obj, museum_resp, garden_resp, skills_res, colls_res, now_dt=now)
+        self.assertEqual(detail["economy"]["total_bank"], 15_000_000.0)
+        self.assertAlmostEqual(detail["economy"]["total_cash"], 15_057_031.5)
+        self.assertEqual(detail["hotm"]["tier"], 4)
+        self.assertEqual(detail["hotm"]["selected_ability"], "mining_speed_boost")
+        self.assertEqual(detail["hotf"]["tier"], 3)
+        self.assertEqual(detail["leveling"]["skills"]["hunting"]["level"], 5)
+        self.assertEqual(detail["combat"]["slayers"]["zombie"]["level"], 3)
+        self.assertEqual(detail["combat"]["slayers"]["wolf"]["level"], 1)
+        self.assertEqual(detail["combat"]["catacombs_level"], 4)
+        self.assertTrue(detail["museum"]["enabled"])
+        self.assertEqual(detail["museum"]["items_count"], 1)
+        self.assertEqual(detail["garden"]["level"], 5)
+        self.assertEqual(detail["rift"]["timecharms"], 1)
+        self.assertEqual(detail["crimson"]["faction"], "MAGES")
+        self.assertEqual(detail["minions"]["unique_crafted"], 5)
+
+        md = sb_sync.render_state_md(detail, deltas=["- [2026-12-14 20:01] Bought Tiger pet"], now_dt=now)
+        self.assertIn("Total Cash 15.06M", md)
+        self.assertIn("HOTM:** Tier 4", md)
+        self.assertIn("HOTF:** Tier 3", md)
+        self.assertIn("Museum:** ON (1 items, 1.25M val)", md)
+        self.assertIn("Bought Tiger pet", md)
+        self.assertNotIn("Networth", md)
+
+        # Verify all 12 detail-based sb_inspect handlers work on the built detail
+        for name, fn in sb_inspect.HANDLERS.items():
+            if name in sb_inspect.LOCAL_HANDLERS:
+                continue
+            fn(detail, None)
+
+    def test_missing_key_fails_fast_without_3rd_party_fallback(self):
+        env = dict(os.environ)
+        env.pop("HYPIXEL_API_KEY", None)
+        with tempfile.TemporaryDirectory() as tmp:
+            # Point sb_sync temporarily at empty env by running with a patched script snippet
+            code = (
+                f"import sys; sys.path.insert(0, r'{TOOLS_DIR}'); "
+                f"from pathlib import Path; import sb_sync; "
+                f"sb_sync.ENV_PATH = Path(r'{tmp}') / '.env'; "
+                f"sys.argv = ['sb_sync.py']; sb_sync.main()"
+            )
+            proc = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("HYPIXEL_API_KEY", proc.stderr)
+
+    def test_parse_forge_slots_and_hotm_tier(self):
+        self.assertEqual(sb_sync.FORGE_SLOTS_BY_HOTM[0], 0)
+        self.assertEqual(sb_sync.FORGE_SLOTS_BY_HOTM[1], 0)
+        self.assertEqual(sb_sync.FORGE_SLOTS_BY_HOTM[4], 4)
+        self.assertEqual(sb_sync.FORGE_SLOTS_BY_HOTM[7], 7)
+        self.assertEqual(sb_sync.FORGE_SLOTS_BY_HOTM[10], 7)
+
+        member = {
+            "forge": {
+                "forge_processes": {
+                    "forge_1": {
+                        "1": {"type": "FORGE", "id": "REFINED_DIAMOND", "startTime": 1700000000000, "slot": 1, "notified": False},
+                        "2": {"type": "FORGE", "id": "MITHRIL_PLATE", "startTime": 1700000100000, "slot": 2, "notified": True},
+                    }
+                }
+            }
+        }
+        parsed = sb_sync.parse_forge(member, hotm_tier=4)
+        self.assertEqual(parsed["unlocked_slots"], 4)
+        self.assertEqual(parsed["active_count"], 2)
+        self.assertEqual(parsed["ready_count"], 1)
+        self.assertEqual(len(parsed["slots"]), 2)
+        self.assertEqual(
+            parsed["slots"][0],
+            {"slot": 1, "id": "REFINED_DIAMOND", "start_time_ms": 1700000000000, "notified": False},
+        )
+        self.assertEqual(
+            parsed["slots"][1],
+            {"slot": 2, "id": "MITHRIL_PLATE", "start_time_ms": 1700000100000, "notified": True},
+        )
+
+    def test_render_state_md_dailies_local_mods_and_gap_flags(self):
+        uuid = "00000000000040008000000000000001"
+        now = datetime.datetime(2026, 12, 18, 19, 45)
+        acc_b64 = encode_inv_b64([
+            make_item_nbt_compound("§5Cheetah Talisman", "CHEETAH_TALISMAN"),
+        ])
+        profile_obj = {
+            "profile_id": "11111111111141118111111111111111",
+            "cute_name": "Banana",
+            "banking": {"balance": 10_000_000.0},
+            "members": {
+                uuid: {
+                    "profile": {"last_save": int(now.timestamp() * 1000)},
+                    "currencies": {"coin_purse": 1_000.0},
+                    "leveling": {"experience": 3700},
+                    "skill_tree": {"experience": {"mining": 45_000}},
+                    "inventory": {"bag_contents": {"talisman_bag": {"data": acc_b64}}},
+                    "forge": {
+                        "forge_processes": {
+                            "forge_1": {
+                                "1": {"id": "REFINED_DIAMOND", "startTime": 1700000000000, "slot": 1, "notified": False},
+                                "2": {"id": "MITHRIL_PLATE", "startTime": 1700000100000, "slot": 2, "notified": True},
+                            }
+                        }
+                    },
+                }
+            },
+        }
+        detail = sb_sync.build_profile_detail("TestPlayer", uuid, profile_obj, None, None, {}, {}, now_dt=now)
+        self.assertEqual(detail["forge"]["unlocked_slots"], 4)
+        self.assertEqual(detail["forge"]["active_count"], 2)
+        self.assertEqual(detail["forge"]["ready_count"], 1)
+
+        daily_summary = {
+            "utc_day": "2026-12-18",
+            "reset_in_str": "4h 15m",
+            "hotm_commissions": 5,
+            "hotf_starlyn_daily": 2,
+            "experiments_superpairs": 0,
+            "rift_infusions": 1,
+        }
+        local_mods = {
+            "kings_met": 5,
+            "placed_minions": 5,
+            "bazaar_orders": {"buy_count": 2, "sell_count": 1},
+            "island_chests_total_items": 648,
+            "effects": {"boosterCookieExpireTime": int((now.timestamp() + 3600 * 5) * 1000), "godPotionDuration": 0},
+        }
+        md = sb_sync.render_state_md(detail, now_dt=now, daily_summary=daily_summary, local_mods=local_mods)
+
+        self.assertIn("| Forge: 2/4 active (1 ready)", md)
+        self.assertIn(
+            "- **Dailies (UTC 2026-12-18, reset in 4h 15m):** HOTM Comms 5/4 | HOTF Starlyn 2/3 | Experiments 0/1 | Rift Infusions 1 used",
+            md,
+        )
+        self.assertIn("- **Local Mods:** Placed Minions 5 | Kings 5/7 | BZ Orders 2/1 | Island Chests 648 items |", md)
+        self.assertNotIn("Keep doing 4 Daily Commissions", md)
+        self.assertIn("Experimentation Table (0/1 today)", md)
+        self.assertIn("King Talisman (5/7 Kings met)", md)
+        self.assertIn("**Forge", md)
+
+        # When KING_TALISMAN is present, experiments done, and all forge slots active & unready, flags disappear
+        acc_with_king = encode_inv_b64([
+            make_item_nbt_compound("§aKing Talisman", "KING_TALISMAN"),
+        ])
+        profile_obj["members"][uuid]["inventory"]["bag_contents"]["talisman_bag"]["data"] = acc_with_king
+        profile_obj["members"][uuid]["forge"]["forge_processes"]["forge_1"] = {
+            str(i): {"id": "TITANIUM_TESSERACT", "startTime": 1700000000000, "slot": i, "notified": False}
+            for i in range(1, 5)
+        }
+        detail2 = sb_sync.build_profile_detail("TestPlayer", uuid, profile_obj, None, None, {}, {}, now_dt=now)
+        md2 = sb_sync.render_state_md(
+            detail2,
+            now_dt=now,
+            daily_summary={**daily_summary, "experiments_superpairs": 1},
+            local_mods=local_mods,
+        )
+        self.assertNotIn("Experimentation Table", md2)
+        self.assertNotIn("King Talisman", md2)
+        self.assertNotIn("**Forge", md2)
+
+    def test_local_only_cli_runs_without_api_key_and_preserves_state_md(self):
+        env = dict(os.environ)
+        env.pop("HYPIXEL_API_KEY", None)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            mc_inst = tmp_path / "mc_inst"
+            logs_dir = mc_inst / "logs"
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            latest_log = logs_dir / "latest.log"
+            now_utc = datetime.datetime.now(datetime.timezone.utc)
+            local_now = now_utc.astimezone()
+            ts_str = local_now.strftime("%H:%M:%S")
+            latest_log.write_text(
+                f"[{ts_str}] [Render thread/INFO]: [CHAT] TITANIUM MINER Commission Complete! Visit the King to claim your rewards!\n",
+                encoding="utf-8",
+            )
+
+            cfg_path = tmp_path / "config.json"
+            cfg_path.write_text(
+                json.dumps({
+                    "ign": "TestPlayer",
+                    "uuid": "00000000000040008000000000000001",
+                    "profile_name": "Banana",
+                    "mc_instance_dir": str(mc_inst),
+                }),
+                encoding="utf-8",
+            )
+            state_path = tmp_path / "state.md"
+            state_path.write_text("SENTINEL_STATE_DO_NOT_TOUCH\n", encoding="utf-8")
+            db_path = tmp_path / "ledger.db"
+
+            code = (
+                f"import sys; sys.path.insert(0, r'{TOOLS_DIR}'); "
+                f"from pathlib import Path; import sb_sync; "
+                f"sb_sync.ENV_PATH = Path(r'{tmp}') / '.env'; "
+                f"sb_sync.CONFIG_PATH = Path(r'{cfg_path}'); "
+                f"sb_sync.STATE_PATH = Path(r'{state_path}'); "
+                f"sb_sync.DB_PATH = Path(r'{db_path}'); "
+                f"sys.argv = ['sb_sync.py', '--local-only']; sb_sync.main()"
+            )
+            proc = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertIn("HOTM Comms 1/4", proc.stdout)
+            self.assertIn("Local Mods:", proc.stdout)
+            self.assertEqual(state_path.read_text(encoding="utf-8"), "SENTINEL_STATE_DO_NOT_TOUCH\n")
+
+    def test_full_main_sync_integrates_forge_ledger_snapshot_and_local_mods(self):
+        import sb_ledger
+
+        uuid = "00000000000040008000000000000001"
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            mc_inst = tmp_path / "mc_inst"
+            logs_dir = mc_inst / "logs"
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            local_now = datetime.datetime.now().astimezone()
+            ts_str = local_now.strftime("%H:%M:%S")
+            (logs_dir / "latest.log").write_text(
+                f"[{ts_str}] [Render thread/INFO]: [CHAT] TITANIUM MINER Commission Complete! Visit the King to claim your rewards!\n"
+                f"[{ts_str}] [Render thread/INFO]: [CHAT] You have met 4/7 Kings. A reward may follow.\n",
+                encoding="utf-8",
+            )
+
+            cfg_path = tmp_path / "profile" / "config.json"
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            cfg_path.write_text(
+                json.dumps({"ign": "TestPlayer", "uuid": uuid, "profile_name": "Banana", "mc_instance_dir": str(mc_inst)}),
+                encoding="utf-8",
+            )
+            state_path = tmp_path / "profile" / "state.md"
+            env_path = tmp_path / ".env"
+            env_path.write_text("HYPIXEL_API_KEY=test-key-123\n", encoding="utf-8")
+            cache_dir = tmp_path / ".cache"
+            detail_path = cache_dir / "profile_detail.json"
+            db_path = tmp_path / "data" / "ledger.db"
+
+            now_ms = int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000)
+            prof_resp = {
+                "success": True,
+                "profiles": [
+                    {
+                        "profile_id": "pid-1",
+                        "cute_name": "Banana",
+                        "selected": True,
+                        "banking": {"balance": 5_000_000.0},
+                        "members": {
+                            uuid: {
+                                "profile": {"last_save": now_ms},
+                                "currencies": {"coin_purse": 500.0},
+                                "leveling": {"experience": 3500},
+                                "skill_tree": {"experience": {"mining": 45_000}},
+                                "forge": {
+                                    "forge_processes": {
+                                        "forge_1": {
+                                            "1": {"id": "REFINED_DIAMOND", "startTime": now_ms - 1000, "slot": 1, "notified": True}
+                                        }
+                                    }
+                                },
+                            }
+                        },
+                    }
+                ],
+            }
+
+            def fake_fetch(url, headers=None, timeout=20):
+                if "skyblock/profiles" in url:
+                    return prof_resp
+                return {"success": False}
+
+            buf = io.StringIO()
+            with (
+                mock.patch.object(sb_sync, "CONFIG_PATH", cfg_path),
+                mock.patch.object(sb_sync, "STATE_PATH", state_path),
+                mock.patch.object(sb_sync, "ENV_PATH", env_path),
+                mock.patch.object(sb_sync, "CACHE_DIR", cache_dir),
+                mock.patch.object(sb_sync, "DETAIL_PATH", detail_path),
+                mock.patch.object(sb_sync, "DB_PATH", db_path),
+                mock.patch.object(sb_sync, "fetch_json", side_effect=fake_fetch),
+                mock.patch.object(sb_sync, "load_cached_resource", return_value={}),
+                mock.patch.object(sys, "argv", ["sb_sync.py"]),
+                contextlib.redirect_stdout(buf),
+            ):
+                sb_sync.main()
+
+            state_text = state_path.read_text(encoding="utf-8")
+            self.assertIn("| Forge: 1/4 active (1 ready)", state_text)
+            self.assertIn("HOTM Comms 1/4", state_text)
+            self.assertIn("Kings 4/7", state_text)
+            self.assertIn("King Talisman (4/7 Kings met)", state_text)
+
+            saved_detail = json.loads(detail_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved_detail["forge"]["ready_count"], 1)
+            self.assertEqual(saved_detail["local_mods"]["kings_met"], 4)
+
+            conn = sb_ledger.init_db(db_path)
+            try:
+                snap_cnt = conn.execute("SELECT COUNT(*) FROM snapshots WHERE profile_name = 'Banana'").fetchone()[0]
+                self.assertEqual(snap_cnt, 1)
+            finally:
+                conn.close()
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

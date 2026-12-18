@@ -1,0 +1,106 @@
+# Skyblock Agent
+
+A lightweight, **Python stdlib-only** CLI toolkit for Hypixel SkyBlock progression tracking, combining the **Official Hypixel API v2** with a **read-only local Minecraft log watcher**, an **idempotent SQLite WAL event ledger**, and **local mod snapshot readers**.
+
+## Features
+
+- **Zero external dependencies:** Pure Python 3.13 standard library (no `pip install`).
+- **Official Hypixel API v2 only:** Strict API-key sync with fail-fast errors (no third-party profile mirrors).
+- **2-tier low-token output:** Writes a compact summary (`profile/state.md`) plus a full local detail cache (`tools/.cache/profile_detail.json`) queried on demand by `sb_inspect.py`.
+- **Read-only local telemetry:** Never writes to or locks your Minecraft instance directory.
+  - Parses `logs/latest.log` and `logs/*.log.gz` with UTC (`00:00 UTC`) daily reset buckets, Chat Patches repeat suffixes `(N)`, and per-profile isolation.
+  - Reads local mod JSON snapshots (SkyHanni, SkyBlockAPI, SkyOcean `chests.json`) when present.
+- **Background watcher:** Silent Windows background tailing (`pythonw.exe`) with PID lock, graceful stop, log rotation detection, and UTF-8 boundary safety.
+- **Grounded lookups:** `sb_lookup.py` queries live Hypixel public endpoints, NEU item data, the official Minecraft Wiki API, and CoflNet.
+
+## Quick Start
+
+1. **Copy the example config** to `profile/config.json` and fill in your IGN, UUID, profile name, and (optional) Minecraft instance folder:
+   ```powershell
+   Copy-Item profile/config.example.json profile/config.json
+   ```
+2. **Set your Hypixel API key** (stored locally in `.env`, git-ignored):
+   ```powershell
+   python tools/sb_sync.py --set-key YOUR_HYPIXEL_API_KEY
+   ```
+3. **Sync your profile:**
+   ```powershell
+   python tools/sb_sync.py
+   ```
+   Or run local log backfill & mod snapshot summary offline (no API key required):
+   ```powershell
+   python tools/sb_sync.py --local-only
+   ```
+
+## CLI Reference
+
+### Inspect Profile & Local Telemetry (`tools/sb_inspect.py`)
+```powershell
+python tools/sb_inspect.py <section> [--filter <keyword>] [--days N]
+```
+- **API-backed sections:** `hotm` (includes Forge slots), `hotf`, `gear`, `accessories`, `museum`, `chests`, `garden`, `rift`, `crimson`, `minions`, `collections`, `pets`
+- **Offline-live sections (no API key needed):**
+  - `dailies` — Backfills logs and prints today's UTC checklist (HOTM Commissions, HOTF Starlyn, Experiments, Rift Infusions, Fetchur/Puzzler)
+  - `history --days 7` — Multi-day UTC table plus snapshot velocity and HOTM ETA
+  - `local` — Watcher status, SkyHanni computed stats, placed minions, 7 Kings, Bazaar orders, Crystal Nucleus, Personal Compactor filters, Cookie/GodPot timers
+  - `island-chests --filter minion` — Searches Private Island chests recorded by SkyOcean
+
+### Background Log Watcher (`tools/sb_watch.py`)
+```powershell
+python tools/sb_watch.py status          # Check PID, heartbeat, and today's UTC counts
+python tools/sb_watch.py run             # Run watcher in the foreground
+python tools/sb_watch.py stop            # Stop running watcher gracefully
+python tools/sb_watch.py install-task    # Register Windows Task Scheduler logon task (Admin)
+python tools/sb_watch.py uninstall-task  # Remove the scheduled task (Admin)
+```
+
+To run silently in the background for the current session without Administrator privileges:
+```powershell
+Start-Process pythonw -ArgumentList "tools/sb_watch.py","run" -WindowStyle Hidden
+```
+
+### Live Game Lookups (`tools/sb_lookup.py`)
+```powershell
+python tools/sb_lookup.py mayor
+python tools/sb_lookup.py bazaar <query>
+python tools/sb_lookup.py ah <query>
+python tools/sb_lookup.py item <query>
+python tools/sb_lookup.py wiki <query>
+```
+
+### Session Delta Notes (`tools/sb_delta.py`)
+```powershell
+python tools/sb_delta.py add "<progress note>"
+```
+
+## Project Layout
+
+```text
+skyblock-agent/
+├── profile/
+│   └── config.example.json   # Copy to profile/config.json (kept local)
+├── tools/
+│   ├── mc_local.py           # Read-only log parser & mod JSON readers
+│   ├── nbt_parser.py         # Pure-Python NBT/GZip decoder for Hypixel inventories
+│   ├── sb_delta.py           # In-session progress delta helper
+│   ├── sb_inspect.py         # Section-based profile & offline-live inspector
+│   ├── sb_ledger.py          # SQLite WAL event ledger & velocity snapshots
+│   ├── sb_lookup.py          # Live Mayor/Bazaar/AH/Item/Wiki lookup CLI
+│   ├── sb_sync.py            # Official Hypixel API v2 sync + Forge parser
+│   ├── sb_watch.py           # Background log watcher & Task Scheduler CLI
+│   ├── test_local.py         # Unit tests for ledger, parser, watcher, offline views
+│   └── test_sync.py          # Unit tests for NBT, Forge, API sync, state rendering
+├── .gitignore
+└── README.md
+```
+
+## Running Tests
+
+```powershell
+python tools/test_sync.py
+python tools/test_local.py
+```
+
+## License
+
+Personal project — use at your own discretion.
