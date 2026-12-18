@@ -4,8 +4,10 @@
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -151,8 +153,43 @@ class TestPricesAndCatalog(unittest.TestCase):
 
         # Nominal tool cost & missing item
         self.assertEqual(prices.buy_price("WOOD_PICKAXE"), (20.0, "nominal"))
+        self.assertEqual(prices.buy_price("SKYBLOCK_COIN"), (1.0, "nominal"))
+        self.assertEqual(prices.buy_price("WOOD_SPADE"), (20.0, "nominal"))
         self.assertEqual(prices.buy_price("UNKNOWN_ITEM_XYZ"), (None, "missing"))
         self.assertEqual(prices.sell_price("UNKNOWN_ITEM_XYZ"), (None, "missing"))
+
+    def test_fetch_or_cached_preserves_cache_on_hypixel_error_payload(self):
+        def ok_fetcher(url: str):
+            if "bazaar" in url:
+                return {
+                    "success": True,
+                    "products": {
+                        "ENCHANTED_COAL": {
+                            "quick_status": {"buyPrice": 1200.0, "sellPrice": 1100.0}
+                        }
+                    },
+                }
+            return {"SHADOW_ASSASSIN_CHESTPLATE": 15_000_000.0}
+
+        sb_prices.load_market_prices(
+            cache_dir=self.cache_dir, refresh=False, ttl_seconds=900, fetcher=ok_fetcher
+        )
+        bz_cache = self.cache_dir / "bazaar.json"
+        original_bz_raw = bz_cache.read_text(encoding="utf-8")
+        expired = time.time() - 1800
+        os.utime(bz_cache, (expired, expired))
+
+        def error_fetcher(url: str):
+            if "bazaar" in url:
+                return {"success": False, "cause": "throttled"}
+            return {"SHADOW_ASSASSIN_CHESTPLATE": 15_000_000.0}
+
+        prices = sb_prices.load_market_prices(
+            cache_dir=self.cache_dir, refresh=False, ttl_seconds=900, fetcher=error_fetcher
+        )
+        self.assertEqual(bz_cache.read_text(encoding="utf-8"), original_bz_raw)
+        self.assertEqual(prices.buy_price("ENCHANTED_COAL"), (1200.0, "bazaar"))
+        self.assertIn("bazaar", prices.stale_sources)
 
     def test_load_hypixel_items_cache_and_fallback(self):
         calls = 0
@@ -970,8 +1007,10 @@ class TestDonatableMuseum(unittest.TestCase):
             },
         }
         detail = {
-            "uuid": "00000000000040008000000000000001",
-            "profile": "Banana",
+            "meta": {
+                "uuid": "00000000000040008000000000000001",
+                "profile_name": "Banana",
+            },
             "museum": {"enabled": True, "items": {"PERFECT_TIER_13": {"borrowing": False}}},
             "gear": {
                 "inventory": [{"id": "PERFECT_HELMET_12"}, {"id": "FANCY_SWORD"}],
@@ -1004,6 +1043,33 @@ class TestDonatableMuseum(unittest.TestCase):
                  mock.patch("sys.stdout"):
                 self.assertEqual(sb_opt.main(["donatable-museum", "--max-value", "1M"]), 0)
                 self.assertEqual(sb_opt.main(["missing-mp", "--budget", "50k"]), 0)
+
+    def test_museum_disabled_warning(self):
+        items = _sample_items_for_museum()
+        prices = sb_prices.MarketPrices(ah_lbin={"FANCY_SWORD": 5_000.0})
+        base_gear = {
+            "inventory": [{"id": "FANCY_SWORD"}],
+            "ender_chest": [],
+            "wardrobe": [],
+            "personal_vault": [],
+            "backpacks": {},
+        }
+
+        res_off = sb_opt.compute_donatable_museum(
+            {"museum": {"enabled": False, "items": {}}, "gear": base_gear},
+            items,
+            prices,
+        )
+        out_off = sb_opt.format_donatable_museum(res_off)
+        self.assertIn("[!] Museum API is OFF", out_off)
+
+        res_on = sb_opt.compute_donatable_museum(
+            {"museum": {"enabled": True, "items": {}}, "gear": base_gear},
+            items,
+            prices,
+        )
+        out_on = sb_opt.format_donatable_museum(res_on)
+        self.assertNotIn("[!] Museum API is OFF", out_on)
 
 
 class TestCheapestMinions(unittest.TestCase):
@@ -1590,7 +1656,7 @@ class TestOptCli(unittest.TestCase):
                     {
                         "ign": "TestPlayer",
                         "uuid": "00000000000040008000000000000001",
-                        "profile": "Banana",
+                        "profile_name": "Banana",
                         "mc_instance_dir": str(inst),
                     }
                 ),
@@ -1599,8 +1665,10 @@ class TestOptCli(unittest.TestCase):
             detail_path.write_text(
                 json.dumps(
                     {
-                        "uuid": "00000000000040008000000000000001",
-                        "profile": "Banana",
+                        "meta": {
+                            "uuid": "00000000000040008000000000000001",
+                            "profile_name": "Banana",
+                        },
                         "rift": {
                             "timecharms": 3,
                             "enigma_souls": 2,
@@ -1669,6 +1737,106 @@ class TestOptCli(unittest.TestCase):
                         rc = sb_opt.main(cmd)
                     self.assertEqual(rc, 1, msg=f"{cmd} should return 1 when detail missing")
                     self.assertIn("sb_sync.py", err.getvalue())
+
+    def test_donatable_museum_cli_loads_skyocean_chests_with_canonical_meta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "mc_instance"
+            cfg_path = root / "config.json"
+            detail_path = root / "profile_detail.json"
+
+            uuid_dashless = "00000000000040008000000000000001"
+            chests_path = (
+                inst
+                / "config"
+                / "skyocean"
+                / "data"
+                / uuid_dashless
+                / "Banana"
+                / "chests.json"
+            )
+            chests_path.parent.mkdir(parents=True, exist_ok=True)
+            chests_path.write_text(
+                json.dumps(
+                    {
+                        "@skyocean:data": [
+                            {
+                                "pos": [12, 65, -34],
+                                "item_stack": {
+                                    "id": "minecraft:iron_sword",
+                                    "count": 1,
+                                    "components": {
+                                        "minecraft:custom_data": {"id": "FANCY_SWORD"},
+                                        "minecraft:custom_name": "Fancy Sword",
+                                    },
+                                },
+                            }
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "ign": "TestPlayer",
+                        "uuid": uuid_dashless,
+                        "profile_name": "Banana",
+                        "mc_instance_dir": str(inst),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            detail_path.write_text(
+                json.dumps(
+                    {
+                        "meta": {
+                            "uuid": uuid_dashless,
+                            "profile_name": "Banana",
+                        },
+                        "museum": {"enabled": True, "items": {}},
+                        "gear": {
+                            "inventory": [],
+                            "ender_chest": [],
+                            "wardrobe": [],
+                            "personal_vault": [],
+                            "backpacks": {},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            items = _sample_items_for_museum()
+            prices = sb_prices.MarketPrices(ah_lbin={"FANCY_SWORD": 5_000.0})
+            with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path), \
+                 mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path), \
+                 mock.patch.object(sb_opt.sb_prices, "load_market_prices", return_value=prices), \
+                 mock.patch.object(sb_opt.sb_prices, "load_hypixel_items", return_value=items):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = sb_opt.main(["donatable-museum"])
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("FANCY_SWORD", out)
+            self.assertIn("[12, 65, -34]", out)
+
+    def test_corrupt_profile_detail_returns_1_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "config.json"
+            detail_path = root / "profile_detail.json"
+            cfg_path.write_text(json.dumps({"profile_name": "Banana"}), encoding="utf-8")
+            detail_path.write_text("{corrupt json", encoding="utf-8")
+
+            with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path), \
+                 mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = sb_opt.main(["donatable-museum"])
+            self.assertEqual(rc, 1)
+            self.assertIn("sb_sync.py", err.getvalue())
 
 
 if __name__ == "__main__":

@@ -573,6 +573,10 @@ def format_donatable_museum(result: dict) -> str:
     lines = [
         f"Donatable Museum Items & Sets (ready XP: +{result['total_ready_xp']}, max_value={sb_prices.fmt_coins(result['max_value'])})"
     ]
+    if not result.get("museum_enabled"):
+        lines.append(
+            "[!] Museum API is OFF — donated items cannot be verified; results may include items already in your Museum."
+        )
     if result.get("stale_sources"):
         lines.append(
             f"[!] Stale price cache fallback used for: {', '.join(result['stale_sources'])}"
@@ -1221,13 +1225,29 @@ def format_rift_checklist(result: dict, show_found: bool = False) -> str:
     return "\n".join(lines)
 
 
+def _extract_identity(detail: dict | None, cfg: dict) -> tuple[str, str]:
+    meta = (
+        detail.get("meta")
+        if isinstance(detail, dict) and isinstance(detail.get("meta"), dict)
+        else {}
+    )
+    cfg_dict = cfg if isinstance(cfg, dict) else {}
+    uuid = str(meta.get("uuid") or cfg_dict.get("uuid") or "")
+    profile_name = str(meta.get("profile_name") or cfg_dict.get("profile_name") or "")
+    return uuid, profile_name
+
+
 def _load_runtime_context(
     refresh: bool = False, *, need_prices: bool = True
 ) -> tuple[dict | None, dict, sb_prices.MarketPrices, list[dict], Path | None]:
     cfg: dict = {}
     if sb_sync.CONFIG_PATH.exists():
         try:
-            cfg = json.loads(sb_sync.CONFIG_PATH.read_text(encoding="utf-8", errors="replace"))
+            raw_cfg = json.loads(
+                sb_sync.CONFIG_PATH.read_text(encoding="utf-8", errors="replace")
+            )
+            if isinstance(raw_cfg, dict):
+                cfg = raw_cfg
         except (OSError, json.JSONDecodeError, ValueError):
             cfg = {}
 
@@ -1235,9 +1255,18 @@ def _load_runtime_context(
     if not sb_sync.DETAIL_PATH.exists():
         return None, cfg, sb_prices.MarketPrices(), [], instance_dir
 
-    detail = json.loads(sb_sync.DETAIL_PATH.read_text(encoding="utf-8", errors="replace"))
-    uuid = str(detail.get("uuid") or cfg.get("uuid") or "")
-    profile_name = str(detail.get("profile") or cfg.get("profile") or "")
+    try:
+        raw_detail = json.loads(
+            sb_sync.DETAIL_PATH.read_text(encoding="utf-8", errors="replace")
+        )
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None, cfg, sb_prices.MarketPrices(), [], instance_dir
+
+    if not isinstance(raw_detail, dict):
+        return None, cfg, sb_prices.MarketPrices(), [], instance_dir
+
+    detail = raw_detail
+    uuid, profile_name = _extract_identity(detail, cfg)
     island_chests = (
         mc_local.read_skyocean_chests(instance_dir, uuid, profile_name)
         if instance_dir is not None and uuid and profile_name
@@ -1403,7 +1432,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "rift-checklist":
         enigma_catalog = sb_prices.load_enigma_souls(instance_dir, refresh=refresh)
-        profile_name = str((detail or {}).get("profile") or cfg.get("profile") or "")
+        _, profile_name = _extract_identity(detail, cfg)
         skyblocker_coords = read_skyblocker_enigma_souls(instance_dir, profile_name)
         res = compute_rift_checklist(
             detail,

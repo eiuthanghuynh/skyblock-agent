@@ -35,9 +35,11 @@ DEFAULT_PRICE_TTL = 900
 DEFAULT_STATIC_TTL = 86400
 
 NOMINAL_TOOL_COSTS: dict[str, float] = {
+    "SKYBLOCK_COIN": 1.0,
     "WOOD_PICKAXE": 20.0,
     "WOOD_AXE": 20.0,
     "WOOD_SHOVEL": 20.0,
+    "WOOD_SPADE": 20.0,
     "WOOD_SWORD": 20.0,
     "WOOD_HOE": 20.0,
     "FISHING_ROD": 20.0,
@@ -110,6 +112,8 @@ def _fetch_or_cached(
     fn = fetcher or _default_fetch_json
     try:
         data = fn(url)
+        if isinstance(data, dict) and data.get("success") is False:
+            raise ValueError(data.get("cause") or "API returned success=false")
     except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
         stale = _read_json_safe(cache_path)
         if stale is not None:
