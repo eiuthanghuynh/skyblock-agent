@@ -16,6 +16,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import sb_opt  # noqa: E402
 import sb_prices  # noqa: E402
 
 
@@ -419,6 +420,541 @@ class TestPricesAndCatalog(unittest.TestCase):
             cat["minions"]["WHEAT_GENERATOR"][1]["inputs"],
             [("WHEAT", 10), ("WOOD_HOE", 1)],
         )
+
+
+def _sample_items_for_mp() -> dict[str, dict]:
+    return {
+        "POTION_AFFINITY_TALISMAN": {
+            "id": "POTION_AFFINITY_TALISMAN",
+            "name": "Potion Affinity Talisman",
+            "category": "ACCESSORY",
+        },
+        "RING_POTION_AFFINITY": {
+            "id": "RING_POTION_AFFINITY",
+            "name": "Potion Affinity Ring",
+            "category": "ACCESSORY",
+            "tier": "UNCOMMON",
+        },
+        "ARTIFACT_POTION_AFFINITY": {
+            "id": "ARTIFACT_POTION_AFFINITY",
+            "name": "Potion Affinity Artifact",
+            "category": "ACCESSORY",
+            "tier": "RARE",
+        },
+        "BAT_TALISMAN": {
+            "id": "BAT_TALISMAN",
+            "name": "Bat Talisman",
+            "category": "ACCESSORY",
+            "tier": "RARE",
+        },
+        "BAT_RING": {
+            "id": "BAT_RING",
+            "name": "Bat Ring",
+            "category": "ACCESSORY",
+            "tier": "EPIC",
+        },
+        "BAT_ARTIFACT": {
+            "id": "BAT_ARTIFACT",
+            "name": "Bat Artifact",
+            "category": "ACCESSORY",
+            "tier": "LEGENDARY",
+        },
+        "ZOMBIE_TALISMAN": {
+            "id": "ZOMBIE_TALISMAN",
+            "name": "Zombie Talisman",
+            "category": "ACCESSORY",
+            "tier": "COMMON",
+        },
+        "SPEED_TALISMAN": {
+            "id": "SPEED_TALISMAN",
+            "name": "Speed Talisman",
+            "category": "ACCESSORY",
+            "tier": "COMMON",
+        },
+        "CHEAP_RING": {
+            "id": "CHEAP_RING",
+            "name": "Cheap Ring",
+            "category": "ACCESSORY",
+            "tier": "UNCOMMON",
+        },
+        "HEGEMONY_ARTIFACT": {
+            "id": "HEGEMONY_ARTIFACT",
+            "name": "Hegemony Artifact",
+            "category": "ACCESSORY",
+            "tier": "LEGENDARY",
+        },
+        "RIFT_PRISM": {
+            "id": "RIFT_PRISM",
+            "name": "Rift Prism",
+            "category": "ACCESSORY",
+            "tier": "RARE",
+            "soulbound": "COOP",
+        },
+        "UNPRICED_TALISMAN": {
+            "id": "UNPRICED_TALISMAN",
+            "name": "Unpriced Talisman",
+            "category": "ACCESSORY",
+            "tier": "EPIC",
+        },
+        "IGNORED_ADMIN_TALISMAN": {
+            "id": "IGNORED_ADMIN_TALISMAN",
+            "name": "Ignored Admin Talisman",
+            "category": "ACCESSORY",
+            "tier": "MYTHIC",
+        },
+    }
+
+
+def _sample_neu_misc() -> dict:
+    return {
+        "talisman_upgrades": {
+            "POTION_AFFINITY_TALISMAN": ["RING_POTION_AFFINITY"],
+            "RING_POTION_AFFINITY": ["ARTIFACT_POTION_AFFINITY"],
+            "BAT_TALISMAN": ["BAT_RING"],
+            "BAT_RING": ["BAT_ARTIFACT"],
+        },
+        "ignored_talisman": ["IGNORED_ADMIN_TALISMAN"],
+    }
+
+
+class TestMissingMp(unittest.TestCase):
+    def test_accessory_mp_rarities_recomb_and_hegemony(self):
+        expected = {
+            "COMMON": 3,
+            "UNCOMMON": 5,
+            "RARE": 8,
+            "EPIC": 12,
+            "LEGENDARY": 16,
+            "MYTHIC": 22,
+            "SPECIAL": 3,
+            "VERY_SPECIAL": 5,
+        }
+        self.assertEqual(sb_opt.MP_BY_RARITY, expected)
+        for rarity, mp in expected.items():
+            self.assertEqual(sb_opt.accessory_mp("ZOMBIE_TALISMAN", rarity, recomb=0), mp)
+
+        self.assertEqual(sb_opt.accessory_mp("ZOMBIE_TALISMAN", "", recomb=0), 3)
+        self.assertEqual(sb_opt.accessory_mp("ZOMBIE_TALISMAN", "COMMON", recomb=1), 5)
+        self.assertEqual(sb_opt.accessory_mp("ZOMBIE_TALISMAN", "LEGENDARY", recomb=1), 22)
+        self.assertEqual(sb_opt.accessory_mp("ZOMBIE_TALISMAN", "MYTHIC", recomb=1), 22)
+        self.assertEqual(sb_opt.accessory_mp("DANTE_RING", "SPECIAL", recomb=1), 5)
+        self.assertEqual(sb_opt.accessory_mp("HEGEMONY_ARTIFACT", "LEGENDARY", recomb=0), 32)
+        self.assertEqual(sb_opt.accessory_mp("HEGEMONY_ARTIFACT", "LEGENDARY", recomb=1), 44)
+
+    def test_upgrade_family_delta_mp_ignored_and_storage_locations(self):
+        items = _sample_items_for_mp()
+        neu_misc = _sample_neu_misc()
+        prices = sb_prices.MarketPrices(
+            ah_lbin={
+                "POTION_AFFINITY_TALISMAN": 5_000.0,
+                "RING_POTION_AFFINITY": 50_000.0,
+                "ARTIFACT_POTION_AFFINITY": 300_000.0,  # delta_mp = 8 - 5 = 3 => 100k/MP
+                "BAT_TALISMAN": 10_000.0,
+                "BAT_RING": 100_000.0,
+                "BAT_ARTIFACT": 1_000_000.0,
+                "ZOMBIE_TALISMAN": 40_000.0,  # +3 MP => 13.33k/MP
+                "SPEED_TALISMAN": 15_000.0,  # +3 MP => 5k/MP
+                "CHEAP_RING": 25_000.0,  # +5 MP => 5k/MP
+                "HEGEMONY_ARTIFACT": 320_000_000.0,  # +32 MP => 10M/MP
+                "IGNORED_ADMIN_TALISMAN": 1_000.0,
+                "RIFT_PRISM": 999_999.0,  # soulbound must never enter buyable
+            }
+        )
+        detail = {
+            "gear": {
+                "talisman_bag": [{"id": "RING_POTION_AFFINITY", "recomb": 0}],
+                "inventory": [],
+                "ender_chest": [],
+                "personal_vault": [],
+                "backpacks": {"0": [{"id": "BAT_ARTIFACT", "recomb": 0}]},
+            }
+        }
+
+        res = sb_opt.compute_missing_mp(
+            detail, items, neu_misc, prices, include_soulbound=False
+        )
+        buyable_ids = [c["id"] for c in res["buyable"]]
+
+        # Lower tiers of owned families must be excluded
+        self.assertNotIn("POTION_AFFINITY_TALISMAN", buyable_ids)
+        self.assertNotIn("BAT_TALISMAN", buyable_ids)
+        self.assertNotIn("BAT_RING", buyable_ids)
+        self.assertNotIn("BAT_ARTIFACT", buyable_ids)
+        # Ignored talismans must be excluded
+        self.assertNotIn("IGNORED_ADMIN_TALISMAN", buyable_ids)
+        # Soulbound and unpriced excluded from buyable and hidden when include_soulbound=False
+        self.assertNotIn("RIFT_PRISM", buyable_ids)
+        self.assertNotIn("UNPRICED_TALISMAN", buyable_ids)
+        self.assertEqual(res["soulbound"], [])
+
+        # ARTIFACT_POTION_AFFINITY delta_mp = 8 (RARE) - 5 (UNCOMMON) = 3
+        art = next(c for c in res["buyable"] if c["id"] == "ARTIFACT_POTION_AFFINITY")
+        self.assertEqual(art["target_mp"], 8)
+        self.assertEqual(art["owned_mp"], 5)
+        self.assertEqual(art["delta_mp"], 3)
+        self.assertAlmostEqual(art["coins_per_mp"], 100_000.0)
+
+        # HEGEMONY_ARTIFACT gets 2x MP (32)
+        heg = next(c for c in res["buyable"] if c["id"] == "HEGEMONY_ARTIFACT")
+        self.assertEqual(heg["delta_mp"], 32)
+        self.assertAlmostEqual(heg["coins_per_mp"], 10_000_000.0)
+
+        # Sorted ascending by coins_per_mp
+        c_per_mp = [c["coins_per_mp"] for c in res["buyable"]]
+        self.assertEqual(c_per_mp, sorted(c_per_mp))
+
+    def test_budget_include_soulbound_and_format(self):
+        items = _sample_items_for_mp()
+        neu_misc = _sample_neu_misc()
+        prices = sb_prices.MarketPrices(
+            ah_lbin={
+                "SPEED_TALISMAN": 15_000.0,  # 5k/MP
+                "CHEAP_RING": 25_000.0,  # 5k/MP
+                "ZOMBIE_TALISMAN": 40_000.0,  # 13.3k/MP
+                "ARTIFACT_POTION_AFFINITY": 300_000.0,  # 100k/MP
+                "BAT_TALISMAN": 500_000.0,
+                "BAT_RING": 1_500_000.0,
+                "BAT_ARTIFACT": 5_000_000.0,
+                "HEGEMONY_ARTIFACT": 500_000_000.0,
+            },
+            stale_sources=["ah"],
+        )
+        detail = {
+            "gear": {
+                "talisman_bag": [],
+                "inventory": [],
+                "ender_chest": [],
+                "personal_vault": [],
+                "backpacks": {},
+            }
+        }
+        island_chests = [{"id": "RING_POTION_AFFINITY", "name": "Potion Affinity Ring", "count": 1, "pos": [1, 2, 3]}]
+
+        res = sb_opt.compute_missing_mp(
+            detail,
+            items,
+            neu_misc,
+            prices,
+            budget=50_000.0,
+            include_soulbound=True,
+            island_chests=island_chests,
+        )
+        # Budget 50k fits SPEED_TALISMAN (15k) + CHEAP_RING (25k) = 40k, excludes ZOMBIE_TALISMAN (40k -> 80k)
+        self.assertLessEqual(sum(c["cost"] for c in res["buyable"]), 50_000.0)
+        self.assertEqual({c["id"] for c in res["buyable"]}, {"CHEAP_RING", "SPEED_TALISMAN"})
+
+        # Soulbound & unpriced appear in separate section
+        sb_ids = {c["id"] for c in res["soulbound"]}
+        self.assertEqual(sb_ids, {"RIFT_PRISM", "UNPRICED_TALISMAN"})
+
+        rendered = sb_opt.format_missing_mp(res, top=10)
+        self.assertIn("SPEED_TALISMAN", rendered)
+        self.assertIn("RIFT_PRISM", rendered)
+        self.assertIn("stale", rendered.lower())
+
+
+def _sample_items_for_museum() -> dict[str, dict]:
+    return {
+        "ASPECT_OF_THE_END": {
+            "id": "ASPECT_OF_THE_END",
+            "name": "Aspect of the End",
+            "category": "SWORD",
+            "museum_data": {
+                "donation_xp": 4,
+                "category": "COMBAT",
+                "parent": {"ASPECT_OF_THE_END": "ASPECT_OF_THE_VOID"},
+                "mapped_item_ids": [],
+            },
+        },
+        "ASPECT_OF_THE_VOID": {
+            "id": "ASPECT_OF_THE_VOID",
+            "name": "Aspect of the Void",
+            "category": "SWORD",
+            "museum_data": {
+                "donation_xp": 6,
+                "category": "COMBAT",
+                "parent": {},
+                "mapped_item_ids": [],
+            },
+        },
+        "ROGUE_SWORD": {
+            "id": "ROGUE_SWORD",
+            "name": "Rogue Sword",
+            "category": "SWORD",
+            "museum_data": {
+                "donation_xp": 2,
+                "category": "COMBAT",
+                "parent": {},
+                "mapped_item_ids": [],
+            },
+        },
+        "DAEDALUS_AXE": {
+            "id": "DAEDALUS_AXE",
+            "name": "Daedalus Axe",
+            "category": "SWORD",
+            "museum_data": {
+                "donation_xp": 10,
+                "category": "COMBAT",
+                "parent": {},
+                "mapped_item_ids": ["STARRED_DAEDALUS_AXE"],
+            },
+        },
+        "HYPERION": {
+            "id": "HYPERION",
+            "name": "Hyperion",
+            "category": "SWORD",
+            "museum_data": {
+                "donation_xp": 15,
+                "category": "COMBAT",
+                "parent": {},
+                "mapped_item_ids": [],
+            },
+        },
+        "LIVID_DAGGER": {
+            "id": "LIVID_DAGGER",
+            "name": "Livid Dagger",
+            "category": "SWORD",
+            "museum_data": {
+                "donation_xp": 8,
+                "category": "COMBAT",
+                "parent": {},
+                "mapped_item_ids": [],
+            },
+        },
+        "FANCY_SWORD": {
+            "id": "FANCY_SWORD",
+            "name": "Fancy Sword",
+            "category": "SWORD",
+            "museum_data": {
+                "donation_xp": 1,
+                "category": "COMBAT",
+                "parent": {},
+                "mapped_item_ids": [],
+            },
+        },
+        "GLACITE_HELMET": {
+            "id": "GLACITE_HELMET",
+            "name": "Glacite Helmet",
+            "category": "HELMET",
+            "museum_data": {"category": "MINING", "parent": {}, "armor_set_donation_xp": {"GLACITE": 4}},
+        },
+        "GLACITE_CHESTPLATE": {
+            "id": "GLACITE_CHESTPLATE",
+            "name": "Glacite Chestplate",
+            "category": "CHESTPLATE",
+            "museum_data": {"category": "MINING", "parent": {}, "armor_set_donation_xp": {"GLACITE": 4}},
+        },
+        "GLACITE_LEGGINGS": {
+            "id": "GLACITE_LEGGINGS",
+            "name": "Glacite Leggings",
+            "category": "LEGGINGS",
+            "museum_data": {"category": "MINING", "parent": {}, "armor_set_donation_xp": {"GLACITE": 4}},
+        },
+        "GLACITE_BOOTS": {
+            "id": "GLACITE_BOOTS",
+            "name": "Glacite Boots",
+            "category": "BOOTS",
+            "museum_data": {"category": "MINING", "parent": {}, "armor_set_donation_xp": {"GLACITE": 4}},
+        },
+        "STRONG_DRAGON_HELMET": {
+            "id": "STRONG_DRAGON_HELMET",
+            "name": "Strong Dragon Helmet",
+            "category": "HELMET",
+            "museum_data": {"category": "COMBAT", "parent": {}, "armor_set_donation_xp": {"STRONG_DRAGON": 6}},
+        },
+        "STRONG_DRAGON_CHESTPLATE": {
+            "id": "STRONG_DRAGON_CHESTPLATE",
+            "name": "Strong Dragon Chestplate",
+            "category": "CHESTPLATE",
+            "museum_data": {"category": "COMBAT", "parent": {}, "armor_set_donation_xp": {"STRONG_DRAGON": 6}},
+        },
+        "STRONG_DRAGON_LEGGINGS": {
+            "id": "STRONG_DRAGON_LEGGINGS",
+            "name": "Strong Dragon Leggings",
+            "category": "LEGGINGS",
+            "museum_data": {"category": "COMBAT", "parent": {}, "armor_set_donation_xp": {"STRONG_DRAGON": 6}},
+        },
+        "STRONG_DRAGON_BOOTS": {
+            "id": "STRONG_DRAGON_BOOTS",
+            "name": "Strong Dragon Boots",
+            "category": "BOOTS",
+            "museum_data": {"category": "COMBAT", "parent": {}, "armor_set_donation_xp": {"STRONG_DRAGON": 6}},
+        },
+        "NECRON_HELMET": {
+            "id": "NECRON_HELMET",
+            "name": "Necron's Helmet",
+            "category": "HELMET",
+            "museum_data": {"category": "COMBAT", "parent": {}, "armor_set_donation_xp": {"NECRON": 12}},
+        },
+        "NECRON_CHESTPLATE": {
+            "id": "NECRON_CHESTPLATE",
+            "name": "Necron's Chestplate",
+            "category": "CHESTPLATE",
+            "museum_data": {"category": "COMBAT", "parent": {}, "armor_set_donation_xp": {"NECRON": 12}},
+        },
+        "NECRON_LEGGINGS": {
+            "id": "NECRON_LEGGINGS",
+            "name": "Necron's Leggings",
+            "category": "LEGGINGS",
+            "museum_data": {"category": "COMBAT", "parent": {}, "armor_set_donation_xp": {"NECRON": 12}},
+        },
+        "NECRON_BOOTS": {
+            "id": "NECRON_BOOTS",
+            "name": "Necron's Boots",
+            "category": "BOOTS",
+            "museum_data": {"category": "COMBAT", "parent": {}, "armor_set_donation_xp": {"NECRON": 12}},
+        },
+    }
+
+
+class TestDonatableMuseum(unittest.TestCase):
+    def test_storage_locations_parent_exclusion_and_armor_sets(self):
+        items = _sample_items_for_museum()
+        prices = sb_prices.MarketPrices(
+            ah_lbin={
+                "ROGUE_SWORD": 10_000.0,
+                "DAEDALUS_AXE": 500_000.0,
+                "HYPERION": 1_500_000_000.0,
+                "LIVID_DAGGER": 5_000_000.0,
+                "FANCY_SWORD": 5_000.0,
+                "GLACITE_HELMET": 50_000.0,
+                "GLACITE_CHESTPLATE": 50_000.0,
+                "GLACITE_LEGGINGS": 50_000.0,
+                "GLACITE_BOOTS": 50_000.0,
+            }
+        )
+        detail = {
+            "museum": {
+                "enabled": True,
+                "items": {
+                    "ASPECT_OF_THE_VOID": {"borrowing": False},
+                    "ROGUE_SWORD": {"borrowing": False},
+                },
+            },
+            "gear": {
+                "armor": [
+                    {"id": "NECRON_HELMET"},
+                    {"id": "NECRON_CHESTPLATE"},
+                    {"id": "NECRON_LEGGINGS"},
+                    {"id": "NECRON_BOOTS"},
+                ],
+                "equipment": [],
+                "inventory": [{"id": "ASPECT_OF_THE_END"}, {"id": "LIVID_DAGGER"}],
+                "ender_chest": [{"id": "ROGUE_SWORD"}, {"id": "GLACITE_HELMET"}, {"id": "GLACITE_CHESTPLATE"}],
+                "wardrobe": [
+                    {"id": "GLACITE_LEGGINGS"},
+                    {"id": "STRONG_DRAGON_HELMET"},
+                    {"id": "STRONG_DRAGON_CHESTPLATE"},
+                ],
+                "personal_vault": [],
+                "backpacks": {"1": [{"id": "STARRED_DAEDALUS_AXE"}]},
+            },
+        }
+        island_chests = [
+            {"id": "GLACITE_BOOTS", "name": "Glacite Boots", "count": 1, "pos": [12, 65, -34]},
+            {"id": "FANCY_SWORD", "name": "Fancy Sword", "count": 1, "pos": [12, 65, -34]},
+            {"id": "HYPERION", "name": "Hyperion", "count": 1, "pos": [-5, 70, 8]},
+        ]
+
+        res = sb_opt.compute_donatable_museum(
+            detail,
+            items,
+            prices,
+            island_chests=island_chests,
+            max_value=2_000_000.0,
+            show_partial=False,
+            include_equipped=False,
+        )
+
+        item_by_id = {entry["id"]: entry for entry in res["items"]}
+        # Already donated & parent-donated excluded
+        self.assertNotIn("ROGUE_SWORD", item_by_id)
+        self.assertNotIn("ASPECT_OF_THE_END", item_by_id)
+
+        # Detected across inventory, backpacks (mapped_item_ids), and island_chests
+        self.assertIn("DAEDALUS_AXE", item_by_id)
+        self.assertIn("backpack:1", item_by_id["DAEDALUS_AXE"]["locations"])
+        self.assertIn("FANCY_SWORD", item_by_id)
+        self.assertTrue(any("[12, 65, -34]" in loc for loc in item_by_id["FANCY_SWORD"]["locations"]))
+        self.assertIn("LIVID_DAGGER", item_by_id)
+        self.assertTrue(item_by_id["LIVID_DAGGER"]["high_value"])
+        self.assertIn("HYPERION", item_by_id)
+        self.assertTrue(item_by_id["HYPERION"]["high_value"])
+        self.assertFalse(item_by_id["DAEDALUS_AXE"]["high_value"])
+
+        # Complete 4/4 GLACITE set ready; 2/4 STRONG_DRAGON hidden; equipped NECRON excluded
+        ready_sets = {s["set_id"]: s for s in res["armor_sets"]}
+        self.assertIn("GLACITE", ready_sets)
+        self.assertEqual(ready_sets["GLACITE"]["total_pieces"], 4)
+        self.assertNotIn("NECRON", ready_sets)
+        self.assertEqual(res["partial_sets"], [])
+
+        rendered = sb_opt.format_donatable_museum(res)
+        self.assertIn("GLACITE", rendered)
+        self.assertIn("[12, 65, -34]", rendered)
+        self.assertIn("[HIGH VALUE]", rendered)
+
+        # show_partial=True surfaces 2/4 STRONG_DRAGON; include_equipped=True surfaces NECRON
+        res_full = sb_opt.compute_donatable_museum(
+            detail,
+            items,
+            prices,
+            island_chests=island_chests,
+            max_value=2_000_000.0,
+            show_partial=True,
+            include_equipped=True,
+        )
+        self.assertEqual([s["set_id"] for s in res_full["partial_sets"]], ["STRONG_DRAGON"])
+        self.assertEqual(len(res_full["partial_sets"][0]["owned_pieces"]), 2)
+        self.assertIn("NECRON", {s["set_id"] for s in res_full["armor_sets"]})
+
+    def test_parent_armor_set_exclusion_and_cli_scaffold(self):
+        items = _sample_items_for_museum()
+        items["PERFECT_HELMET_12"] = {
+            "id": "PERFECT_HELMET_12",
+            "name": "Perfect Helmet - Tier XII",
+            "category": "HELMET",
+            "museum_data": {
+                "category": "COMBAT",
+                "parent": {"PERFECT_TIER_12": "PERFECT_TIER_13"},
+                "armor_set_donation_xp": {"PERFECT_TIER_12": 8},
+            },
+        }
+        detail = {
+            "uuid": "00000000000040008000000000000001",
+            "profile": "Banana",
+            "museum": {"enabled": True, "items": {"PERFECT_TIER_13": {"borrowing": False}}},
+            "gear": {
+                "inventory": [{"id": "PERFECT_HELMET_12"}, {"id": "FANCY_SWORD"}],
+                "ender_chest": [],
+                "wardrobe": [],
+                "personal_vault": [],
+                "backpacks": {},
+            },
+        }
+        prices = sb_prices.MarketPrices(ah_lbin={"FANCY_SWORD": 5_000.0})
+        res = sb_opt.compute_donatable_museum(detail, items, prices)
+        self.assertEqual(res["armor_sets"], [])
+
+        # CLI scaffold: missing profile_detail.json returns exit code 1 cleanly
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_detail = Path(tmp) / "missing_detail.json"
+            missing_cfg = Path(tmp) / "missing_cfg.json"
+            with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", missing_detail), \
+                 mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", missing_cfg), \
+                 mock.patch("sys.stderr"):
+                self.assertEqual(sb_opt.main(["missing-mp"]), 1)
+
+            # CLI scaffold: valid context runs missing-mp and donatable-museum
+            missing_detail.write_text(json.dumps(detail), encoding="utf-8")
+            with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", missing_detail), \
+                 mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", missing_cfg), \
+                 mock.patch.object(sb_opt.sb_prices, "load_market_prices", return_value=prices), \
+                 mock.patch.object(sb_opt.sb_prices, "load_hypixel_items", return_value=items), \
+                 mock.patch.object(sb_opt.sb_prices, "load_neu_misc", return_value=_sample_neu_misc()), \
+                 mock.patch("sys.stdout"):
+                self.assertEqual(sb_opt.main(["donatable-museum", "--max-value", "1M"]), 0)
+                self.assertEqual(sb_opt.main(["missing-mp", "--budget", "50k"]), 0)
 
 
 if __name__ == "__main__":

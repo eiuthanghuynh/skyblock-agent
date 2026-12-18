@@ -1,0 +1,759 @@
+#!/usr/bin/env python3
+"""SkyBlock Phase 2 optimizers: missing-mp and donatable-museum (with CLI scaffold)."""
+
+import argparse
+from collections import deque
+import json
+from pathlib import Path
+import re
+import sys
+
+if sys.stdout is not None and hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import mc_local  # noqa: E402
+import sb_prices  # noqa: E402
+import sb_sync  # noqa: E402
+
+MP_BY_RARITY: dict[str, int] = {
+    "COMMON": 3,
+    "UNCOMMON": 5,
+    "RARE": 8,
+    "EPIC": 12,
+    "LEGENDARY": 16,
+    "MYTHIC": 22,
+    "SPECIAL": 3,
+    "VERY_SPECIAL": 5,
+}
+
+RARITY_UPGRADE: dict[str, str] = {
+    "COMMON": "UNCOMMON",
+    "UNCOMMON": "RARE",
+    "RARE": "EPIC",
+    "EPIC": "LEGENDARY",
+    "LEGENDARY": "MYTHIC",
+    "SPECIAL": "VERY_SPECIAL",
+}
+
+_COIN_SUFFIX_RE = re.compile(r"^\s*([0-9]+(?:\.[0-9]+)?)\s*([kmbKMB]?)\s*$")
+
+
+def _parse_coins(raw: str) -> float:
+    cleaned = str(raw).replace(",", "").replace("_", "")
+    match = _COIN_SUFFIX_RE.match(cleaned)
+    if not match:
+        raise argparse.ArgumentTypeError(f"Invalid coin amount: {raw!r}")
+    val = float(match.group(1))
+    mult = {"": 1.0, "k": 1_000.0, "m": 1_000_000.0, "b": 1_000_000_000.0}[
+        match.group(2).lower()
+    ]
+    return val * mult
+
+
+def accessory_mp(item_id: str, rarity: str, recomb: int = 0) -> int:
+    """Return official Magical Power for an accessory given rarity, recomb count, and Hegemony."""
+    tier = (rarity or "COMMON").upper()
+    if recomb >= 1:
+        tier = RARITY_UPGRADE.get(tier, tier)
+    mp = MP_BY_RARITY.get(tier, 0)
+    if item_id == "HEGEMONY_ARTIFACT":
+        mp *= 2
+    return mp
+
+
+def _format_chest_loc(pos: object) -> str:
+    if isinstance(pos, (list, tuple)) and len(pos) == 3:
+        return f"chest[{pos[0]}, {pos[1]}, {pos[2]}]"
+    return "island_chest"
+
+
+def _iter_gear_items(
+    detail: dict,
+    containers: tuple[str, ...],
+    *,
+    include_backpacks: bool = True,
+    island_chests: list[dict] | None = None,
+):
+    gear = detail.get("gear") or {}
+    for key in containers:
+        for item in gear.get(key) or []:
+            if isinstance(item, dict) and item.get("id"):
+                yield item, key
+    if include_backpacks:
+        backpacks = gear.get("backpacks") or {}
+        if isinstance(backpacks, dict):
+            for bp_slot, bp_items in sorted(
+                backpacks.items(),
+                key=lambda kv: (0, int(kv[0])) if str(kv[0]).isdigit() else (1, str(kv[0])),
+            ):
+                for item in bp_items or []:
+                    if isinstance(item, dict) and item.get("id"):
+                        yield item, f"backpack:{bp_slot}"
+    if island_chests:
+        for item in island_chests:
+            if isinstance(item, dict) and item.get("id"):
+                yield item, _format_chest_loc(item.get("pos"))
+
+
+def _build_accessory_family_graph(
+    accessories: dict[str, dict],
+    talisman_upgrades: dict,
+) -> tuple[dict[str, str], dict[str, set[str]]]:
+    """Return (union_find_parent_map, lower_than_map) across upgrade chains."""
+    parent: dict[str, str] = {}
+
+    def find(x: str) -> str:
+        root = parent.setdefault(x, x)
+        while root != parent[root]:
+            parent[root] = parent[parent[root]]
+            root = parent[root]
+        while x != root:
+            nxt = parent[x]
+            parent[x] = root
+            x = nxt
+        return root
+
+    def union(a: str, b: str) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    for acc_id in accessories:
+        find(acc_id)
+
+    upgrades_to: dict[str, set[str]] = {}
+    for low_id, highs in (talisman_upgrades or {}).items():
+        low_str = str(low_id)
+        find(low_str)
+        for high_id in highs or []:
+            high_str = str(high_id)
+            upgrades_to.setdefault(low_str, set()).add(high_str)
+            union(low_str, high_str)
+
+    # Transitive closure: lower_than[high] = all strict predecessors of high
+    lower_than: dict[str, set[str]] = {}
+    for start in list(upgrades_to):
+        seen: set[str] = set()
+        queue = deque(upgrades_to.get(start, ()))
+        while queue:
+            cur = queue.popleft()
+            if cur in seen or cur == start:
+                continue
+            seen.add(cur)
+            lower_than.setdefault(cur, set()).add(start)
+            queue.extend(upgrades_to.get(cur, ()))
+
+    family_of = {node: find(node) for node in parent}
+    return family_of, lower_than
+
+
+def compute_missing_mp(
+    detail: dict,
+    items_by_id: dict[str, dict],
+    neu_misc: dict,
+    prices: sb_prices.MarketPrices,
+    *,
+    buy_mode: str = "instant",
+    budget: float | None = None,
+    include_soulbound: bool = False,
+    island_chests: list[dict] | None = None,
+) -> dict:
+    """Rank missing accessories by coins/MP, respecting upgrade families and budget."""
+    ignored = set(str(x) for x in (neu_misc.get("ignored_talisman") or []))
+    accessories = {
+        item_id: item
+        for item_id, item in items_by_id.items()
+        if isinstance(item, dict) and item.get("category") == "ACCESSORY"
+    }
+    family_of, lower_than = _build_accessory_family_graph(
+        accessories, neu_misc.get("talisman_upgrades") or {}
+    )
+
+    owned_ids: set[str] = set()
+    excluded_lower: set[str] = set()
+    family_best: dict[str, tuple[int, str]] = {}
+
+    for owned_item, _loc in _iter_gear_items(
+        detail,
+        ("talisman_bag", "inventory", "ender_chest", "personal_vault"),
+        include_backpacks=True,
+        island_chests=island_chests,
+    ):
+        item_id = str(owned_item.get("id") or "").strip()
+        if item_id not in accessories and item_id not in family_of:
+            continue
+        owned_ids.add(item_id)
+        excluded_lower.update(lower_than.get(item_id, ()))
+        if item_id in accessories:
+            tier = str(accessories[item_id].get("tier") or "COMMON").upper()
+            recomb = int(owned_item.get("recomb", 0) or 0)
+            mp = accessory_mp(item_id, tier, recomb=recomb)
+            fam = family_of.get(item_id, item_id)
+            prev_mp, _ = family_best.get(fam, (-1, ""))
+            if mp > prev_mp:
+                family_best[fam] = (mp, item_id)
+
+    buyable_all: list[dict] = []
+    soulbound_all: list[dict] = []
+
+    for item_id, item in accessories.items():
+        if item_id in ignored or item_id in owned_ids or item_id in excluded_lower:
+            continue
+        fam = family_of.get(item_id, item_id)
+        owned_mp, upgrade_from = family_best.get(fam, (0, None))
+        tier = str(item.get("tier") or "COMMON").upper()
+        target_mp = accessory_mp(item_id, tier, recomb=0)
+        delta_mp = target_mp - owned_mp
+        if delta_mp <= 0:
+            continue
+
+        sb_flag = item.get("soulbound")
+        is_soulbound = bool(sb_flag) or (
+            item.get("can_trade") is False and item.get("can_auction") is False
+        )
+        name = str(item.get("name") or item_id)
+
+        if is_soulbound:
+            soulbound_all.append(
+                {
+                    "id": item_id,
+                    "name": name,
+                    "tier": tier,
+                    "target_mp": target_mp,
+                    "owned_mp": owned_mp,
+                    "delta_mp": delta_mp,
+                    "soulbound": sb_flag,
+                    "reason": "soulbound",
+                    "upgrade_from": upgrade_from,
+                }
+            )
+            continue
+
+        cost, price_source = prices.buy_price(item_id, mode=buy_mode)
+        if cost is None:
+            soulbound_all.append(
+                {
+                    "id": item_id,
+                    "name": name,
+                    "tier": tier,
+                    "target_mp": target_mp,
+                    "owned_mp": owned_mp,
+                    "delta_mp": delta_mp,
+                    "soulbound": None,
+                    "reason": "unpriced",
+                    "upgrade_from": upgrade_from,
+                }
+            )
+            continue
+
+        buyable_all.append(
+            {
+                "id": item_id,
+                "name": name,
+                "tier": tier,
+                "target_mp": target_mp,
+                "owned_mp": owned_mp,
+                "delta_mp": delta_mp,
+                "cost": float(cost),
+                "price_source": price_source,
+                "coins_per_mp": float(cost) / delta_mp,
+                "upgrade_from": upgrade_from,
+            }
+        )
+
+    buyable_all.sort(key=lambda c: (c["coins_per_mp"], c["cost"], c["id"]))
+
+    if budget is not None:
+        selected: list[dict] = []
+        spent = 0.0
+        for cand in buyable_all:
+            if spent + cand["cost"] <= budget:
+                selected.append(cand)
+                spent += cand["cost"]
+        buyable = selected
+    else:
+        buyable = buyable_all
+
+    soulbound_all.sort(key=lambda c: (-c["delta_mp"], c["id"]))
+    soulbound = soulbound_all if include_soulbound else []
+
+    current_mp = sum(mp for mp, _ in family_best.values() if mp > 0)
+    return {
+        "owned_count": len(owned_ids),
+        "current_mp": current_mp,
+        "buyable": buyable,
+        "soulbound": soulbound,
+        "soulbound_omitted_count": 0 if include_soulbound else len(soulbound_all),
+        "buy_mode": buy_mode,
+        "budget": budget,
+        "include_soulbound": include_soulbound,
+        "total_buyable_count": len(buyable),
+        "total_buyable_cost": sum(c["cost"] for c in buyable),
+        "total_buyable_mp": sum(c["delta_mp"] for c in buyable),
+        "stale_sources": list(prices.stale_sources),
+    }
+
+
+def format_missing_mp(result: dict, top: int = 15) -> str:
+    """Format compute_missing_mp output as a concise CLI report."""
+    lines = [
+        f"Missing Magical Power (owned accessories: {result['owned_count']}, base MP from gear: {result['current_mp']})"
+    ]
+    if result.get("stale_sources"):
+        lines.append(
+            f"[!] Stale price cache fallback used for: {', '.join(result['stale_sources'])}"
+        )
+
+    buyable = result.get("buyable") or []
+    shown = buyable[:top] if top and top > 0 else buyable
+    budget_note = (
+        f", budget {sb_prices.fmt_coins(result['budget'])}"
+        if result.get("budget") is not None
+        else ""
+    )
+    lines.append(
+        f"Buyable upgrades ({len(buyable)} candidates{budget_note}, buy_mode={result.get('buy_mode', 'instant')}):"
+    )
+    if not shown:
+        lines.append("  (none)")
+    else:
+        lines.append(
+            f"  {'Item':<32} {'ID':<28} {'+MP':>4} {'Cost':>10} {'Coins/MP':>10}"
+        )
+        for cand in shown:
+            up_note = f" <- {cand['upgrade_from']}" if cand.get("upgrade_from") else ""
+            label = f"{cand['name']}{up_note}"
+            if len(label) > 32:
+                label = label[:29] + "..."
+            lines.append(
+                f"  {label:<32} {cand['id']:<28} {cand['delta_mp']:>4} "
+                f"{sb_prices.fmt_coins(cand['cost']):>10} "
+                f"{sb_prices.fmt_coins(cand['coins_per_mp']):>10}"
+            )
+        if len(buyable) > len(shown):
+            lines.append(f"  ... ({len(buyable) - len(shown)} more; use --top {len(buyable)} to view all)")
+
+    soulbound = result.get("soulbound") or []
+    if result.get("include_soulbound"):
+        lines.append(f"Soulbound / Unpriced Accessories ({len(soulbound)}):")
+        if not soulbound:
+            lines.append("  (none)")
+        else:
+            for cand in soulbound:
+                tag = cand["soulbound"] or cand["reason"]
+                lines.append(
+                    f"  {cand['name']} ({cand['id']}) +{cand['delta_mp']} MP [{tag}]"
+                )
+    elif result.get("soulbound_omitted_count"):
+        lines.append(
+            f"({result['soulbound_omitted_count']} soulbound/unpriced accessories hidden; pass --include-soulbound to show)"
+        )
+    return "\n".join(lines)
+
+
+def _build_museum_catalog(items_by_id: dict[str, dict]) -> dict:
+    children_of: dict[str, set[str]] = {}
+    set_pieces: dict[str, set[str]] = {}
+    set_xp: dict[str, int] = {}
+    set_category: dict[str, str] = {}
+    piece_to_canonical: dict[str, str] = {}
+    piece_to_sets: dict[str, set[str]] = {}
+    item_meta: dict[str, dict] = {}
+    item_aliases: dict[str, list[str]] = {}
+
+    for item_id, item in items_by_id.items():
+        if not isinstance(item, dict):
+            continue
+        md = item.get("museum_data")
+        if not isinstance(md, dict):
+            continue
+
+        parent_map = md.get("parent") or {}
+        if isinstance(parent_map, dict):
+            for child_key, parent_key in parent_map.items():
+                if child_key and parent_key:
+                    children_of.setdefault(str(parent_key), set()).add(str(child_key))
+
+        mapped = [str(x) for x in (md.get("mapped_item_ids") or []) if x]
+        armor_sets = md.get("armor_set_donation_xp") or {}
+        if isinstance(armor_sets, dict) and armor_sets:
+            piece_to_canonical[item_id] = item_id
+            for alias in mapped:
+                piece_to_canonical[alias] = item_id
+            for set_id, xp in armor_sets.items():
+                set_key = str(set_id)
+                set_pieces.setdefault(set_key, set()).add(item_id)
+                set_xp[set_key] = int(xp or 0)
+                set_category[set_key] = str(md.get("category") or "")
+                piece_to_sets.setdefault(item_id, set()).add(set_key)
+            continue
+
+        if "donation_xp" in md:
+            item_meta[item_id] = {
+                "id": item_id,
+                "name": str(item.get("name") or item_id),
+                "category": str(md.get("category") or ""),
+                "xp": int(md.get("donation_xp") or 0),
+            }
+            item_aliases.setdefault(item_id, []).append(item_id)
+            for alias in mapped:
+                item_aliases.setdefault(alias, []).append(item_id)
+
+    return {
+        "children_of": children_of,
+        "set_pieces": set_pieces,
+        "set_xp": set_xp,
+        "set_category": set_category,
+        "piece_to_canonical": piece_to_canonical,
+        "piece_to_sets": piece_to_sets,
+        "item_meta": item_meta,
+        "item_aliases": item_aliases,
+    }
+
+
+def _compute_excluded_museum_keys(
+    donated_keys: set[str], children_of: dict[str, set[str]]
+) -> set[str]:
+    excluded = set(donated_keys)
+    queue = deque(donated_keys)
+    while queue:
+        cur = queue.popleft()
+        for child in children_of.get(cur, ()):
+            if child not in excluded:
+                excluded.add(child)
+                queue.append(child)
+    return excluded
+
+
+def compute_donatable_museum(
+    detail: dict,
+    items_by_id: dict[str, dict],
+    prices: sb_prices.MarketPrices,
+    *,
+    island_chests: list[dict] | None = None,
+    max_value: float = 2_000_000.0,
+    show_partial: bool = False,
+    include_equipped: bool = False,
+) -> dict:
+    """Find un-donated Museum items and armor sets currently in storage."""
+    catalog = _build_museum_catalog(items_by_id)
+    museum_info = detail.get("museum") or {}
+    donated_keys = set(str(k) for k in (museum_info.get("items") or {}).keys())
+    excluded_keys = _compute_excluded_museum_keys(donated_keys, catalog["children_of"])
+
+    containers: list[str] = ["inventory", "ender_chest", "wardrobe", "personal_vault"]
+    if include_equipped:
+        containers.extend(["armor", "equipment"])
+
+    found_single: dict[str, dict] = {}
+    found_sets: dict[str, dict] = {}
+
+    for owned_item, loc in _iter_gear_items(
+        detail,
+        tuple(containers),
+        include_backpacks=True,
+        island_chests=island_chests,
+    ):
+        raw_id = str(owned_item.get("id") or "").strip()
+        if not raw_id:
+            continue
+
+        # Regular museum items (including mapped_item_ids)
+        for museum_id in catalog["item_aliases"].get(raw_id, ()):
+            if museum_id in excluded_keys:
+                continue
+            entry = found_single.get(museum_id)
+            if entry is None:
+                meta = catalog["item_meta"][museum_id]
+                val, _ = prices.buy_price(museum_id)
+                if val is None and raw_id != museum_id:
+                    val, _ = prices.buy_price(raw_id)
+                entry = {
+                    "id": museum_id,
+                    "held_id": raw_id,
+                    "name": meta["name"],
+                    "category": meta["category"],
+                    "xp": meta["xp"],
+                    "value": float(val) if val is not None else None,
+                    "high_value": bool(val is not None and float(val) > max_value),
+                    "locations": [],
+                }
+                found_single[museum_id] = entry
+            if loc not in entry["locations"]:
+                entry["locations"].append(loc)
+
+        # Armor set pieces
+        canonical_piece = catalog["piece_to_canonical"].get(raw_id)
+        if canonical_piece:
+            for set_id in catalog["piece_to_sets"].get(canonical_piece, ()):
+                if set_id in excluded_keys:
+                    continue
+                set_entry = found_sets.setdefault(
+                    set_id, {"pieces": {}, "locations": []}
+                )
+                set_entry["pieces"].setdefault(canonical_piece, raw_id)
+                if loc not in set_entry["locations"]:
+                    set_entry["locations"].append(loc)
+
+    single_items = sorted(
+        found_single.values(),
+        key=lambda e: (-e["xp"], e["value"] if e["value"] is not None else float("inf"), e["id"]),
+    )
+
+    armor_sets: list[dict] = []
+    partial_sets_all: list[dict] = []
+    for set_id, state in found_sets.items():
+        all_pieces = catalog["set_pieces"].get(set_id, set())
+        if not all_pieces:
+            continue
+        owned_pieces = sorted(state["pieces"].keys())
+        missing_pieces = sorted(all_pieces - set(owned_pieces))
+        piece_vals: list[float] = []
+        for canonical_p, held_p in state["pieces"].items():
+            val, _ = prices.buy_price(canonical_p)
+            if val is None and held_p != canonical_p:
+                val, _ = prices.buy_price(held_p)
+            if val is not None:
+                piece_vals.append(float(val))
+        total_val = sum(piece_vals) if piece_vals else None
+        set_obj = {
+            "set_id": set_id,
+            "category": catalog["set_category"].get(set_id, ""),
+            "xp": catalog["set_xp"].get(set_id, 0),
+            "owned_pieces": owned_pieces,
+            "missing_pieces": missing_pieces,
+            "total_pieces": len(all_pieces),
+            "complete": len(missing_pieces) == 0,
+            "value": total_val,
+            "high_value": bool(total_val is not None and total_val > max_value),
+            "locations": state["locations"],
+        }
+        if not missing_pieces:
+            armor_sets.append(set_obj)
+        else:
+            partial_sets_all.append(set_obj)
+
+    armor_sets.sort(key=lambda s: (-s["xp"], s["set_id"]))
+    partial_sets_all.sort(
+        key=lambda s: (-len(s["owned_pieces"]) / s["total_pieces"], -s["xp"], s["set_id"])
+    )
+    partial_sets = partial_sets_all if show_partial else []
+
+    total_ready_xp = sum(e["xp"] for e in single_items) + sum(s["xp"] for s in armor_sets)
+    return {
+        "museum_enabled": bool(museum_info.get("enabled", False)),
+        "items": single_items,
+        "armor_sets": armor_sets,
+        "partial_sets": partial_sets,
+        "partial_sets_omitted_count": 0 if show_partial else len(partial_sets_all),
+        "max_value": float(max_value),
+        "show_partial": show_partial,
+        "include_equipped": include_equipped,
+        "total_ready_xp": total_ready_xp,
+        "stale_sources": list(prices.stale_sources),
+    }
+
+
+def format_donatable_museum(result: dict) -> str:
+    """Format compute_donatable_museum output as a scannable CLI report."""
+    lines = [
+        f"Donatable Museum Items & Sets (ready XP: +{result['total_ready_xp']}, max_value={sb_prices.fmt_coins(result['max_value'])})"
+    ]
+    if result.get("stale_sources"):
+        lines.append(
+            f"[!] Stale price cache fallback used for: {', '.join(result['stale_sources'])}"
+        )
+
+    armor_sets = result.get("armor_sets") or []
+    lines.append(f"Complete Armor Sets ({len(armor_sets)}):")
+    if not armor_sets:
+        lines.append("  (none)")
+    else:
+        for s in armor_sets:
+            warn = " [HIGH VALUE]" if s["high_value"] else ""
+            locs = ", ".join(s["locations"])
+            lines.append(
+                f"  {s['set_id']} ({len(s['owned_pieces'])}/{s['total_pieces']}, +{s['xp']} XP, "
+                f"{sb_prices.fmt_coins(s['value'])}){warn} @ {locs}"
+            )
+
+    items = result.get("items") or []
+    lines.append(f"Single Items ({len(items)}):")
+    if not items:
+        lines.append("  (none)")
+    else:
+        for item in items:
+            warn = " [HIGH VALUE]" if item["high_value"] else ""
+            locs = ", ".join(item["locations"])
+            lines.append(
+                f"  {item['name']} ({item['id']}, +{item['xp']} XP, "
+                f"{sb_prices.fmt_coins(item['value'])}){warn} @ {locs}"
+            )
+
+    partial = result.get("partial_sets") or []
+    if result.get("show_partial"):
+        lines.append(f"Partial Armor Sets ({len(partial)}):")
+        if not partial:
+            lines.append("  (none)")
+        else:
+            for s in partial:
+                locs = ", ".join(s["locations"])
+                missing = ", ".join(s["missing_pieces"])
+                lines.append(
+                    f"  {s['set_id']} ({len(s['owned_pieces'])}/{s['total_pieces']}, +{s['xp']} XP) "
+                    f"@ {locs} | missing: {missing}"
+                )
+    elif result.get("partial_sets_omitted_count"):
+        lines.append(
+            f"({result['partial_sets_omitted_count']} partial armor sets hidden; pass --show-partial to show)"
+        )
+    return "\n".join(lines)
+
+
+def _load_runtime_context(refresh: bool = False) -> tuple[dict | None, dict, sb_prices.MarketPrices, list[dict], Path | None]:
+    cfg: dict = {}
+    if sb_sync.CONFIG_PATH.exists():
+        try:
+            cfg = json.loads(sb_sync.CONFIG_PATH.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, json.JSONDecodeError, ValueError):
+            cfg = {}
+
+    if not sb_sync.DETAIL_PATH.exists():
+        return None, cfg, sb_prices.MarketPrices(), [], None
+
+    detail = json.loads(sb_sync.DETAIL_PATH.read_text(encoding="utf-8", errors="replace"))
+    instance_dir = mc_local.get_mc_instance_dir(cfg)
+    uuid = str(detail.get("uuid") or cfg.get("uuid") or "")
+    profile_name = str(detail.get("profile") or cfg.get("profile") or "")
+    island_chests = (
+        mc_local.read_skyocean_chests(instance_dir, uuid, profile_name)
+        if instance_dir is not None and uuid and profile_name
+        else []
+    )
+    prices = sb_prices.load_market_prices(refresh=refresh)
+    return detail, cfg, prices, island_chests, instance_dir
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--refresh",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Bypass price/static TTL caches and fetch live data",
+    )
+
+    parser = argparse.ArgumentParser(
+        description="Hypixel SkyBlock optimizers (missing-mp, donatable-museum)."
+    )
+    parser.add_argument(
+        "--refresh",
+        action="store_true",
+        default=False,
+        help="Bypass price/static TTL caches and fetch live data",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_mp = sub.add_parser(
+        "missing-mp",
+        parents=[common],
+        help="Rank missing accessories by coins per Magical Power",
+    )
+    p_mp.add_argument("--top", type=int, default=15, help="Max buyable rows to display (default 15)")
+    p_mp.add_argument(
+        "--buy-mode",
+        choices=("instant", "order"),
+        default="instant",
+        help="Bazaar buy pricing mode (default instant)",
+    )
+    p_mp.add_argument(
+        "--budget",
+        type=_parse_coins,
+        default=None,
+        help="Maximum coin budget (supports k/M/B suffixes)",
+    )
+    p_mp.add_argument(
+        "--include-soulbound",
+        action="store_true",
+        help="Include separate section for soulbound/unpriced accessories",
+    )
+
+    p_mus = sub.add_parser(
+        "donatable-museum",
+        parents=[common],
+        help="List un-donated Museum items and complete armor sets in storage",
+    )
+    p_mus.add_argument(
+        "--max-value",
+        type=_parse_coins,
+        default=2_000_000.0,
+        help="Flag items above this coin value with [HIGH VALUE] (default 2M)",
+    )
+    p_mus.add_argument(
+        "--show-partial",
+        action="store_true",
+        help="Also show partially owned armor sets",
+    )
+    p_mus.add_argument(
+        "--include-equipped",
+        action="store_true",
+        help="Also scan currently equipped armor and equipment slots",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    refresh = bool(getattr(args, "refresh", False))
+
+    detail, _cfg, prices, island_chests, instance_dir = _load_runtime_context(refresh=refresh)
+    if detail is None:
+        print(
+            f"Missing {sb_sync.DETAIL_PATH}. Run tools/sb_sync.py first to sync profile data.",
+            file=sys.stderr,
+        )
+        return 1
+
+    items_by_id = sb_prices.load_hypixel_items(refresh=refresh)
+
+    if args.command == "missing-mp":
+        neu_misc = sb_prices.load_neu_misc(instance_dir, refresh=refresh)
+        res = compute_missing_mp(
+            detail,
+            items_by_id,
+            neu_misc,
+            prices,
+            buy_mode=args.buy_mode,
+            budget=args.budget,
+            include_soulbound=args.include_soulbound,
+            island_chests=island_chests,
+        )
+        print(format_missing_mp(res, top=args.top))
+        return 0
+
+    if args.command == "donatable-museum":
+        res = compute_donatable_museum(
+            detail,
+            items_by_id,
+            prices,
+            island_chests=island_chests,
+            max_value=args.max_value,
+            show_partial=args.show_partial,
+            include_equipped=args.include_equipped,
+        )
+        print(format_donatable_museum(res))
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
