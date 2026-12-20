@@ -268,6 +268,7 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
         self.assertIn("Total Cash 15.06M", md)
         self.assertIn("HOTM:** Tier 4", md)
         self.assertIn("HOTF:** Tier 3", md)
+        self.assertIn("Whispers (avail/tot): Forest 2.5k/3.5k, Desert 0/0", md)
         self.assertIn("Museum:** ON (1 items, 1.25M val)", md)
         self.assertIn("Bought Tiger pet", md)
         self.assertNotIn("Networth", md)

@@ -885,7 +885,7 @@ def render_state_md(
 - **Skills:** {skills_str}
 - **Combat:** MP {cbt['mp']} ({cbt['selected_power']}, tuning {cbt['tuning_spent']}/{cbt['tuning_max']}) | Cata {cbt['catacombs_level']} | Slayers: {slayer_str}
 - **HOTM:** Tier {hotm['tier']} ({fmt_num(hotm['xp'])} XP, Ability: {hotm['selected_ability']}, {len(hotm['nodes'])} perks) | Powder (avail/tot): Mithril {fmt_num(hotm['mithril_powder']['available'])}/{fmt_num(hotm['mithril_powder']['total'])}, Gemstone {fmt_num(hotm['gemstone_powder']['available'])}/{fmt_num(hotm['gemstone_powder']['total'])}, Glacite {fmt_num(hotm['glacite_powder']['available'])}/{fmt_num(hotm['glacite_powder']['total'])}{forge_suffix}
-- **HOTF:** Tier {hotf['tier']} ({fmt_num(hotf['xp'])} XP, {len(hotf['nodes'])} perks) | Whispers: Forest {fmt_num(hotf['forest_whispers']['total'])}, Desert {fmt_num(hotf['desert_whispers']['total'])}
+- **HOTF:** Tier {hotf['tier']} ({fmt_num(hotf['xp'])} XP, {len(hotf['nodes'])} perks) | Whispers (avail/tot): Forest {fmt_num(hotf['forest_whispers']['available'])}/{fmt_num(hotf['forest_whispers']['total'])}, Desert {fmt_num(hotf['desert_whispers']['available'])}/{fmt_num(hotf['desert_whispers']['total'])}
 - **World:** Garden {gdn_str} | Rift {rft['timecharms']} Timecharms / {rft['enigma_souls']} Enigma / {fmt_num(rft['motes'])} Motes | Crimson {crm['faction']} (M:{crm['mage_rep']}/B:{crm['barbarian_rep']}, TF:{crm['trophy_fish_unique']})
 - **Museum:** {mus_str} | **Pets:** Active {pets['active']} ({pets['count']} total)
 - **Misc:** Minions {mns['unique_crafted']} | Fairy Souls {misc['fairy_souls']} | Colls {len(detail['collections'])} | CF P{misc['chocolate_prestige']} ({misc['chocolate_rabbits']} rabbits) | Attrs {misc['attributes_count']} / Shards {misc['shards_count']}{extra_block}
