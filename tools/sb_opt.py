@@ -924,6 +924,25 @@ def _compute_excluded_museum_keys(
     return excluded
 
 
+def _lookup_museum_value(
+    prices: sb_prices.MarketPrices, primary_id: str, fallback_id: str
+) -> tuple[float | None, str]:
+    """Prefer live market prices across primary & held variant before historical ah_est."""
+    val, src = prices.buy_price(primary_id, allow_est=False)
+    if val is not None:
+        return (val, src)
+    if fallback_id and fallback_id != primary_id:
+        val, src = prices.buy_price(fallback_id, allow_est=False)
+        if val is not None:
+            return (val, src)
+    val, src = prices.buy_price(primary_id, allow_est=True)
+    if val is not None:
+        return (val, src)
+    if fallback_id and fallback_id != primary_id:
+        return prices.buy_price(fallback_id, allow_est=True)
+    return (None, "missing")
+
+
 def compute_donatable_museum(
     detail: dict,
     items_by_id: dict[str, dict],
@@ -964,9 +983,7 @@ def compute_donatable_museum(
             entry = found_single.get(museum_id)
             if entry is None:
                 meta = catalog["item_meta"][museum_id]
-                val, val_src = prices.buy_price(museum_id, allow_est=True)
-                if val is None and raw_id != museum_id:
-                    val, val_src = prices.buy_price(raw_id, allow_est=True)
+                val, val_src = _lookup_museum_value(prices, museum_id, raw_id)
                 entry = {
                     "id": museum_id,
                     "held_id": raw_id,
@@ -1011,9 +1028,7 @@ def compute_donatable_museum(
         piece_vals: list[float] = []
         any_est = False
         for canonical_p, held_p in state["pieces"].items():
-            val, val_src = prices.buy_price(canonical_p, allow_est=True)
-            if val is None and held_p != canonical_p:
-                val, val_src = prices.buy_price(held_p, allow_est=True)
+            val, val_src = _lookup_museum_value(prices, canonical_p, held_p)
             if val is not None:
                 piece_vals.append(float(val))
                 if val_src == "ah_est":

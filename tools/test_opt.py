@@ -1458,6 +1458,37 @@ class TestDonatableMuseum(unittest.TestCase):
         self.assertIn("195.0k [est]", rendered)
         self.assertNotIn("500.0k [est]", rendered)
 
+    def test_live_ah_on_held_variant_beats_historical_est_on_canonical_id(self):
+        items = _sample_items_for_museum()
+        # DAEDALUS_AXE (canonical) only has historical ah_est=500k,
+        # while STARRED_DAEDALUS_AXE (held variant) has LIVE AH=1.2M.
+        # Live AH on held variant MUST win over historical est on canonical ID!
+        prices = sb_prices.MarketPrices(
+            ah_live={
+                "STARRED_DAEDALUS_AXE": {
+                    "lowest": 1_200_000.0,
+                    "second_lowest": 1_250_000.0,
+                    "count": 3,
+                }
+            },
+            ah_est={"DAEDALUS_AXE": 500_000.0},
+        )
+        detail = {
+            "museum": {"enabled": True, "items": {}},
+            "gear": {
+                "inventory": [{"id": "STARRED_DAEDALUS_AXE"}],
+                "ender_chest": [],
+                "wardrobe": [],
+                "personal_vault": [],
+                "backpacks": {},
+            },
+        }
+        res = sb_opt.compute_donatable_museum(detail, items, prices)
+        daed = next(e for e in res["items"] if e["id"] == "DAEDALUS_AXE")
+        self.assertAlmostEqual(daed["value"], 1_200_000.0)
+        self.assertFalse(daed["value_is_estimated"])
+        self.assertNotIn("[est]", sb_opt.format_donatable_museum(res))
+
 
 class TestCheapestMinions(unittest.TestCase):
     def _sample_minion_catalog(self) -> dict:
@@ -1991,6 +2022,23 @@ class TestLookupAh(unittest.TestCase):
         self.assertIn("ActiveBINs=0 (NONE ON AH)", out_zero)
         self.assertIn("HistRef=124.0", out_zero)
         self.assertNotIn("LBIN=124", out_zero)
+
+        # Cold-start live AH failure (no cache, ah_live empty, stale_sources=["ah"])
+        # must NOT falsely claim Verified ActiveBINs=0 (NONE ON AH)
+        cold_fail_prices = sb_prices.MarketPrices(
+            ah_live={},
+            ah_est={"LUSH_RING": 350_000.0},
+            stale_sources=["ah"],
+        )
+        buf_fail = io.StringIO()
+        args_fail = argparse.Namespace(query=["LUSH_RING"], refresh=False)
+        with mock.patch.object(sb_prices, "load_market_prices", return_value=cold_fail_prices), \
+             contextlib.redirect_stdout(buf_fail):
+            sb_lookup.cmd_ah(args_fail)
+        out_fail = buf_fail.getvalue()
+        self.assertIn("UNAVAILABLE", out_fail)
+        self.assertIn("HistRef=350.0k", out_fail)
+        self.assertNotIn("ActiveBINs=0", out_fail)
 
 
 class TestRiftChecklist(unittest.TestCase):

@@ -108,12 +108,21 @@ def cmd_ah(args):
     item_id = "_".join(args.query).upper()
     refresh = bool(getattr(args, "refresh", False))
     prices = sb_prices.load_market_prices(refresh=refresh)
-    print(f"[Verified | Hypixel Live AH API v2 | {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}]")
+    est = prices.ah_est.get(item_id)
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    if "ah" in prices.stale_sources and not prices.ah_live:
+        print(f"[Unverified | Hypixel Live AH API v2 | {now_str}]")
+        print("[!] Live AH fetch failed and no cached snapshot is available.")
+        hist_part = f" | HistRef={fmt_coins(est)}" if est else ""
+        print(f"- {item_id}: Live AH UNAVAILABLE (cannot verify active BINs){hist_part}")
+        return
+
+    print(f"[Verified | Hypixel Live AH API v2 | {now_str}]")
     if "ah" in prices.stale_sources:
         print("[!] Stale live AH cache fallback used.")
 
     stats = prices.ah_stats(item_id)
-    est = prices.ah_est.get(item_id)
     if stats is not None:
         low_liq, _ = prices.is_low_liquidity_ah(item_id)
         tag = " [LOW-LIQ]" if low_liq else ""
