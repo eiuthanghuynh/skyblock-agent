@@ -715,19 +715,21 @@ class TestMissingMp(unittest.TestCase):
             prices,
             budget=50_000.0,
             include_soulbound=True,
+            include_unavailable=True,
             island_chests=island_chests,
         )
         # Budget 50k fits SPEED_TALISMAN (15k) + CHEAP_RING (25k) = 40k, excludes ZOMBIE_TALISMAN (40k -> 80k)
         self.assertLessEqual(sum(c["cost"] for c in res["buyable"]), 50_000.0)
         self.assertEqual({c["id"] for c in res["buyable"]}, {"CHEAP_RING", "SPEED_TALISMAN"})
 
-        # Soulbound & unpriced appear in separate section
-        sb_ids = {c["id"] for c in res["soulbound"]}
-        self.assertEqual(sb_ids, {"RIFT_PRISM", "UNPRICED_TALISMAN"})
+        # Soulbound & unavailable are cleanly separated
+        self.assertEqual({c["id"] for c in res["soulbound"]}, {"RIFT_PRISM"})
+        self.assertEqual({c["id"] for c in res["unavailable"]}, {"UNPRICED_TALISMAN"})
 
         rendered = sb_opt.format_missing_mp(res, top=10)
         self.assertIn("SPEED_TALISMAN", rendered)
         self.assertIn("RIFT_PRISM", rendered)
+        self.assertIn("UNPRICED_TALISMAN", rendered)
         self.assertIn("stale", rendered.lower())
 
     def test_unowned_family_dedup_and_budget_no_double_counting(self):
@@ -776,6 +778,245 @@ class TestMissingMp(unittest.TestCase):
             sum(c["delta_mp"] for c in res_budget["buyable"]),
         )
         self.assertEqual(res_budget["total_buyable_mp"], 8 + 3)
+
+    def test_live_ah_vs_bazaar_craft_and_unavailable_split(self):
+        items = {
+            "CRAFT_CHEAPER": {"id": "CRAFT_CHEAPER", "name": "Craft Cheaper", "category": "ACCESSORY", "tier": "COMMON"},
+            "AH_CHEAPER": {"id": "AH_CHEAPER", "name": "AH Cheaper", "category": "ACCESSORY", "tier": "COMMON"},
+            "NO_AH_LOCKED_COLL": {"id": "NO_AH_LOCKED_COLL", "name": "No AH Locked Coll", "category": "ACCESSORY", "tier": "UNCOMMON"},
+            "PHANTOM_ZERO_AH": {"id": "PHANTOM_ZERO_AH", "name": "Phantom Zero AH", "category": "ACCESSORY", "tier": "COMMON"},
+            "SB_ITEM": {"id": "SB_ITEM", "name": "SB Item", "category": "ACCESSORY", "tier": "RARE", "soulbound": "COOP"},
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "ENCHANTED_COPPER_INGOT": {"quick_status": {"buyPrice": 1_000.0, "sellPrice": 900.0}},
+                "ENCHANTED_SPONGE": {"quick_status": {"buyPrice": 5_000.0, "sellPrice": 4_500.0}},
+            },
+            ah_live={
+                "CRAFT_CHEAPER": {"lowest": 200_000.0, "second_lowest": 210_000.0, "count": 4},
+                "AH_CHEAPER": {"lowest": 15_000.0, "second_lowest": None, "count": 1},
+            },
+            ah_est={"PHANTOM_ZERO_AH": 124.0, "NO_AH_LOCKED_COLL": 900.0},
+        )
+        catalog = {
+            "forge": [],
+            "minions": {},
+            "crafting": {
+                "CRAFT_CHEAPER": {
+                    "id": "CRAFT_CHEAPER",
+                    "name": "Craft Cheaper",
+                    "inputs": [("ENCHANTED_COPPER_INGOT", 48)],  # 48k < 200k AH
+                    "craft_req": {"type": "collection", "name": "Copper Ingot", "tier": 6},
+                },
+                "AH_CHEAPER": {
+                    "id": "AH_CHEAPER",
+                    "name": "AH Cheaper",
+                    "inputs": [("ENCHANTED_COPPER_INGOT", 48)],  # 48k > 15k AH
+                    "craft_req": {"type": "collection", "name": "Copper Ingot", "tier": 6},
+                },
+                "NO_AH_LOCKED_COLL": {
+                    "id": "NO_AH_LOCKED_COLL",
+                    "name": "No AH Locked Coll",
+                    "inputs": [("ENCHANTED_SPONGE", 4)],
+                    "craft_req": {"type": "collection", "name": "Sponge", "tier": 4},
+                },
+            },
+            "source": "neurepo",
+        }
+        detail = {
+            "meta": {"api_visibility": {"collections": True}},
+            "gear": {"talisman_bag": [], "inventory": [], "ender_chest": [], "personal_vault": [], "backpacks": {}},
+            "collections": {
+                "COPPER_INGOT": {"name": "Copper Ingot", "tier": 9, "max_tier": 9},
+                "SPONGE": {"name": "Sponge", "tier": 1, "max_tier": 9},
+            },
+        }
+        res = sb_opt.compute_missing_mp(
+            detail, items, {}, prices, catalog=catalog, include_unavailable=True, include_soulbound=True
+        )
+        by_id = {c["id"]: c for c in res["buyable"]}
+        self.assertEqual(set(by_id.keys()), {"CRAFT_CHEAPER", "AH_CHEAPER"})
+        self.assertEqual(by_id["CRAFT_CHEAPER"]["price_source"], "craft")
+        self.assertAlmostEqual(by_id["CRAFT_CHEAPER"]["cost"], 48_000.0)
+        self.assertEqual(by_id["AH_CHEAPER"]["price_source"], "ah")
+        self.assertEqual(by_id["AH_CHEAPER"]["ah_count"], 1)
+        self.assertTrue(by_id["AH_CHEAPER"]["low_liquidity"])
+
+        unavail_by_id = {c["id"]: c for c in res["unavailable"]}
+        self.assertEqual(set(unavail_by_id.keys()), {"NO_AH_LOCKED_COLL", "PHANTOM_ZERO_AH"})
+        self.assertIn("Sponge IV", unavail_by_id["NO_AH_LOCKED_COLL"]["reason"])
+        self.assertEqual({c["id"] for c in res["soulbound"]}, {"SB_ITEM"})
+
+        rendered = sb_opt.format_missing_mp(res, top=10)
+        self.assertIn("craft", rendered)
+        self.assertIn("ah(1)!", rendered)
+        self.assertIn("PHANTOM_ZERO_AH", rendered)
+
+    def test_requirement_gating_slayer_hotm_skill_cata_and_include_locked(self):
+        items = {
+            "TARANTULA_TALISMAN": {
+                "id": "TARANTULA_TALISMAN",
+                "name": "Tarantula Talisman",
+                "category": "ACCESSORY",
+                "tier": "EPIC",
+                "requirements": [{"type": "SLAYER", "slayer_boss_type": "spider", "level": 6}],
+            },
+            "SPIDER_RING": {
+                "id": "SPIDER_RING",
+                "name": "Spider Ring",
+                "category": "ACCESSORY",
+                "tier": "RARE",
+                "requirements": [{"type": "SLAYER", "slayer_boss_type": "spider", "level": 1}],
+            },
+            "HOTM5_ACC": {
+                "id": "HOTM5_ACC",
+                "name": "HOTM5 Acc",
+                "category": "ACCESSORY",
+                "tier": "RARE",
+                "requirements": [{"type": "HEART_OF_THE_MOUNTAIN", "tier": 5}],
+            },
+            "CATA15_ACC": {
+                "id": "CATA15_ACC",
+                "name": "Cata15 Acc",
+                "category": "ACCESSORY",
+                "tier": "RARE",
+                "requirements": [{"type": "DUNGEON_SKILL", "dungeon_type": "CATACOMBS", "level": 15}],
+            },
+            "MELODY_ACC": {
+                "id": "MELODY_ACC",
+                "name": "Melody Hair",
+                "category": "ACCESSORY",
+                "tier": "EPIC",
+                "requirements": [{"type": "MELODY_HAIR"}],
+            },
+        }
+        prices = sb_prices.MarketPrices(
+            ah_live={
+                k: {"lowest": 100_000.0, "second_lowest": 110_000.0, "count": 5}
+                for k in items
+            }
+        )
+        detail = {
+            "gear": {"talisman_bag": [], "inventory": [], "ender_chest": [], "personal_vault": [], "backpacks": {}},
+            "combat": {
+                "catacombs_level": 11,
+                "slayers": {"spider": {"level": 3}, "enderman": {"level": 0}},
+            },
+            "hotm": {"tier": 4},
+            "leveling": {"skills": {"combat": {"level": 20}}},
+        }
+        res_hidden = sb_opt.compute_missing_mp(detail, items, {}, prices, include_locked=False)
+        self.assertEqual([c["id"] for c in res_hidden["buyable"]], ["SPIDER_RING"])
+        self.assertEqual(res_hidden["locked"], [])
+        self.assertEqual(res_hidden["locked_omitted_count"], 4)
+        self.assertIn("--include-locked", sb_opt.format_missing_mp(res_hidden))
+
+        res_shown = sb_opt.compute_missing_mp(detail, items, {}, prices, include_locked=True)
+        locked_ids = {c["id"] for c in res_shown["locked"]}
+        self.assertEqual(locked_ids, {"TARANTULA_TALISMAN", "HOTM5_ACC", "CATA15_ACC", "MELODY_ACC"})
+        rendered = sb_opt.format_missing_mp(res_shown)
+        self.assertIn("Locked Accessories", rendered)
+        self.assertIn("Spider Slayer 6", rendered)
+
+    def test_recursive_craft_owned_predecessor_deduction_and_cycle_guard(self):
+        items = {
+            "CHAIN_T1": {"id": "CHAIN_T1", "name": "Chain T1", "category": "ACCESSORY", "tier": "COMMON"},
+            "CHAIN_T2": {"id": "CHAIN_T2", "name": "Chain T2", "category": "ACCESSORY", "tier": "UNCOMMON"},
+            "CHAIN_T3": {"id": "CHAIN_T3", "name": "Chain T3", "category": "ACCESSORY", "tier": "RARE"},
+            "CYC_A": {"id": "CYC_A", "name": "Cycle A", "category": "ACCESSORY", "tier": "COMMON"},
+            "BINGO_ACC": {"id": "BINGO_ACC", "name": "Bingo Acc", "category": "ACCESSORY", "tier": "COMMON"},
+        }
+        neu_misc = {"talisman_upgrades": {"CHAIN_T1": ["CHAIN_T2"], "CHAIN_T2": ["CHAIN_T3"]}}
+        prices = sb_prices.MarketPrices(
+            bazaar={"MAT_X": {"quick_status": {"buyPrice": 1_000.0, "sellPrice": 900.0}}},
+            ah_live={
+                # T2 inflated on live AH (500k), T3 inflated on live AH (900k)
+                "CHAIN_T2": {"lowest": 500_000.0, "second_lowest": 550_000.0, "count": 3},
+                "CHAIN_T3": {"lowest": 900_000.0, "second_lowest": 950_000.0, "count": 3},
+            },
+        )
+        catalog = {
+            "forge": [],
+            "minions": {},
+            "crafting": {
+                "CHAIN_T2": {"id": "CHAIN_T2", "name": "Chain T2", "inputs": [("CHAIN_T1", 1), ("MAT_X", 10)], "craft_req": None},
+                "CHAIN_T3": {"id": "CHAIN_T3", "name": "Chain T3", "inputs": [("CHAIN_T2", 1), ("MAT_X", 20)], "craft_req": None},
+                "CYC_A": {"id": "CYC_A", "name": "Cycle A", "inputs": [("CYC_B", 1)], "craft_req": None},
+                "CYC_B": {"id": "CYC_B", "name": "Cycle B", "inputs": [("CYC_A", 1)], "craft_req": None},
+                "BINGO_ACC": {
+                    "id": "BINGO_ACC",
+                    "name": "Bingo Acc",
+                    "inputs": [("MAT_X", 1)],
+                    "craft_req": {"type": "unknown", "raw": "Requires: Bingo Rank IV"},
+                },
+            },
+            "source": "neurepo",
+        }
+        detail = {
+            "gear": {
+                "talisman_bag": [{"id": "CHAIN_T1", "recomb": 0}],
+                "inventory": [],
+                "ender_chest": [],
+                "personal_vault": [],
+                "backpacks": {},
+            }
+        }
+        res = sb_opt.compute_missing_mp(
+            detail, items, neu_misc, prices, catalog=catalog, include_unavailable=True
+        )
+        # T2 costs 10k (+2 MP = 5k/MP); T3 costs 30k (+5 MP = 6k/MP) -> T2 wins family dedup with craft cost 10k
+        # Let's also verify T3 direct cost when T2 is more expensive than T3 per MP:
+        by_id = {c["id"]: c for c in res["buyable"]}
+        self.assertIn("CHAIN_T2", by_id)
+        self.assertEqual(by_id["CHAIN_T2"]["price_source"], "craft")
+        self.assertAlmostEqual(by_id["CHAIN_T2"]["cost"], 10_000.0)
+        # Cyclic and unknown craft_req terminate cleanly and go to unavailable
+        unavail_ids = {c["id"] for c in res["unavailable"]}
+        self.assertEqual(unavail_ids, {"CYC_A", "BINGO_ACC"})
+
+        # Now make T2 cost 25k (+2 MP = 12.5k/MP) and T3 cost T2 + 5k = 30k (+5 MP = 6k/MP) -> T3 wins at 30k!
+        catalog["crafting"]["CHAIN_T2"]["inputs"] = [("CHAIN_T1", 1), ("MAT_X", 25)]
+        catalog["crafting"]["CHAIN_T3"]["inputs"] = [("CHAIN_T2", 1), ("MAT_X", 5)]
+        res2 = sb_opt.compute_missing_mp(detail, items, neu_misc, prices, catalog=catalog)
+        by_id2 = {c["id"]: c for c in res2["buyable"]}
+        self.assertIn("CHAIN_T3", by_id2)
+        self.assertEqual(by_id2["CHAIN_T3"]["price_source"], "craft")
+        self.assertAlmostEqual(by_id2["CHAIN_T3"]["cost"], 30_000.0)
+
+    def test_collections_api_off_blocks_collection_crafts_and_warns(self):
+        items = {
+            "COLL_ACC": {"id": "COLL_ACC", "name": "Coll Acc", "category": "ACCESSORY", "tier": "COMMON"},
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={"SPONGE": {"quick_status": {"buyPrice": 100.0, "sellPrice": 90.0}}},
+            ah_live={},
+        )
+        catalog = {
+            "forge": [],
+            "minions": {},
+            "crafting": {
+                "COLL_ACC": {
+                    "id": "COLL_ACC",
+                    "name": "Coll Acc",
+                    "inputs": [("SPONGE", 10)],
+                    "craft_req": {"type": "collection", "name": "Sponge", "tier": 4},
+                }
+            },
+            "source": "neurepo",
+        }
+        detail = {
+            "meta": {"api_visibility": {"collections": False}},
+            "gear": {"talisman_bag": [], "inventory": [], "ender_chest": [], "personal_vault": [], "backpacks": {}},
+            "collections": {},
+        }
+        res = sb_opt.compute_missing_mp(
+            detail, items, {}, prices, catalog=catalog, include_unavailable=True
+        )
+        self.assertEqual(res["buyable"], [])
+        self.assertEqual(res["collections_enabled"], False)
+        self.assertEqual({c["id"] for c in res["unavailable"]}, {"COLL_ACC"})
+        rendered = sb_opt.format_missing_mp(res)
+        self.assertIn("Collections API is OFF", rendered)
 
 
 def _sample_items_for_museum() -> dict[str, dict]:

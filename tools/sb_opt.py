@@ -156,6 +156,257 @@ def _build_accessory_family_graph(
     return family_of, lower_than
 
 
+_ROMAN_PAIRS = (
+    (100, "C"),
+    (90, "XC"),
+    (50, "L"),
+    (40, "XL"),
+    (10, "X"),
+    (9, "IX"),
+    (5, "V"),
+    (4, "IV"),
+    (1, "I"),
+)
+
+_COLL_NAME_ALIASES: dict[str, str] = {
+    "clay": "clay ball",
+    "redstone": "redstone dust",
+    "lapis": "lapis lazuli",
+    "ink sac": "ink sack",
+    "cocoa bean": "cocoa beans",
+    "oak wood": "oak log",
+    "spruce wood": "spruce log",
+    "birch wood": "birch log",
+    "dark oak wood": "dark oak log",
+    "acacia wood": "acacia log",
+    "jungle wood": "jungle log",
+    "raw fish": "raw cod",
+    "nether quartz": "nether quartz",
+    "quartz": "nether quartz",
+    "glowstone": "glowstone dust",
+    "sugar cane": "sugar cane",
+    "mutton": "raw mutton",
+    "porkchop": "raw porkchop",
+    "chicken": "raw chicken",
+    "rabbit": "raw rabbit",
+    "beef": "raw beef",
+}
+
+
+def _int_to_roman(num: int) -> str:
+    n = int(num)
+    if n <= 0:
+        return str(n)
+    out: list[str] = []
+    for val, sym in _ROMAN_PAIRS:
+        while n >= val:
+            out.append(sym)
+            n -= val
+    return "".join(out)
+
+
+def _norm_coll_name(name: str) -> str:
+    cleaned = re.sub(r"\s+", " ", str(name or "").strip().lower())
+    return _COLL_NAME_ALIASES.get(cleaned, cleaned)
+
+
+def _extract_collection_state(detail: dict) -> tuple[bool, dict[str, int]]:
+    meta = detail.get("meta") if isinstance(detail, dict) else {}
+    vis = meta.get("api_visibility") if isinstance(meta, dict) else {}
+    collections_enabled = not (isinstance(vis, dict) and vis.get("collections") is False)
+    tiers: dict[str, int] = {}
+    raw_colls = detail.get("collections") if isinstance(detail, dict) else {}
+    if isinstance(raw_colls, dict):
+        for cid, entry in raw_colls.items():
+            if not isinstance(entry, dict):
+                continue
+            tier = int(entry.get("tier") or 0)
+            cname = _norm_coll_name(entry.get("name") or cid)
+            if cname and tier > tiers.get(cname, -1):
+                tiers[cname] = tier
+            cid_norm = _norm_coll_name(str(cid).replace("_", " "))
+            if cid_norm and tier > tiers.get(cid_norm, -1):
+                tiers[cid_norm] = tier
+    return collections_enabled, tiers
+
+
+def _player_slayer_level(detail: dict, slayer_type: str) -> int:
+    combat = detail.get("combat") if isinstance(detail, dict) else {}
+    slayers = combat.get("slayers") if isinstance(combat, dict) else {}
+    entry = slayers.get(str(slayer_type or "").lower()) if isinstance(slayers, dict) else None
+    if isinstance(entry, dict):
+        return int(entry.get("level") or 0)
+    if isinstance(entry, (int, float)):
+        return int(entry)
+    return 0
+
+
+def _check_item_requirements(item: dict, detail: dict) -> tuple[bool, list[str]]:
+    """Verify Hypixel Items API usage requirements against profile detail."""
+    reqs = item.get("requirements") or []
+    if not reqs:
+        return (True, [])
+
+    combat = detail.get("combat") if isinstance(detail, dict) else {}
+    hotm = detail.get("hotm") if isinstance(detail, dict) else {}
+    leveling = detail.get("leveling") if isinstance(detail, dict) else {}
+    skills = leveling.get("skills") if isinstance(leveling, dict) else {}
+
+    unmet: list[str] = []
+    for req in reqs:
+        if not isinstance(req, dict):
+            continue
+        rtype = str(req.get("type") or "").upper()
+        if not rtype:
+            continue
+        if rtype == "SLAYER":
+            stype = str(req.get("slayer_boss_type") or "").lower()
+            need = int(req.get("level") or 0)
+            have = _player_slayer_level(detail, stype)
+            if have < need:
+                unmet.append(f"{stype.title()} Slayer {need}")
+        elif rtype == "HEART_OF_THE_MOUNTAIN":
+            need = int(req.get("tier") or 0)
+            have = int(hotm.get("tier") or 0) if isinstance(hotm, dict) else 0
+            if have < need:
+                unmet.append(f"HOTM {need}")
+        elif rtype == "SKILL":
+            sname = str(req.get("skill") or "").lower()
+            need = int(req.get("level") or 0)
+            s_entry = skills.get(sname) if isinstance(skills, dict) else None
+            have = int(s_entry.get("level") or 0) if isinstance(s_entry, dict) else 0
+            if have < need:
+                unmet.append(f"{sname.title()} {need}")
+        elif rtype == "DUNGEON_SKILL":
+            need = int(req.get("level") or 0)
+            have = int(combat.get("catacombs_level") or 0) if isinstance(combat, dict) else 0
+            if have < need:
+                unmet.append(f"Catacombs {need}")
+        elif rtype == "DUNGEON_TIER":
+            tier = int(req.get("tier") or 0)
+            comps = combat.get("floor_completions") if isinstance(combat, dict) else {}
+            cleared = float(comps.get(str(tier), 0) or 0) > 0 if isinstance(comps, dict) else False
+            if not cleared:
+                unmet.append(f"Catacombs F{tier} Completion")
+        elif rtype == "MELODY_HAIR":
+            unmet.append("Melody's Harp")
+        elif rtype == "TROPHY_FISHING":
+            reward = str(req.get("reward") or "Trophy Fishing")
+            unmet.append(f"Trophy Fishing ({reward})")
+        else:
+            unmet.append(rtype)
+
+    return (len(unmet) == 0, unmet)
+
+
+def _check_craft_requirement(
+    craft_req: dict | None,
+    detail: dict,
+    collections_enabled: bool,
+    coll_tiers: dict[str, int],
+) -> tuple[bool, str | None]:
+    if not craft_req:
+        return (True, None)
+    rtype = str(craft_req.get("type") or "")
+    if rtype == "collection":
+        if not collections_enabled:
+            return (False, "Collections API is OFF")
+        name = str(craft_req.get("name") or "")
+        need = int(craft_req.get("tier") or 0)
+        have = coll_tiers.get(_norm_coll_name(name), 0)
+        if have < need:
+            return (False, f"Requires {name} {_int_to_roman(need)} (have {have})")
+        return (True, None)
+    if rtype == "slayer":
+        stype = str(craft_req.get("slayer") or "").lower()
+        need = int(craft_req.get("level") or 0)
+        have = _player_slayer_level(detail, stype)
+        if have < need:
+            return (False, f"Requires {stype.title()} Slayer {need} (have {have})")
+        return (True, None)
+    raw = str(craft_req.get("raw") or "Unverified craft requirement")
+    return (False, raw)
+
+
+def _solve_craft_cost(
+    item_id: str,
+    crafting_map: dict[str, dict],
+    prices: sb_prices.MarketPrices,
+    buy_mode: str,
+    detail: dict,
+    collections_enabled: bool,
+    coll_tiers: dict[str, int],
+    owned_ids: set[str],
+    memo: dict[str, tuple[float | None, str | None]],
+    visiting: set[str],
+) -> tuple[float | None, str | None]:
+    """Compute unlocked craft cost via memoized min(market, unlocked_craft) DAG solver."""
+    if item_id in memo:
+        return memo[item_id]
+    if item_id in visiting:
+        return (None, "cyclic recipe")
+
+    rec = crafting_map.get(item_id)
+    if not isinstance(rec, dict):
+        return (None, "no craft recipe")
+
+    ok_req, req_err = _check_craft_requirement(
+        rec.get("craft_req"), detail, collections_enabled, coll_tiers
+    )
+    if not ok_req:
+        res = (None, req_err)
+        memo[item_id] = res
+        return res
+
+    inputs = rec.get("inputs") or []
+    if not inputs:
+        res = (None, "empty recipe")
+        memo[item_id] = res
+        return res
+
+    visiting.add(item_id)
+    total = 0.0
+    hit_cycle = False
+    try:
+        for ing_id, qty in inputs:
+            if ing_id in owned_ids:
+                continue
+            market_cost, _src = prices.buy_price(ing_id, mode=buy_mode)
+            sub_craft_cost: float | None = None
+            if ing_id in crafting_map:
+                if ing_id in visiting:
+                    hit_cycle = True
+                else:
+                    sub_cost, _sub_err = _solve_craft_cost(
+                        ing_id,
+                        crafting_map,
+                        prices,
+                        buy_mode,
+                        detail,
+                        collections_enabled,
+                        coll_tiers,
+                        owned_ids,
+                        memo,
+                        visiting,
+                    )
+                    sub_craft_cost = sub_cost
+
+            options = [c for c in (market_cost, sub_craft_cost) if c is not None]
+            if not options:
+                res = (None, f"unpriced ingredient {ing_id}")
+                if not hit_cycle:
+                    memo[item_id] = res
+                return res
+            total += min(options) * int(qty)
+    finally:
+        visiting.discard(item_id)
+
+    res = (total, None)
+    if not hit_cycle:
+        memo[item_id] = res
+    return res
+
+
 def compute_missing_mp(
     detail: dict,
     items_by_id: dict[str, dict],
@@ -165,9 +416,12 @@ def compute_missing_mp(
     buy_mode: str = "instant",
     budget: float | None = None,
     include_soulbound: bool = False,
+    include_locked: bool = False,
+    include_unavailable: bool = False,
     island_chests: list[dict] | None = None,
+    catalog: dict | None = None,
 ) -> dict:
-    """Rank missing accessories by coins/MP, respecting upgrade families and budget."""
+    """Rank missing accessories by coins/MP using live AH supply, unlocked Bazaar craft, and requirement gating."""
     ignored = set(str(x) for x in (neu_misc.get("ignored_talisman") or []))
     accessories = {
         item_id: item
@@ -177,6 +431,8 @@ def compute_missing_mp(
     family_of, lower_than = _build_accessory_family_graph(
         accessories, neu_misc.get("talisman_upgrades") or {}
     )
+    collections_enabled, coll_tiers = _extract_collection_state(detail)
+    crafting_map = (catalog or {}).get("crafting") or {}
 
     owned_ids: set[str] = set()
     excluded_lower: set[str] = set()
@@ -203,7 +459,10 @@ def compute_missing_mp(
                 family_best[fam] = (mp, item_id)
 
     buyable_all: list[dict] = []
+    locked_all: list[dict] = []
+    unavailable_all: list[dict] = []
     soulbound_all: list[dict] = []
+    craft_memo: dict[str, tuple[float | None, str | None]] = {}
 
     for item_id, item in accessories.items():
         if item_id in ignored or item_id in owned_ids or item_id in excluded_lower:
@@ -239,9 +498,10 @@ def compute_missing_mp(
             )
             continue
 
-        cost, price_source = prices.buy_price(item_id, mode=buy_mode)
-        if cost is None:
-            soulbound_all.append(
+        reqs_met, unmet_reasons = _check_item_requirements(item, detail)
+        if not reqs_met:
+            ref_cost, _ref_src = prices.buy_price(item_id, mode=buy_mode)
+            locked_all.append(
                 {
                     "id": item_id,
                     "family_id": fam,
@@ -250,8 +510,66 @@ def compute_missing_mp(
                     "target_mp": target_mp,
                     "owned_mp": owned_mp,
                     "delta_mp": delta_mp,
-                    "soulbound": None,
-                    "reason": "unpriced",
+                    "cost": float(ref_cost) if ref_cost is not None else None,
+                    "reasons": unmet_reasons,
+                    "upgrade_from": upgrade_from,
+                }
+            )
+            continue
+
+        # Path 1: Live market (Bazaar or active BIN on AH)
+        mkt_cost, mkt_src = prices.buy_price(item_id, mode=buy_mode)
+        ah_stats = prices.ah_stats(item_id) if mkt_src == "ah" else None
+        ah_count = ah_stats["count"] if ah_stats else None
+        low_liq = prices.is_low_liquidity_ah(item_id)[0] if mkt_src == "ah" else False
+
+        # Path 2: Unlocked Bazaar craft
+        craft_cost: float | None = None
+        craft_err: str | None = None
+        if item_id in crafting_map:
+            craft_cost, craft_err = _solve_craft_cost(
+                item_id,
+                crafting_map,
+                prices,
+                buy_mode,
+                detail,
+                collections_enabled,
+                coll_tiers,
+                owned_ids,
+                craft_memo,
+                set(),
+            )
+
+        chosen_cost: float | None = None
+        chosen_src: str = "missing"
+        chosen_ah_count: int | None = None
+        chosen_low_liq = False
+
+        if mkt_cost is not None and (craft_cost is None or mkt_cost <= craft_cost):
+            chosen_cost = float(mkt_cost)
+            chosen_src = mkt_src
+            chosen_ah_count = ah_count
+            chosen_low_liq = low_liq
+        elif craft_cost is not None:
+            chosen_cost = float(craft_cost)
+            chosen_src = "craft"
+
+        if chosen_cost is None:
+            reason_parts = ["AH: 0 listings"]
+            if craft_err:
+                reason_parts.append(craft_err)
+            else:
+                reason_parts.append("no craft recipe")
+            unavailable_all.append(
+                {
+                    "id": item_id,
+                    "family_id": fam,
+                    "name": name,
+                    "tier": tier,
+                    "target_mp": target_mp,
+                    "owned_mp": owned_mp,
+                    "delta_mp": delta_mp,
+                    "reason": " | ".join(reason_parts),
                     "upgrade_from": upgrade_from,
                 }
             )
@@ -266,9 +584,11 @@ def compute_missing_mp(
                 "target_mp": target_mp,
                 "owned_mp": owned_mp,
                 "delta_mp": delta_mp,
-                "cost": float(cost),
-                "price_source": price_source,
-                "coins_per_mp": float(cost) / delta_mp,
+                "cost": chosen_cost,
+                "price_source": chosen_src,
+                "ah_count": chosen_ah_count,
+                "low_liquidity": chosen_low_liq,
+                "coins_per_mp": chosen_cost / delta_mp,
                 "upgrade_from": upgrade_from,
             }
         )
@@ -288,19 +608,27 @@ def compute_missing_mp(
         seen_families.add(fam)
         spent += cand["cost"]
 
+    locked_all.sort(key=lambda c: (-c["delta_mp"], c["id"]))
+    unavailable_all.sort(key=lambda c: (-c["delta_mp"], c["id"]))
     soulbound_all.sort(key=lambda c: (-c["delta_mp"], c["id"]))
-    soulbound = soulbound_all if include_soulbound else []
 
     current_mp = sum(mp for mp, _ in family_best.values() if mp > 0)
     return {
         "owned_count": len(owned_ids),
         "current_mp": current_mp,
+        "collections_enabled": collections_enabled,
         "buyable": buyable,
-        "soulbound": soulbound,
+        "locked": locked_all if include_locked else [],
+        "locked_omitted_count": 0 if include_locked else len(locked_all),
+        "unavailable": unavailable_all if include_unavailable else [],
+        "unavailable_omitted_count": 0 if include_unavailable else len(unavailable_all),
+        "soulbound": soulbound_all if include_soulbound else [],
         "soulbound_omitted_count": 0 if include_soulbound else len(soulbound_all),
         "buy_mode": buy_mode,
         "budget": budget,
         "include_soulbound": include_soulbound,
+        "include_locked": include_locked,
+        "include_unavailable": include_unavailable,
         "total_buyable_count": len(buyable),
         "total_buyable_cost": sum(c["cost"] for c in buyable),
         "total_buyable_mp": sum(c["delta_mp"] for c in buyable),
@@ -308,11 +636,26 @@ def compute_missing_mp(
     }
 
 
+def _format_mp_source(cand: dict) -> str:
+    src = cand.get("price_source") or ""
+    if src == "ah":
+        cnt = cand.get("ah_count")
+        mark = "!" if cand.get("low_liquidity") else ""
+        return f"ah({cnt}){mark}" if cnt is not None else "ah"
+    if src == "bazaar":
+        return "bz"
+    return src or "-"
+
+
 def format_missing_mp(result: dict, top: int = 15) -> str:
     """Format compute_missing_mp output as a concise CLI report."""
     lines = [
         f"Missing Magical Power (owned accessories: {result['owned_count']}, base MP from gear: {result['current_mp']})"
     ]
+    if result.get("collections_enabled") is False:
+        lines.append(
+            "[!] Collections API is OFF — collection-gated craft recipes cannot be verified."
+        )
     if result.get("stale_sources"):
         lines.append(
             f"[!] Stale price cache fallback used for: {', '.join(result['stale_sources'])}"
@@ -326,30 +669,64 @@ def format_missing_mp(result: dict, top: int = 15) -> str:
         else ""
     )
     lines.append(
-        f"Buyable upgrades ({len(buyable)} candidates{budget_note}, buy_mode={result.get('buy_mode', 'instant')}):"
+        f"Buyable / Craftable upgrades ({len(buyable)} candidates{budget_note}, buy_mode={result.get('buy_mode', 'instant')}):"
     )
     if not shown:
         lines.append("  (none)")
     else:
         lines.append(
-            f"  {'Item':<32} {'ID':<28} {'+MP':>4} {'Cost':>10} {'Coins/MP':>10}"
+            f"  {'Item':<32} {'ID':<28} {'+MP':>4} {'Cost':>10} {'Coins/MP':>10} {'Source':>9}"
         )
         for cand in shown:
             up_note = f" <- {cand['upgrade_from']}" if cand.get("upgrade_from") else ""
             label = f"{cand['name']}{up_note}"
             if len(label) > 32:
                 label = label[:29] + "..."
+            src_col = _format_mp_source(cand)
             lines.append(
                 f"  {label:<32} {cand['id']:<28} {cand['delta_mp']:>4} "
                 f"{sb_prices.fmt_coins(cand['cost']):>10} "
-                f"{sb_prices.fmt_coins(cand['coins_per_mp']):>10}"
+                f"{sb_prices.fmt_coins(cand['coins_per_mp']):>10} "
+                f"{src_col:>9}"
             )
         if len(buyable) > len(shown):
             lines.append(f"  ... ({len(buyable) - len(shown)} more; use --top {len(buyable)} to view all)")
 
+    locked = result.get("locked") or []
+    if result.get("include_locked"):
+        lines.append(f"Locked Accessories (unmet requirements: {len(locked)}):")
+        if not locked:
+            lines.append("  (none)")
+        else:
+            for cand in locked:
+                cost_str = f", {sb_prices.fmt_coins(cand['cost'])}" if cand.get("cost") is not None else ""
+                reasons = ", ".join(cand.get("reasons") or [])
+                lines.append(
+                    f"  {cand['name']} ({cand['id']}) +{cand['delta_mp']} MP{cost_str} [LOCKED: {reasons}]"
+                )
+    elif result.get("locked_omitted_count"):
+        lines.append(
+            f"({result['locked_omitted_count']} locked accessories hidden; pass --include-locked to show)"
+        )
+
+    unavailable = result.get("unavailable") or []
+    if result.get("include_unavailable"):
+        lines.append(f"Unavailable / 0-AH-Supply Accessories ({len(unavailable)}):")
+        if not unavailable:
+            lines.append("  (none)")
+        else:
+            for cand in unavailable:
+                lines.append(
+                    f"  {cand['name']} ({cand['id']}) +{cand['delta_mp']} MP [{cand['reason']}]"
+                )
+    elif result.get("unavailable_omitted_count"):
+        lines.append(
+            f"({result['unavailable_omitted_count']} unavailable/0-AH-supply accessories hidden; pass --include-unavailable to show)"
+        )
+
     soulbound = result.get("soulbound") or []
     if result.get("include_soulbound"):
-        lines.append(f"Soulbound / Unpriced Accessories ({len(soulbound)}):")
+        lines.append(f"Soulbound Accessories ({len(soulbound)}):")
         if not soulbound:
             lines.append("  (none)")
         else:
@@ -360,7 +737,7 @@ def format_missing_mp(result: dict, top: int = 15) -> str:
                 )
     elif result.get("soulbound_omitted_count"):
         lines.append(
-            f"({result['soulbound_omitted_count']} soulbound/unpriced accessories hidden; pass --include-soulbound to show)"
+            f"({result['soulbound_omitted_count']} soulbound accessories hidden; pass --include-soulbound to show)"
         )
     return "\n".join(lines)
 
@@ -1321,7 +1698,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_mp.add_argument(
         "--include-soulbound",
         action="store_true",
-        help="Include separate section for soulbound/unpriced accessories",
+        help="Include separate section for soulbound accessories",
+    )
+    p_mp.add_argument(
+        "--include-locked",
+        action="store_true",
+        help="Include separate section for requirement-locked accessories (Slayer/HOTM/Skill/Cata)",
+    )
+    p_mp.add_argument(
+        "--include-unavailable",
+        action="store_true",
+        help="Include separate section for 0-AH-supply / uncraftable accessories",
     )
 
     p_mus = sub.add_parser(
@@ -1446,6 +1833,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "missing-mp":
         items_by_id = sb_prices.load_hypixel_items(refresh=refresh)
         neu_misc = sb_prices.load_neu_misc(instance_dir, refresh=refresh)
+        catalog = sb_prices.load_recipe_catalog(instance_dir, refresh=refresh)
         res = compute_missing_mp(
             detail,
             items_by_id,
@@ -1454,7 +1842,10 @@ def main(argv: list[str] | None = None) -> int:
             buy_mode=args.buy_mode,
             budget=args.budget,
             include_soulbound=args.include_soulbound,
+            include_locked=args.include_locked,
+            include_unavailable=args.include_unavailable,
             island_chests=island_chests,
+            catalog=catalog,
         )
         print(format_missing_mp(res, top=args.top))
         return 0
