@@ -104,6 +104,7 @@ def _iter_gear_items(
 def _build_accessory_family_graph(
     accessories: dict[str, dict],
     talisman_upgrades: dict,
+    crafting_map: dict[str, dict] | None = None,
 ) -> tuple[dict[str, str], dict[str, set[str]]]:
     """Return (union_find_parent_map, lower_than_map) across upgrade chains."""
     parent: dict[str, str] = {}
@@ -138,6 +139,16 @@ def _build_accessory_family_graph(
             high_str = str(high_id)
             upgrades_to.setdefault(low_str, set()).add(high_str)
             union(low_str, high_str)
+
+    # Infer newer upgrade chains directly from crafting recipes (e.g. Fish Affinity Ring -> Artifact -> Relic)
+    if isinstance(crafting_map, dict):
+        for high_id, rec in crafting_map.items():
+            if high_id not in accessories or not isinstance(rec, dict):
+                continue
+            for ing_id, _qty in rec.get("inputs") or []:
+                if ing_id in accessories and ing_id != high_id:
+                    upgrades_to.setdefault(ing_id, set()).add(high_id)
+                    union(ing_id, high_id)
 
     # Transitive closure: lower_than[high] = all strict predecessors of high
     lower_than: dict[str, set[str]] = {}
@@ -328,7 +339,7 @@ def _check_craft_requirement(
     return (False, raw)
 
 
-def _solve_craft_cost(
+def _solve_unit_craft_cost(
     item_id: str,
     crafting_map: dict[str, dict],
     prices: sb_prices.MarketPrices,
@@ -336,11 +347,10 @@ def _solve_craft_cost(
     detail: dict,
     collections_enabled: bool,
     coll_tiers: dict[str, int],
-    owned_ids: set[str],
     memo: dict[str, tuple[float | None, str | None]],
     visiting: set[str],
 ) -> tuple[float | None, str | None]:
-    """Compute unlocked craft cost via memoized min(market, unlocked_craft) DAG solver."""
+    """Compute from-scratch unlocked craft cost for 1 unit (no owned-item deductions)."""
     if item_id in memo:
         return memo[item_id]
     if item_id in visiting:
@@ -369,15 +379,13 @@ def _solve_craft_cost(
     hit_cycle = False
     try:
         for ing_id, qty in inputs:
-            if ing_id in owned_ids:
-                continue
             market_cost, _src = prices.buy_price(ing_id, mode=buy_mode)
             sub_craft_cost: float | None = None
             if ing_id in crafting_map:
                 if ing_id in visiting:
                     hit_cycle = True
                 else:
-                    sub_cost, _sub_err = _solve_craft_cost(
+                    sub_cost, _sub_err = _solve_unit_craft_cost(
                         ing_id,
                         crafting_map,
                         prices,
@@ -385,7 +393,6 @@ def _solve_craft_cost(
                         detail,
                         collections_enabled,
                         coll_tiers,
-                        owned_ids,
                         memo,
                         visiting,
                     )
@@ -405,6 +412,104 @@ def _solve_craft_cost(
     if not hit_cycle:
         memo[item_id] = res
     return res
+
+
+def _solve_marginal_craft_cost(
+    item_id: str,
+    crafting_map: dict[str, dict],
+    prices: sb_prices.MarketPrices,
+    buy_mode: str,
+    detail: dict,
+    collections_enabled: bool,
+    coll_tiers: dict[str, int],
+    avail_owned: dict[str, int],
+    unit_memo: dict[str, tuple[float | None, str | None]],
+    visiting: set[str],
+) -> tuple[float | None, str | None]:
+    """Compute marginal unlocked craft cost for 1 unit, consuming each owned predecessor at most once."""
+    if item_id in visiting:
+        return (None, "cyclic recipe")
+
+    rec = crafting_map.get(item_id)
+    if not isinstance(rec, dict):
+        return (None, "no craft recipe")
+
+    ok_req, req_err = _check_craft_requirement(
+        rec.get("craft_req"), detail, collections_enabled, coll_tiers
+    )
+    if not ok_req:
+        return (None, req_err)
+
+    inputs = rec.get("inputs") or []
+    if not inputs:
+        return (None, "empty recipe")
+
+    visiting.add(item_id)
+    total = 0.0
+    try:
+        for ing_id, qty in inputs:
+            need = int(qty)
+            have = avail_owned.get(ing_id, 0)
+            if have > 0:
+                used = min(have, need)
+                avail_owned[ing_id] = have - used
+                need -= used
+            if need <= 0:
+                continue
+
+            market_cost, _src = prices.buy_price(ing_id, mode=buy_mode)
+            unit_craft_cost: float | None = None
+            if ing_id in crafting_map and ing_id not in visiting:
+                unit_craft_cost, _ = _solve_unit_craft_cost(
+                    ing_id,
+                    crafting_map,
+                    prices,
+                    buy_mode,
+                    detail,
+                    collections_enabled,
+                    coll_tiers,
+                    unit_memo,
+                    set(visiting),
+                )
+            full_opts = [c for c in (market_cost, unit_craft_cost) if c is not None]
+            full_unit = min(full_opts) if full_opts else None
+
+            # While we still hold owned sub-predecessors, try crafting 1 copy marginally
+            while (
+                need > 0
+                and ing_id in crafting_map
+                and ing_id not in visiting
+                and any(v > 0 for v in avail_owned.values())
+            ):
+                trial_owned = dict(avail_owned)
+                marg_cost, _ = _solve_marginal_craft_cost(
+                    ing_id,
+                    crafting_map,
+                    prices,
+                    buy_mode,
+                    detail,
+                    collections_enabled,
+                    coll_tiers,
+                    trial_owned,
+                    unit_memo,
+                    visiting,
+                )
+                if marg_cost is not None and (full_unit is None or marg_cost < full_unit):
+                    avail_owned.clear()
+                    avail_owned.update(trial_owned)
+                    total += marg_cost
+                    need -= 1
+                else:
+                    break
+
+            if need > 0:
+                if full_unit is None:
+                    return (None, f"unpriced ingredient {ing_id}")
+                total += full_unit * need
+    finally:
+        visiting.discard(item_id)
+
+    return (total, None)
 
 
 def compute_missing_mp(
@@ -428,13 +533,14 @@ def compute_missing_mp(
         for item_id, item in items_by_id.items()
         if isinstance(item, dict) and item.get("category") == "ACCESSORY"
     }
-    family_of, lower_than = _build_accessory_family_graph(
-        accessories, neu_misc.get("talisman_upgrades") or {}
-    )
     collections_enabled, coll_tiers = _extract_collection_state(detail)
     crafting_map = (catalog or {}).get("crafting") or {}
+    family_of, lower_than = _build_accessory_family_graph(
+        accessories, neu_misc.get("talisman_upgrades") or {}, crafting_map=crafting_map
+    )
 
     owned_ids: set[str] = set()
+    owned_counts: dict[str, int] = {}
     excluded_lower: set[str] = set()
     family_best: dict[str, tuple[int, str]] = {}
 
@@ -448,6 +554,8 @@ def compute_missing_mp(
         if item_id not in accessories and item_id not in family_of:
             continue
         owned_ids.add(item_id)
+        cnt = max(1, int(owned_item.get("count") or 1))
+        owned_counts[item_id] = owned_counts.get(item_id, 0) + cnt
         excluded_lower.update(lower_than.get(item_id, ()))
         if item_id in accessories:
             tier = str(accessories[item_id].get("tier") or "COMMON").upper()
@@ -527,7 +635,7 @@ def compute_missing_mp(
         craft_cost: float | None = None
         craft_err: str | None = None
         if item_id in crafting_map:
-            craft_cost, craft_err = _solve_craft_cost(
+            craft_cost, craft_err = _solve_marginal_craft_cost(
                 item_id,
                 crafting_map,
                 prices,
@@ -535,7 +643,7 @@ def compute_missing_mp(
                 detail,
                 collections_enabled,
                 coll_tiers,
-                owned_ids,
+                dict(owned_counts),
                 craft_memo,
                 set(),
             )

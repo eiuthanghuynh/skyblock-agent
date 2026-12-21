@@ -1018,6 +1018,71 @@ class TestMissingMp(unittest.TestCase):
         rendered = sb_opt.format_missing_mp(res)
         self.assertIn("Collections API is OFF", rendered)
 
+    def test_owned_predecessor_deducted_only_once_for_multi_copy_recipes_and_craft_family_dedup(self):
+        # Regression: owning 1x SCARF_STUDIES must NOT make 4x SCARF_STUDIES (Thesis) or 16x (Grimoire) cost 0!
+        # Regression: crafting chains missing from neu_misc["talisman_upgrades"] (e.g. Fish Affinity) must still dedup.
+        items = {
+            "SCARF_STUDIES": {"id": "SCARF_STUDIES", "name": "Scarf's Studies", "category": "ACCESSORY", "tier": "RARE"},
+            "SCARF_THESIS": {"id": "SCARF_THESIS", "name": "Scarf's Thesis", "category": "ACCESSORY", "tier": "EPIC"},
+            "SCARF_GRIMOIRE": {"id": "SCARF_GRIMOIRE", "name": "Scarf's Grimoire", "category": "ACCESSORY", "tier": "LEGENDARY"},
+            "FISH_AFFINITY_TALISMAN": {"id": "FISH_AFFINITY_TALISMAN", "name": "Fish Talisman", "category": "ACCESSORY", "tier": "COMMON"},
+            "FISH_AFFINITY_RING": {"id": "FISH_AFFINITY_RING", "name": "Fish Ring", "category": "ACCESSORY", "tier": "UNCOMMON"},
+            "FISH_AFFINITY_ARTIFACT": {"id": "FISH_AFFINITY_ARTIFACT", "name": "Fish Artifact", "category": "ACCESSORY", "tier": "RARE"},
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={"ENCHANTED_RAW_FISH": {"quick_status": {"buyPrice": 1_000.0, "sellPrice": 900.0}}},
+            ah_live={
+                "SCARF_STUDIES": {"lowest": 100_000.0, "second_lowest": 110_000.0, "count": 10},
+                "SCARF_THESIS": {"lowest": 500_000.0, "second_lowest": 550_000.0, "count": 5},
+                "SCARF_GRIMOIRE": {"lowest": 2_500_000.0, "second_lowest": 2_600_000.0, "count": 5},
+                "FISH_AFFINITY_TALISMAN": {"lowest": 10_000.0, "second_lowest": 12_000.0, "count": 5},
+            },
+        )
+        catalog = {
+            "forge": [],
+            "minions": {},
+            "crafting": {
+                "SCARF_THESIS": {"id": "SCARF_THESIS", "name": "Scarf's Thesis", "inputs": [("SCARF_STUDIES", 4)], "craft_req": None},
+                "SCARF_GRIMOIRE": {"id": "SCARF_GRIMOIRE", "name": "Scarf's Grimoire", "inputs": [("SCARF_THESIS", 4)], "craft_req": None},
+                "FISH_AFFINITY_RING": {
+                    "id": "FISH_AFFINITY_RING",
+                    "name": "Fish Ring",
+                    "inputs": [("FISH_AFFINITY_TALISMAN", 1), ("ENCHANTED_RAW_FISH", 8)],
+                    "craft_req": None,
+                },
+                "FISH_AFFINITY_ARTIFACT": {
+                    "id": "FISH_AFFINITY_ARTIFACT",
+                    "name": "Fish Artifact",
+                    "inputs": [("FISH_AFFINITY_RING", 1), ("ENCHANTED_RAW_FISH", 16)],
+                    "craft_req": None,
+                },
+            },
+            "source": "neurepo",
+        }
+        detail = {
+            "gear": {
+                "talisman_bag": [{"id": "SCARF_STUDIES", "recomb": 0}],
+                "inventory": [],
+                "ender_chest": [],
+                "personal_vault": [],
+                "backpacks": {},
+            }
+        }
+        # Note: neu_misc is empty — family edges must be inferred from catalog["crafting"] too!
+        res = sb_opt.compute_missing_mp(detail, items, {}, prices, catalog=catalog)
+        by_id = {c["id"]: c for c in res["buyable"]}
+
+        # Owning 1x SCARF_STUDIES: Thesis needs 3 more Studies = 300k (+4 MP -> 75k/MP);
+        # Grimoire needs 15 more Studies = 1.5M (+8 MP -> 187.5k/MP) -> Thesis wins at 300k (NOT 0!)
+        scarf_picks = [c for c in res["buyable"] if c["id"].startswith("SCARF_")]
+        self.assertEqual(len(scarf_picks), 1)
+        self.assertEqual(scarf_picks[0]["id"], "SCARF_THESIS")
+        self.assertAlmostEqual(scarf_picks[0]["cost"], 300_000.0)
+
+        # Only ONE tier from Fish Affinity family may appear in buyable
+        fish_picks = [c for c in res["buyable"] if c["id"].startswith("FISH_AFFINITY_")]
+        self.assertEqual(len(fish_picks), 1)
+
 
 def _sample_items_for_museum() -> dict[str, dict]:
     return {
