@@ -15,6 +15,12 @@ from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parent.parent
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import sb_prices  # noqa: E402
+
 CACHE_DIR = ROOT / "tools" / ".cache"
 UA = "SkyblockAgent/1.0 (local personal CLI)"
 WIKI_API = "https://hypixelskyblock.minecraft.wiki/api.php"
@@ -100,24 +106,26 @@ def cmd_bazaar(args):
 
 def cmd_ah(args):
     item_id = "_".join(args.query).upper()
-    url_cur = f"https://sky.coflnet.com/api/item/price/{urllib.parse.quote(item_id)}/current"
-    url_bin = f"https://sky.coflnet.com/api/item/price/{urllib.parse.quote(item_id)}/bin"
-    try:
-        cur = fetch_json(url_cur)
-    except urllib.error.HTTPError as e:
-        print(f"CoflNet AH lookup failed for '{item_id}': HTTP {e.code}")
-        return
-    bin_data = {}
-    try:
-        bin_data = fetch_json(url_bin)
-    except Exception:
-        pass
-    print(f"[Verified | CoflNet AH API | {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}]")
-    print(
-        f"- {item_id}: LBIN={fmt_coins(bin_data.get('lowest') or cur.get('buy'))} | "
-        f"2ndLBIN={fmt_coins(bin_data.get('secondLowest'))} | "
-        f"EstBuy={fmt_coins(cur.get('buy'))} | EstSell={fmt_coins(cur.get('sell'))}"
-    )
+    refresh = bool(getattr(args, "refresh", False))
+    prices = sb_prices.load_market_prices(refresh=refresh)
+    print(f"[Verified | Hypixel Live AH API v2 | {datetime.datetime.now().strftime('%Y-%m-%d %H:%M')}]")
+    if "ah" in prices.stale_sources:
+        print("[!] Stale live AH cache fallback used.")
+
+    stats = prices.ah_stats(item_id)
+    est = prices.ah_est.get(item_id)
+    if stats is not None:
+        low_liq, _ = prices.is_low_liquidity_ah(item_id)
+        tag = " [LOW-LIQ]" if low_liq else ""
+        est_part = f" | EstRef={fmt_coins(est)}" if est else ""
+        print(
+            f"- {item_id}: LBIN={fmt_coins(stats['lowest'])} | "
+            f"2ndLBIN={fmt_coins(stats['second_lowest'])} | "
+            f"ActiveBINs={stats['count']}{est_part}{tag}"
+        )
+    else:
+        hist_part = f" | HistRef={fmt_coins(est)}" if est else ""
+        print(f"- {item_id}: ActiveBINs=0 (NONE ON AH){hist_part}")
 
 
 def cmd_item(args):
@@ -262,8 +270,9 @@ def main():
     p_bz.add_argument("query", nargs="+")
     p_bz.add_argument("--limit", type=int, default=8)
 
-    p_ah = sub.add_parser("ah", help="CoflNet Auction House LBIN/median price by item ID")
+    p_ah = sub.add_parser("ah", help="Official Hypixel Live AH BIN price & active listing count by item ID")
     p_ah.add_argument("query", nargs="+")
+    p_ah.add_argument("--refresh", action="store_true", help="Bypass 5-min live AH cache")
 
     p_it = sub.add_parser("item", help="Exact item stats, requirements, lore & recipe")
     p_it.add_argument("query", nargs="+")

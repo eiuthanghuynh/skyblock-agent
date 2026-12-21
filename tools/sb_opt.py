@@ -856,9 +856,9 @@ def compute_donatable_museum(
             entry = found_single.get(museum_id)
             if entry is None:
                 meta = catalog["item_meta"][museum_id]
-                val, _ = prices.buy_price(museum_id)
+                val, val_src = prices.buy_price(museum_id, allow_est=True)
                 if val is None and raw_id != museum_id:
-                    val, _ = prices.buy_price(raw_id)
+                    val, val_src = prices.buy_price(raw_id, allow_est=True)
                 entry = {
                     "id": museum_id,
                     "held_id": raw_id,
@@ -866,6 +866,7 @@ def compute_donatable_museum(
                     "category": meta["category"],
                     "xp": meta["xp"],
                     "value": float(val) if val is not None else None,
+                    "value_is_estimated": val_src == "ah_est",
                     "high_value": bool(val is not None and float(val) > max_value),
                     "locations": [],
                 }
@@ -900,12 +901,15 @@ def compute_donatable_museum(
         owned_pieces = sorted(state["pieces"].keys())
         missing_pieces = sorted(all_pieces - set(owned_pieces))
         piece_vals: list[float] = []
+        any_est = False
         for canonical_p, held_p in state["pieces"].items():
-            val, _ = prices.buy_price(canonical_p)
+            val, val_src = prices.buy_price(canonical_p, allow_est=True)
             if val is None and held_p != canonical_p:
-                val, _ = prices.buy_price(held_p)
+                val, val_src = prices.buy_price(held_p, allow_est=True)
             if val is not None:
                 piece_vals.append(float(val))
+                if val_src == "ah_est":
+                    any_est = True
         total_val = sum(piece_vals) if piece_vals else None
         set_obj = {
             "set_id": set_id,
@@ -916,6 +920,7 @@ def compute_donatable_museum(
             "total_pieces": len(all_pieces),
             "complete": len(missing_pieces) == 0,
             "value": total_val,
+            "value_is_estimated": any_est,
             "high_value": bool(total_val is not None and total_val > max_value),
             "locations": state["locations"],
         }
@@ -966,10 +971,11 @@ def format_donatable_museum(result: dict) -> str:
     else:
         for s in armor_sets:
             warn = " [HIGH VALUE]" if s["high_value"] else ""
+            est = " [est]" if s.get("value_is_estimated") and s.get("value") is not None else ""
             locs = ", ".join(s["locations"])
             lines.append(
                 f"  {s['set_id']} ({len(s['owned_pieces'])}/{s['total_pieces']}, +{s['xp']} XP, "
-                f"{sb_prices.fmt_coins(s['value'])}){warn} @ {locs}"
+                f"{sb_prices.fmt_coins(s['value'])}{est}){warn} @ {locs}"
             )
 
     items = result.get("items") or []
@@ -979,10 +985,11 @@ def format_donatable_museum(result: dict) -> str:
     else:
         for item in items:
             warn = " [HIGH VALUE]" if item["high_value"] else ""
+            est = " [est]" if item.get("value_is_estimated") and item.get("value") is not None else ""
             locs = ", ".join(item["locations"])
             lines.append(
                 f"  {item['name']} ({item['id']}, +{item['xp']} XP, "
-                f"{sb_prices.fmt_coins(item['value'])}){warn} @ {locs}"
+                f"{sb_prices.fmt_coins(item['value'])}{est}){warn} @ {locs}"
             )
 
     partial = result.get("partial_sets") or []
@@ -1227,8 +1234,9 @@ def compute_forge_profit(
     min_profit: float = 0.0,
     max_hours: float = 0.0,
     all_tiers: bool = False,
+    min_listings: int = 1,
 ) -> dict:
-    """Rank Forge recipes by after-tax coins/hour adjusted for Quick Forge and HOTM slots."""
+    """Rank Forge recipes by after-tax coins/hour adjusted for Quick Forge, HOTM slots, and live AH supply."""
     hotm = detail.get("hotm") or {}
     hotm_tier = int(hotm.get("tier") or 0)
     nodes = hotm.get("nodes") or {}
@@ -1237,9 +1245,12 @@ def compute_forge_profit(
     unlocked_slots = sb_sync.FORGE_SLOTS_BY_HOTM.get(
         hotm_tier, 7 if hotm_tier >= 7 else 0
     )
+    eff_min_listings = max(1, int(min_listings or 1))
 
     forge_catalog = (catalog or {}).get("forge") or []
     recipes: list[dict] = []
+    excluded_no_ah_count = 0
+    excluded_low_liq_count = 0
 
     for rec in forge_catalog:
         if not isinstance(rec, dict):
@@ -1263,10 +1274,22 @@ def compute_forge_profit(
         output_id = str(rec.get("output_id") or "")
         count = int(rec.get("count") or 1)
         unit_sell, sell_source = prices.sell_price(
-            output_id, mode=sell_mode, apply_tax=True
+            output_id, mode=sell_mode, apply_tax=True, allow_est=False
         )
         if unit_sell is None:
+            if output_id in prices.ah_est:
+                excluded_no_ah_count += 1
             continue
+
+        ah_count: int | None = None
+        low_liq = False
+        if sell_source == "ah":
+            stats = prices.ah_stats(output_id)
+            ah_count = stats["count"] if stats else 0
+            if ah_count < eff_min_listings:
+                excluded_low_liq_count += 1
+                continue
+            low_liq, _liq_reason = prices.is_low_liquidity_ah(output_id)
 
         sell_value = float(unit_sell) * count
         net_profit = sell_value - input_cost
@@ -1287,6 +1310,8 @@ def compute_forge_profit(
                 "input_cost": input_cost,
                 "sell_value": sell_value,
                 "sell_source": sell_source,
+                "ah_count": ah_count,
+                "low_liquidity": low_liq,
                 "net_profit": net_profit,
                 "profit_per_hour": profit_per_hour,
                 "all_slots_profit_per_hour": profit_per_hour * unlocked_slots,
@@ -1315,11 +1340,25 @@ def compute_forge_profit(
         "min_profit": float(min_profit),
         "max_hours": float(max_hours),
         "all_tiers": bool(all_tiers),
+        "min_listings": eff_min_listings,
+        "excluded_no_ah_count": excluded_no_ah_count,
+        "excluded_low_liq_count": excluded_low_liq_count,
         "recipes": recipes,
         "catalog_empty": catalog_empty,
         "diagnostic": diagnostic,
         "stale_sources": list(prices.stale_sources),
     }
+
+
+def _format_forge_market(rec: dict) -> str:
+    src = rec.get("sell_source") or ""
+    if src == "bazaar":
+        return "bz"
+    if src == "ah":
+        cnt = rec.get("ah_count")
+        mark = "!" if rec.get("low_liquidity") else ""
+        return f"ah({cnt}){mark}" if cnt is not None else "ah"
+    return src or "-"
 
 
 def format_forge_profit(result: dict, top: int = 15) -> str:
@@ -1329,7 +1368,8 @@ def format_forge_profit(result: dict, top: int = 15) -> str:
     red_pct = float(result.get("quick_forge_reduction") or 0.0) * 100.0
     lines = [
         f"Forge Profit Rankings (HOTM {result.get('hotm_tier', 0)}, slots: {slots}, "
-        f"Quick Forge Lv {qf_lvl} [-{red_pct:.1f}%], buy={result.get('buy_mode', 'instant')}, sell={result.get('sell_mode', 'offer')})"
+        f"Quick Forge Lv {qf_lvl} [-{red_pct:.1f}%], buy={result.get('buy_mode', 'instant')}, "
+        f"sell={result.get('sell_mode', 'offer')}, min_listings={result.get('min_listings', 1)})"
     ]
     if result.get("stale_sources"):
         lines.append(
@@ -1344,22 +1384,40 @@ def format_forge_profit(result: dict, top: int = 15) -> str:
     shown = recipes[:top] if top and top > 0 else recipes
     lines.append(f"Profitable Recipes ({len(shown)} shown of {len(recipes)}):")
     lines.append(
-        f"  {'Item':<26} {'HOTM':>4} {'Time':>7} {'Cost':>10} {'Net':>10} {'Profit/hr':>10} {'All-Slots/hr':>12}"
+        f"  {'Item':<26} {'HOTM':>4} {'Time':>7} {'Cost':>10} {'Net':>10} {'Profit/hr':>10} {'All-Slots/hr':>12} {'Market':>9}"
     )
+    any_low_liq = False
     for rec in shown:
         name = rec["name"]
         if len(name) > 26:
             name = name[:23] + "..."
         req_str = f"T{rec['hotm_req']}" if rec.get("hotm_req") is not None else "-"
+        mkt_str = _format_forge_market(rec)
+        if rec.get("low_liquidity"):
+            any_low_liq = True
         lines.append(
             f"  {name:<26} {req_str:>4} {rec['adj_hours']:>6.2f}h "
             f"{sb_prices.fmt_coins(rec['input_cost']):>10} "
             f"{sb_prices.fmt_coins(rec['net_profit']):>10} "
             f"{sb_prices.fmt_coins(rec['profit_per_hour']):>10} "
-            f"{sb_prices.fmt_coins(rec['all_slots_profit_per_hour']):>12}"
+            f"{sb_prices.fmt_coins(rec['all_slots_profit_per_hour']):>12} "
+            f"{mkt_str:>9}"
         )
     if len(recipes) > len(shown):
         lines.append(f"  ... ({len(recipes) - len(shown)} more; use --top {len(recipes)} to view all)")
+    if any_low_liq:
+        lines.append(
+            "[!] Market ending with '!' = [LOW-LIQ] (1 active BIN or >=2x spread); pass --min-listings 2 to hide single-listing AH outputs."
+        )
+    no_ah = int(result.get("excluded_no_ah_count") or 0)
+    low_excl = int(result.get("excluded_low_liq_count") or 0)
+    if no_ah > 0 or low_excl > 0:
+        notes = []
+        if no_ah > 0:
+            notes.append(f"{no_ah} with 0 active AH listings")
+        if low_excl > 0:
+            notes.append(f"{low_excl} below min-listings={result.get('min_listings', 1)}")
+        lines.append(f"(Excluded AH outputs: {', '.join(notes)})")
     return "\n".join(lines)
 
 
@@ -1781,6 +1839,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include recipes requiring a higher HOTM tier than currently unlocked",
     )
+    p_forge.add_argument(
+        "--min-listings",
+        type=int,
+        default=1,
+        help="Minimum active BIN listings required for AH outputs (default 1; Bazaar outputs unaffected)",
+    )
 
     p_rift = sub.add_parser(
         "rift-checklist",
@@ -1887,6 +1951,7 @@ def main(argv: list[str] | None = None) -> int:
             min_profit=args.min_profit,
             max_hours=args.max_hours,
             all_tiers=args.all_tiers,
+            min_listings=args.min_listings,
         )
         print(format_forge_profit(res, top=args.top))
         return 0

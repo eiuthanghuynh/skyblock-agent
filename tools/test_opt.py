@@ -1351,6 +1351,48 @@ class TestDonatableMuseum(unittest.TestCase):
         out_on = sb_opt.format_donatable_museum(res_on)
         self.assertNotIn("[!] Museum API is OFF", out_on)
 
+    def test_live_ah_vs_historical_est_marker(self):
+        items = _sample_items_for_museum()
+        prices = sb_prices.MarketPrices(
+            ah_live={
+                "DAEDALUS_AXE": {"lowest": 500_000.0, "second_lowest": 520_000.0, "count": 4},
+                "GLACITE_HELMET": {"lowest": 50_000.0, "second_lowest": 55_000.0, "count": 5},
+                "GLACITE_CHESTPLATE": {"lowest": 50_000.0, "second_lowest": 55_000.0, "count": 5},
+                "GLACITE_LEGGINGS": {"lowest": 50_000.0, "second_lowest": 55_000.0, "count": 5},
+            },
+            ah_est={
+                "FANCY_SWORD": 5_000.0,
+                "GLACITE_BOOTS": 45_000.0,
+            },
+        )
+        detail = {
+            "museum": {"enabled": True, "items": {}},
+            "gear": {
+                "inventory": [
+                    {"id": "DAEDALUS_AXE"},
+                    {"id": "FANCY_SWORD"},
+                    {"id": "GLACITE_HELMET"},
+                    {"id": "GLACITE_CHESTPLATE"},
+                    {"id": "GLACITE_LEGGINGS"},
+                    {"id": "GLACITE_BOOTS"},
+                ],
+                "ender_chest": [],
+                "wardrobe": [],
+                "personal_vault": [],
+                "backpacks": {},
+            },
+        }
+        res = sb_opt.compute_donatable_museum(detail, items, prices)
+        by_id = {e["id"]: e for e in res["items"]}
+        self.assertFalse(by_id["DAEDALUS_AXE"]["value_is_estimated"])
+        self.assertTrue(by_id["FANCY_SWORD"]["value_is_estimated"])
+        self.assertAlmostEqual(by_id["FANCY_SWORD"]["value"], 5_000.0)
+        self.assertTrue(res["armor_sets"][0]["value_is_estimated"])
+        rendered = sb_opt.format_donatable_museum(res)
+        self.assertIn("5.0k [est]", rendered)
+        self.assertIn("195.0k [est]", rendered)
+        self.assertNotIn("500.0k [est]", rendered)
+
 
 class TestCheapestMinions(unittest.TestCase):
     def _sample_minion_catalog(self) -> dict:
@@ -1771,6 +1813,119 @@ class TestForgeProfit(unittest.TestCase):
                     ),
                     0,
                 )
+
+    def test_forge_profit_live_ah_liquidity_and_min_listings(self):
+        catalog = {
+            "source": "neurepo",
+            "minions": {},
+            "forge": [
+                {
+                    "output_id": "BZ_ITEM",
+                    "name": "BZ Item",
+                    "count": 1,
+                    "duration": 3600,
+                    "inputs": [("COAL", 10)],
+                    "hotm_req": 2,
+                },
+                {
+                    "output_id": "LIQUID_AH_ITEM",
+                    "name": "Liquid AH Item",
+                    "count": 1,
+                    "duration": 3600,
+                    "inputs": [("COAL", 10)],
+                    "hotm_req": 2,
+                },
+                {
+                    "output_id": "SINGLE_AH_ITEM",
+                    "name": "Single AH Item",
+                    "count": 1,
+                    "duration": 3600,
+                    "inputs": [("COAL", 10)],
+                    "hotm_req": 2,
+                },
+                {
+                    "output_id": "DEAD_AH_ITEM",
+                    "name": "Dead AH Item",
+                    "count": 1,
+                    "duration": 3600,
+                    "inputs": [("COAL", 10)],
+                    "hotm_req": 2,
+                },
+            ],
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "COAL": {"quick_status": {"buyPrice": 10.0, "sellPrice": 8.0}},
+                "BZ_ITEM": {"quick_status": {"buyPrice": 50_000.0, "sellPrice": 45_000.0}},
+            },
+            ah_live={
+                "LIQUID_AH_ITEM": {"lowest": 100_000.0, "second_lowest": 110_000.0, "count": 5},
+                "SINGLE_AH_ITEM": {"lowest": 500_000.0, "second_lowest": None, "count": 1},
+            },
+            ah_est={"DEAD_AH_ITEM": 999_999.0},
+        )
+        detail = {"hotm": {"tier": 4, "nodes": {}}}
+
+        # Default min_listings=1 excludes 0-listing DEAD_AH_ITEM, keeps SINGLE_AH_ITEM flagged low_liquidity
+        res1 = sb_opt.compute_forge_profit(detail, catalog, prices)
+        ids1 = {r["output_id"]: r for r in res1["recipes"]}
+        self.assertEqual(set(ids1.keys()), {"BZ_ITEM", "LIQUID_AH_ITEM", "SINGLE_AH_ITEM"})
+        self.assertEqual(res1["excluded_no_ah_count"], 1)
+        self.assertTrue(ids1["SINGLE_AH_ITEM"]["low_liquidity"])
+        self.assertEqual(ids1["SINGLE_AH_ITEM"]["ah_count"], 1)
+        self.assertFalse(ids1["LIQUID_AH_ITEM"]["low_liquidity"])
+        self.assertEqual(ids1["LIQUID_AH_ITEM"]["ah_count"], 5)
+
+        rendered1 = sb_opt.format_forge_profit(res1)
+        self.assertIn("ah(1)!", rendered1)
+        self.assertIn("ah(5)", rendered1)
+        self.assertIn("bz", rendered1)
+        self.assertIn("LOW-LIQ", rendered1)
+
+        # min_listings=2 filters out single-listing AH item while keeping BZ and liquid AH
+        res2 = sb_opt.compute_forge_profit(detail, catalog, prices, min_listings=2)
+        self.assertEqual({r["output_id"] for r in res2["recipes"]}, {"BZ_ITEM", "LIQUID_AH_ITEM"})
+
+
+class TestLookupAh(unittest.TestCase):
+    def test_sb_lookup_ah_live_count_low_liq_and_zero_supply(self):
+        import argparse
+        import sb_lookup
+
+        prices = sb_prices.MarketPrices(
+            ah_live={
+                "LUSH_RING": {"lowest": 333_000.0, "second_lowest": 400_000.0, "count": 9},
+                "SINGLE_ITEM": {"lowest": 250_000.0, "second_lowest": None, "count": 1},
+            },
+            ah_est={
+                "LUSH_RING": 350_000.0,
+                "RUNEBLADE_TALISMAN": 124.0,
+            },
+        )
+
+        def _run_ah(query: list[str]) -> str:
+            buf = io.StringIO()
+            args = argparse.Namespace(query=query, refresh=False)
+            with mock.patch.object(sb_prices, "load_market_prices", return_value=prices), \
+                 contextlib.redirect_stdout(buf):
+                sb_lookup.cmd_ah(args)
+            return buf.getvalue()
+
+        out_liq = _run_ah(["LUSH_RING"])
+        self.assertIn("Hypixel Live AH API v2", out_liq)
+        self.assertIn("LBIN=333.0k", out_liq)
+        self.assertIn("2ndLBIN=400.0k", out_liq)
+        self.assertIn("ActiveBINs=9", out_liq)
+        self.assertNotIn("LOW-LIQ", out_liq)
+
+        out_single = _run_ah(["SINGLE_ITEM"])
+        self.assertIn("ActiveBINs=1", out_single)
+        self.assertIn("LOW-LIQ", out_single)
+
+        out_zero = _run_ah(["RUNEBLADE_TALISMAN"])
+        self.assertIn("ActiveBINs=0 (NONE ON AH)", out_zero)
+        self.assertIn("HistRef=124.0", out_zero)
+        self.assertNotIn("LBIN=124", out_zero)
 
 
 class TestRiftChecklist(unittest.TestCase):
