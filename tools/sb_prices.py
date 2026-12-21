@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Live market pricing, SkyBlock constants loader, and fast NEU recipe catalog."""
 
+import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
+import gzip
 import json
 import os
 from pathlib import Path
 import re
+import struct
 import sys
 import tempfile
 import time
@@ -20,6 +24,7 @@ CACHE_DIR = Path(__file__).resolve().parent / ".cache"
 UA = "SkyblockAgent/2.0 (official public API CLI)"
 
 BAZAAR_URL = "https://api.hypixel.net/v2/skyblock/bazaar"
+HYPIXEL_AUCTIONS_URL = "https://api.hypixel.net/v2/skyblock/auctions"
 COFLNET_LBIN_URL = "https://sky.coflnet.com/api/prices/neu"
 HYPIXEL_ITEMS_URL = "https://api.hypixel.net/v2/resources/skyblock/items"
 NEU_MISC_URL = (
@@ -32,7 +37,39 @@ ENIGMA_SOULS_URL = (
 )
 
 DEFAULT_PRICE_TTL = 900
+DEFAULT_AH_TTL = 300
 DEFAULT_STATIC_TTL = 86400
+CATALOG_SCHEMA_VERSION = 2
+
+_SKIP_LIVE_AH_IDS = frozenset(
+    {"PET", "ENCHANTED_BOOK", "RUNE", "POTION", "ATTRIBUTE_SHARD"}
+)
+_ROMAN_VALS = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100}
+_SLAYER_CRAFT_RE = re.compile(
+    r"^([A-Za-z]+)\s+Slayer\s+(\d+|[IVXLCDM]+)$", re.IGNORECASE
+)
+_COLL_CRAFT_RE = re.compile(r"^(.+?)\s+([IVXLCDM]+|\d+)$")
+_NON_COLLECTION_KEYWORDS = (
+    "bingo",
+    "hotm",
+    "heart of the mountain",
+    "catacombs",
+    "dungeon",
+    "garden",
+    "reputation",
+    "rank",
+    "skill",
+    "trophy",
+    "rift",
+    "chocolate",
+    "jacob",
+    "medal",
+    "contest",
+    "kuudra",
+    "dojo",
+    "slayer",
+    "level",
+)
 
 NOMINAL_TOOL_COSTS: dict[str, float] = {
     "SKYBLOCK_COIN": 1.0,
@@ -161,16 +198,241 @@ def parse_neu_ingredient(entry: str) -> tuple[str, int]:
     return (item_id, qty)
 
 
+def _parse_tier_num(token: str) -> int | None:
+    raw = str(token or "").strip().upper()
+    if not raw:
+        return None
+    if raw.isdigit():
+        val = int(raw)
+        return val if val > 0 else None
+    total = 0
+    prev = 0
+    for ch in reversed(raw):
+        v = _ROMAN_VALS.get(ch)
+        if v is None:
+            return None
+        if v < prev:
+            total -= v
+        else:
+            total += v
+            prev = v
+    return total if total > 0 else None
+
+
+def parse_crafttext_requirement(crafttext: str) -> dict | None:
+    """Parse NEU crafttext like 'Requires: Sponge IV' or 'Requires: Spider Slayer 7'."""
+    cleaned = _strip_mc(str(crafttext or "")).strip()
+    if not cleaned:
+        return None
+    body = re.sub(r"^Requires:\s*", "", cleaned, flags=re.IGNORECASE).strip()
+    if not body:
+        return None
+
+    m_slayer = _SLAYER_CRAFT_RE.match(body)
+    if m_slayer:
+        lvl = _parse_tier_num(m_slayer.group(2))
+        if lvl is not None:
+            return {"type": "slayer", "slayer": m_slayer.group(1).lower(), "level": lvl}
+
+    lower_body = body.lower()
+    if any(kw in lower_body for kw in _NON_COLLECTION_KEYWORDS):
+        return {"type": "unknown", "raw": cleaned}
+
+    m_coll = _COLL_CRAFT_RE.match(body)
+    if m_coll:
+        tier = _parse_tier_num(m_coll.group(2))
+        name = m_coll.group(1).strip()
+        if tier is not None and name:
+            return {"type": "collection", "name": name, "tier": tier}
+
+    return {"type": "unknown", "raw": cleaned}
+
+
+def extract_nbt_item_id_and_count(item_bytes_b64: str) -> tuple[str | None, int]:
+    """Fast binary NBT scan for ExtraAttributes.id and root item stack Count."""
+    if not item_bytes_b64:
+        return (None, 1)
+    try:
+        raw = gzip.decompress(base64.b64decode(item_bytes_b64))
+    except Exception:
+        return (None, 1)
+
+    ea_idx = raw.find(b"ExtraAttributes")
+    if ea_idx == -1:
+        return (None, 1)
+
+    id_marker = b"\x08\x00\x02id"
+    id_idx = raw.find(id_marker, ea_idx)
+    if id_idx == -1 or id_idx + 7 > len(raw):
+        return (None, 1)
+
+    str_len = struct.unpack(">H", raw[id_idx + 5 : id_idx + 7])[0]
+    if str_len <= 0 or id_idx + 7 + str_len > len(raw):
+        return (None, 1)
+    item_id = raw[id_idx + 7 : id_idx + 7 + str_len].decode("ascii", errors="ignore").strip()
+    if not item_id:
+        return (None, 1)
+
+    count = 1
+    cnt_marker = b"\x01\x00\x05Count"
+    cnt_idx = raw.find(cnt_marker, 0, ea_idx)
+    if cnt_idx != -1 and cnt_idx + len(cnt_marker) < ea_idx:
+        val = raw[cnt_idx + len(cnt_marker)]
+        if 1 <= val <= 127:
+            count = val
+
+    return (item_id, count)
+
+
+def fetch_live_ah_snapshot(fetcher=None, max_workers: int = 10) -> dict:
+    """Fetch all active unclaimed BIN auctions from Official Hypixel API v2."""
+    fn = fetcher or _default_fetch_json
+
+    def _fetch_page(page_num: int) -> dict:
+        url = f"{HYPIXEL_AUCTIONS_URL}?page={page_num}"
+        last_err: Exception | None = None
+        for _attempt in range(2):
+            try:
+                data = fn(url)
+                if not isinstance(data, dict) or data.get("success") is False:
+                    raise ValueError(
+                        (data.get("cause") if isinstance(data, dict) else None)
+                        or f"Invalid auction page {page_num}"
+                    )
+                return data
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                OSError,
+                json.JSONDecodeError,
+                ValueError,
+            ) as exc:
+                last_err = exc
+        raise last_err if last_err is not None else ValueError(f"Page {page_num} failed")
+
+    page0 = _fetch_page(0)
+    total_pages = max(1, int(page0.get("totalPages") or 1))
+    last_updated = int(page0.get("lastUpdated") or 0)
+    pages_data: list[dict] = [page0]
+    failed_pages = 0
+
+    if total_pages > 1:
+        workers = max(1, min(max_workers, total_pages - 1))
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = {
+                pool.submit(_fetch_page, p): p for p in range(1, total_pages)
+            }
+            for fut in as_completed(futures):
+                try:
+                    pages_data.append(fut.result())
+                except Exception:
+                    failed_pages += 1
+
+    if failed_pages / total_pages > 0.20:
+        raise ValueError(
+            f"Live AH fetch failed on {failed_pages}/{total_pages} pages"
+        )
+
+    agg: dict[str, list] = {}
+    for pdata in pages_data:
+        for auc in pdata.get("auctions") or []:
+            if not isinstance(auc, dict):
+                continue
+            if auc.get("bin") is not True or auc.get("claimed"):
+                continue
+            bid = float(auc.get("starting_bid") or 0)
+            if bid <= 0:
+                continue
+            item_id, stack_count = extract_nbt_item_id_and_count(
+                str(auc.get("item_bytes") or "")
+            )
+            if not item_id or item_id in _SKIP_LIVE_AH_IDS:
+                continue
+            unit_price = bid / stack_count
+            slot = agg.get(item_id)
+            if slot is None:
+                agg[item_id] = [unit_price, None, 1]
+            else:
+                slot[2] += 1
+                if unit_price < slot[0]:
+                    slot[1] = slot[0]
+                    slot[0] = unit_price
+                elif slot[1] is None or unit_price < slot[1]:
+                    slot[1] = unit_price
+
+    items_out = {
+        k: {"lowest": v[0], "second_lowest": v[1], "count": v[2]}
+        for k, v in agg.items()
+    }
+    return {
+        "last_updated": last_updated,
+        "total_pages": total_pages,
+        "fetched_pages": len(pages_data),
+        "items": items_out,
+    }
+
+
 @dataclass
 class MarketPrices:
-    """Normalized Bazaar + CoflNet AH LBIN snapshot with tax-aware lookup helpers."""
+    """Normalized Bazaar + Official Live AH + historical estimate snapshot."""
 
     bazaar: dict[str, dict] = field(default_factory=dict)
+    ah_live: dict[str, dict] = field(default_factory=dict)
+    ah_est: dict[str, float] = field(default_factory=dict)
     ah_lbin: dict[str, float] = field(default_factory=dict)
     stale_sources: list[str] = field(default_factory=list)
 
-    def buy_price(self, item_id: str, mode: str = "instant") -> tuple[float | None, str]:
-        """Return (unit_buy_price, source) using Bazaar, AH LBIN, or nominal tool cost."""
+    def __post_init__(self) -> None:
+        if not self.ah_live and self.ah_lbin:
+            self.ah_live = {
+                str(k): {"lowest": float(v), "second_lowest": None, "count": 1}
+                for k, v in self.ah_lbin.items()
+                if isinstance(v, (int, float)) and float(v) > 0
+            }
+        elif self.ah_live and not self.ah_lbin:
+            self.ah_lbin = {
+                str(k): float(v["lowest"])
+                for k, v in self.ah_live.items()
+                if isinstance(v, dict)
+                and int(v.get("count") or 0) > 0
+                and float(v.get("lowest") or 0) > 0
+            }
+
+    def ah_stats(self, item_id: str) -> dict | None:
+        """Return live active BIN stats {lowest, second_lowest, count} or None if 0 listings."""
+        entry = self.ah_live.get(item_id)
+        if not isinstance(entry, dict):
+            return None
+        count = int(entry.get("count") or 0)
+        lowest = entry.get("lowest")
+        if count <= 0 or lowest is None or float(lowest) <= 0:
+            return None
+        sec = entry.get("second_lowest")
+        return {
+            "lowest": float(lowest),
+            "second_lowest": float(sec) if sec is not None and float(sec) > 0 else None,
+            "count": count,
+        }
+
+    def is_low_liquidity_ah(self, item_id: str) -> tuple[bool, str | None]:
+        """Flag single-listing or wide-spread (2nd >= 2x lowest with count <= 2) AH items."""
+        stats = self.ah_stats(item_id)
+        if stats is None:
+            return (False, None)
+        if stats["count"] == 1:
+            return (True, "single_listing")
+        if (
+            stats["count"] <= 2
+            and stats["second_lowest"] is not None
+            and stats["second_lowest"] >= stats["lowest"] * 2.0
+        ):
+            return (True, "wide_spread")
+        return (False, None)
+
+    def buy_price(
+        self, item_id: str, mode: str = "instant", *, allow_est: bool = False
+    ) -> tuple[float | None, str]:
+        """Return (unit_buy_price, source) using Bazaar, live AH BIN, nominal, or optional ah_est."""
         if mode not in ("instant", "order"):
             raise ValueError(f"Unsupported buy mode: {mode}")
 
@@ -182,17 +444,27 @@ class MarketPrices:
             if raw is not None and float(raw) > 0:
                 return (float(raw), "bazaar")
 
-        ah_val = self.ah_lbin.get(item_id)
-        if ah_val is not None and float(ah_val) > 0:
-            return (float(ah_val), "ah")
+        live = self.ah_stats(item_id)
+        if live is not None:
+            return (live["lowest"], "ah")
 
         if item_id in NOMINAL_TOOL_COSTS:
             return (NOMINAL_TOOL_COSTS[item_id], "nominal")
 
+        if allow_est:
+            est_val = self.ah_est.get(item_id)
+            if est_val is not None and float(est_val) > 0:
+                return (float(est_val), "ah_est")
+
         return (None, "missing")
 
     def sell_price(
-        self, item_id: str, mode: str = "offer", apply_tax: bool = True
+        self,
+        item_id: str,
+        mode: str = "offer",
+        apply_tax: bool = True,
+        *,
+        allow_est: bool = False,
     ) -> tuple[float | None, str]:
         """Return (unit_sell_price, source) after Bazaar (1.25%) or AH (1%/2%) tax."""
         if mode not in ("offer", "instant"):
@@ -209,12 +481,20 @@ class MarketPrices:
                     val *= 0.9875
                 return (val, "bazaar")
 
-        ah_val = self.ah_lbin.get(item_id)
-        if ah_val is not None and float(ah_val) > 0:
-            val = float(ah_val)
+        live = self.ah_stats(item_id)
+        if live is not None:
+            val = live["lowest"]
             if apply_tax:
                 val *= 0.99 if val < 1_000_000 else 0.98
             return (val, "ah")
+
+        if allow_est:
+            est_val = self.ah_est.get(item_id)
+            if est_val is not None and float(est_val) > 0:
+                val = float(est_val)
+                if apply_tax:
+                    val *= 0.99 if val < 1_000_000 else 0.98
+                return (val, "ah_est")
 
         return (None, "missing")
 
@@ -245,13 +525,72 @@ def _extract_ah_lbin(raw: object) -> dict[str, float]:
     return out
 
 
+def _extract_ah_live(raw: object) -> dict[str, dict]:
+    if not isinstance(raw, dict):
+        return {}
+    items = raw.get("items") if isinstance(raw.get("items"), dict) else raw
+    if not isinstance(items, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for k, v in items.items():
+        if not isinstance(v, dict):
+            continue
+        lowest = v.get("lowest")
+        count = int(v.get("count") or 0)
+        if isinstance(lowest, (int, float)) and float(lowest) > 0 and count > 0:
+            sec = v.get("second_lowest")
+            out[str(k)] = {
+                "lowest": float(lowest),
+                "second_lowest": (
+                    float(sec) if isinstance(sec, (int, float)) and float(sec) > 0 else None
+                ),
+                "count": count,
+            }
+    return out
+
+
+def _load_or_fetch_live_ah(
+    cache_path: Path,
+    ttl_seconds: int,
+    refresh: bool,
+    fetcher,
+) -> tuple[dict, bool]:
+    if not refresh and cache_path.exists():
+        try:
+            age = time.time() - cache_path.stat().st_mtime
+        except OSError:
+            age = ttl_seconds + 1
+        if age < ttl_seconds:
+            cached = _read_json_safe(cache_path)
+            if isinstance(cached, dict) and isinstance(cached.get("items"), dict):
+                return cached, False
+
+    try:
+        snap = fetch_live_ah_snapshot(fetcher=fetcher)
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        OSError,
+        json.JSONDecodeError,
+        ValueError,
+    ):
+        stale = _read_json_safe(cache_path)
+        if isinstance(stale, dict) and isinstance(stale.get("items"), dict):
+            return stale, True
+        return {"items": {}}, True
+
+    _write_json_atomic(cache_path, snap)
+    return snap, False
+
+
 def load_market_prices(
     cache_dir: Path = CACHE_DIR,
     refresh: bool = False,
     ttl_seconds: int = DEFAULT_PRICE_TTL,
+    ah_ttl_seconds: int | None = None,
     fetcher=None,
 ) -> MarketPrices:
-    """Load Bazaar and CoflNet LBIN prices with TTL caching and stale-cache fallback."""
+    """Load Bazaar, Official Live AH snapshot, and optional CoflNet historical reference."""
     cache_root = Path(cache_dir)
     stale_sources: list[str] = []
 
@@ -261,15 +600,31 @@ def load_market_prices(
     if bz_stale:
         stale_sources.append("bazaar")
 
-    raw_ah, ah_stale = _fetch_or_cached(
-        cache_root / "prices_lbin.json", COFLNET_LBIN_URL, ttl_seconds, refresh, fetcher, {}
+    eff_ah_ttl = (
+        int(ah_ttl_seconds)
+        if ah_ttl_seconds is not None
+        else min(int(ttl_seconds), DEFAULT_AH_TTL)
+    )
+    raw_ah_live, ah_stale = _load_or_fetch_live_ah(
+        cache_root / "ah_live.json", eff_ah_ttl, refresh, fetcher
     )
     if ah_stale:
         stale_sources.append("ah")
 
+    # Optional historical reference (never gates live supply or marks live AH stale)
+    raw_ah_est, _est_stale = _fetch_or_cached(
+        cache_root / "prices_lbin.json",
+        COFLNET_LBIN_URL,
+        ttl_seconds,
+        refresh,
+        fetcher,
+        {},
+    )
+
     return MarketPrices(
         bazaar=_extract_bazaar_products(raw_bz),
-        ah_lbin=_extract_ah_lbin(raw_ah),
+        ah_live=_extract_ah_live(raw_ah_live),
+        ah_est=_extract_ah_lbin(raw_ah_est),
         stale_sources=stale_sources,
     )
 
@@ -460,9 +815,43 @@ def _items_dir_fingerprint(items_dir: Path) -> dict:
     }
 
 
+def _parse_crafting_recipe(data: dict, fallback_id: str) -> dict | None:
+    rec = data.get("recipe")
+    if not isinstance(rec, dict):
+        recipes = data.get("recipes")
+        if isinstance(recipes, list):
+            for cand in recipes:
+                if (
+                    isinstance(cand, dict)
+                    and cand.get("type", "crafting") == "crafting"
+                    and any(k in cand for k in _GRID_KEYS)
+                ):
+                    rec = cand
+                    break
+    if not isinstance(rec, dict):
+        return None
+
+    slot_entries = [str(rec.get(k) or "") for k in _GRID_KEYS]
+    if not any(s.strip() for s in slot_entries):
+        return None
+
+    inputs = _aggregate_inputs(slot_entries)
+    if not inputs:
+        return None
+
+    item_id = str(data.get("internalname") or fallback_id)
+    return {
+        "id": item_id,
+        "name": _strip_mc(str(data.get("displayname") or item_id)),
+        "inputs": inputs,
+        "craft_req": parse_crafttext_requirement(str(data.get("crafttext") or "")),
+    }
+
+
 def _compile_recipe_catalog(items_dir: Path, source: str) -> dict:
     forge: list[dict] = []
     minions: dict[str, dict[int, dict]] = {}
+    crafting: dict[str, dict] = {}
 
     for entry in os.scandir(items_dir):
         if not entry.name.endswith(".json"):
@@ -484,17 +873,30 @@ def _compile_recipe_catalog(items_dir: Path, source: str) -> dict:
             raw = path.read_bytes()
         except OSError:
             continue
-        if b'"forge"' not in raw:
+        has_forge = b'"forge"' in raw
+        has_craft = b'"recipe"' in raw or b'"A1"' in raw or b'"B2"' in raw
+        if not has_forge and not has_craft:
             continue
         try:
             data = json.loads(raw.decode("utf-8", errors="replace"))
         except (json.JSONDecodeError, ValueError):
             continue
-        if isinstance(data, dict):
+        if not isinstance(data, dict):
+            continue
+        if has_forge:
             forge.extend(_parse_forge_recipes(data, path.stem))
+        if has_craft:
+            parsed_craft = _parse_crafting_recipe(data, path.stem)
+            if parsed_craft is not None:
+                crafting[parsed_craft["id"]] = parsed_craft
 
     forge.sort(key=lambda item: item["output_id"])
-    return {"forge": forge, "minions": minions, "source": source}
+    return {
+        "forge": forge,
+        "minions": minions,
+        "crafting": crafting,
+        "source": source,
+    }
 
 
 def _normalize_catalog(raw: dict) -> dict:
@@ -533,9 +935,21 @@ def _normalize_catalog(raw: dict) -> dict:
             }
         minions[str(mtype)] = norm_tiers
 
+    crafting: dict[str, dict] = {}
+    for cid, entry in (raw.get("crafting") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        crafting[str(cid)] = {
+            "id": str(entry.get("id") or cid),
+            "name": str(entry.get("name") or cid),
+            "inputs": [(str(k), int(v)) for k, v in (entry.get("inputs") or [])],
+            "craft_req": entry.get("craft_req") if isinstance(entry.get("craft_req"), dict) else None,
+        }
+
     return {
         "forge": forge,
         "minions": minions,
+        "crafting": crafting,
         "source": str(raw.get("source") or "none"),
     }
 
@@ -545,7 +959,7 @@ def load_recipe_catalog(
     cache_dir: Path = CACHE_DIR,
     refresh: bool = False,
 ) -> dict:
-    """Compile or reuse cached NEU Forge and Minion recipes from local mod item repos."""
+    """Compile or reuse cached NEU Forge, Minion, and Crafting recipes from local mod repos."""
     cache_path = Path(cache_dir) / "opt_catalog.json"
     items_dir, source = _resolve_items_dir(instance_dir)
 
@@ -553,20 +967,26 @@ def load_recipe_catalog(
         cached = _read_json_safe(cache_path)
         if isinstance(cached, dict):
             return _normalize_catalog(cached)
-        return {"forge": [], "minions": {}, "source": "none"}
+        return {"forge": [], "minions": {}, "crafting": {}, "source": "none"}
 
     fingerprint = _items_dir_fingerprint(items_dir)
     if not refresh:
         cached = _read_json_safe(cache_path)
-        if isinstance(cached, dict) and cached.get("fingerprint") == fingerprint:
+        if (
+            isinstance(cached, dict)
+            and cached.get("schema_version") == CATALOG_SCHEMA_VERSION
+            and cached.get("fingerprint") == fingerprint
+        ):
             return _normalize_catalog(cached)
 
     compiled = _compile_recipe_catalog(items_dir, source)
     payload = {
+        "schema_version": CATALOG_SCHEMA_VERSION,
         "fingerprint": fingerprint,
         "source": compiled["source"],
         "forge": compiled["forge"],
         "minions": compiled["minions"],
+        "crafting": compiled["crafting"],
     }
     _write_json_atomic(cache_path, payload)
     return _normalize_catalog(compiled)

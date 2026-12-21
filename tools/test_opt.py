@@ -56,6 +56,8 @@ class TestPricesAndCatalog(unittest.TestCase):
         self.assertEqual(sb_prices.fmt_coins(-2_500_000), "-2.50M")
 
     def test_load_market_prices_ttl_and_stale_fallback(self):
+        import test_prices
+
         calls: list[str] = []
 
         def fake_fetcher(url: str):
@@ -69,21 +71,39 @@ class TestPricesAndCatalog(unittest.TestCase):
                         }
                     },
                 }
+            if "auctions" in url:
+                return {
+                    "success": True,
+                    "page": 0,
+                    "totalPages": 1,
+                    "lastUpdated": 1766330000000,
+                    "auctions": [
+                        {
+                            "bin": True,
+                            "claimed": False,
+                            "starting_bid": 15_000_000,
+                            "item_bytes": test_prices.make_nbt_item_bytes(
+                                "SHADOW_ASSASSIN_CHESTPLATE", 1
+                            ),
+                        }
+                    ],
+                }
             return {"SHADOW_ASSASSIN_CHESTPLATE": 15_000_000.0}
 
         prices1 = sb_prices.load_market_prices(
             cache_dir=self.cache_dir, refresh=False, ttl_seconds=900, fetcher=fake_fetcher
         )
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertEqual(prices1.stale_sources, [])
         self.assertTrue((self.cache_dir / "bazaar.json").exists())
+        self.assertTrue((self.cache_dir / "ah_live.json").exists())
         self.assertTrue((self.cache_dir / "prices_lbin.json").exists())
 
         # Second call within TTL reuses cache without fetching.
         prices2 = sb_prices.load_market_prices(
             cache_dir=self.cache_dir, refresh=False, ttl_seconds=900, fetcher=fake_fetcher
         )
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(calls), 3)
         self.assertEqual(prices2.stale_sources, [])
         self.assertEqual(prices2.buy_price("ENCHANTED_COAL"), (1200.0, "bazaar"))
 
@@ -91,6 +111,23 @@ class TestPricesAndCatalog(unittest.TestCase):
         def failing_fetcher(url: str):
             if "bazaar" in url:
                 raise urllib.error.URLError("bazaar offline")
+            if "auctions" in url:
+                return {
+                    "success": True,
+                    "page": 0,
+                    "totalPages": 1,
+                    "lastUpdated": 1766330000000,
+                    "auctions": [
+                        {
+                            "bin": True,
+                            "claimed": False,
+                            "starting_bid": 16_000_000,
+                            "item_bytes": test_prices.make_nbt_item_bytes(
+                                "SHADOW_ASSASSIN_CHESTPLATE", 1
+                            ),
+                        }
+                    ],
+                }
             return {"SHADOW_ASSASSIN_CHESTPLATE": 16_000_000.0}
 
         prices3 = sb_prices.load_market_prices(
@@ -437,7 +474,9 @@ class TestPricesAndCatalog(unittest.TestCase):
     def test_load_recipe_catalog_skyblocker_fallback_and_none(self):
         # Empty instance_dir and no cache returns empty catalog with source "none"
         empty = sb_prices.load_recipe_catalog(None, cache_dir=self.cache_dir)
-        self.assertEqual(empty, {"forge": [], "minions": {}, "source": "none"})
+        self.assertEqual(
+            empty, {"forge": [], "minions": {}, "crafting": {}, "source": "none"}
+        )
 
         # Falls back to config/skyblocker/item-repo/items when neurepo is absent
         sb_dir = self.instance_dir / "config" / "skyblocker" / "item-repo" / "items"
