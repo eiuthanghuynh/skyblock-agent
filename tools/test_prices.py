@@ -52,6 +52,37 @@ def make_nbt_item_bytes(item_id: str | None, count: int = 1, include_count: bool
     return base64.b64encode(gzip.compress(root)).decode("ascii")
 
 
+def make_nbt_pet_bytes(
+    pet_type: str | None,
+    tier: str | None,
+    *,
+    raw_pet_info: str | None = None,
+    held_item: str | None = None,
+) -> str:
+    """Build a valid gzipped Minecraft NBT item_bytes payload for a SkyBlock PET."""
+    inner = bytearray()
+    inner.extend(_nbt_byte_tag("Count", 1))
+    inner.extend(_nbt_string_tag("id", "minecraft:skull"))
+    ea_body = bytearray()
+    ea_body.extend(_nbt_string_tag("id", "PET"))
+    if raw_pet_info is not None:
+        ea_body.extend(_nbt_string_tag("petInfo", raw_pet_info))
+    elif pet_type is not None or tier is not None:
+        info: dict = {"active": False, "exp": 0.0}
+        if pet_type is not None:
+            info["type"] = pet_type
+        if tier is not None:
+            info["tier"] = tier
+        if held_item is not None:
+            info["heldItem"] = held_item
+        ea_body.extend(_nbt_string_tag("petInfo", json.dumps(info)))
+    ea = _nbt_compound("ExtraAttributes", bytes(ea_body))
+    inner.extend(_nbt_compound("tag", ea))
+    list_header = b"\x09" + struct.pack(">H", 1) + b"i" + b"\x0a" + struct.pack(">I", 1)
+    root = b"\x0a\x00\x00" + list_header + bytes(inner) + b"\x00" + b"\x00"
+    return base64.b64encode(gzip.compress(root)).decode("ascii")
+
+
 class TestLiveAhAndCatalog(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -325,6 +356,171 @@ class TestLiveAhAndCatalog(unittest.TestCase):
         rec = cat["crafting"]["SEA_CREATURE_TALISMAN"]
         self.assertEqual(rec["inputs"], [("SPONGE", 18)])
         self.assertEqual(rec["craft_req"], {"type": "collection", "name": "Sponge", "tier": 4})
+
+    def test_extract_nbt_pet_info_valid_non_pet_and_malformed(self):
+        yeti = make_nbt_pet_bytes("BABY_YETI", "LEGENDARY")
+        self.assertEqual(sb_prices.extract_nbt_pet_info(yeti), ("BABY_YETI", "LEGENDARY"))
+
+        non_pet = make_nbt_item_bytes("LUSH_RING", count=1)
+        self.assertIsNone(sb_prices.extract_nbt_pet_info(non_pet))
+
+        bad_json = make_nbt_pet_bytes(None, None, raw_pet_info="{not-valid-json")
+        self.assertIsNone(sb_prices.extract_nbt_pet_info(bad_json))
+
+        missing_tier = make_nbt_pet_bytes("BABY_YETI", None)
+        self.assertIsNone(sb_prices.extract_nbt_pet_info(missing_tier))
+
+        self.assertIsNone(sb_prices.extract_nbt_pet_info("invalid-b64!!!"))
+
+    def test_fetch_live_ah_snapshot_indexes_pets_by_level_bucket_and_keeps_pet_out_of_items(self):
+        page0 = {
+            "success": True,
+            "page": 0,
+            "totalPages": 1,
+            "lastUpdated": 1766500000000,
+            "auctions": [
+                {
+                    "bin": True,
+                    "claimed": False,
+                    "item_name": "[Lvl 1] Baby Yeti",
+                    "starting_bid": 15_000_000,
+                    "item_bytes": make_nbt_pet_bytes("BABY_YETI", "LEGENDARY"),
+                },
+                {
+                    "bin": True,
+                    "claimed": False,
+                    "item_name": "[Lvl 1] Baby Yeti",
+                    "starting_bid": 16_500_000,
+                    "item_bytes": make_nbt_pet_bytes("BABY_YETI", "LEGENDARY"),
+                },
+                {
+                    "bin": True,
+                    "claimed": False,
+                    "item_name": "[Lvl 55] Baby Yeti",
+                    "starting_bid": 18_000_000,
+                    "item_bytes": make_nbt_pet_bytes("BABY_YETI", "LEGENDARY"),
+                },
+                {
+                    "bin": True,
+                    "claimed": False,
+                    "item_name": "[Lvl 100] Baby Yeti",
+                    "starting_bid": 24_000_000,
+                    "item_bytes": make_nbt_pet_bytes("BABY_YETI", "LEGENDARY"),
+                },
+                {
+                    "bin": True,
+                    "claimed": False,
+                    "item_name": "[Lvl 100] Golden Dragon",
+                    "starting_bid": 500_000_000,
+                    "item_bytes": make_nbt_pet_bytes("GOLDEN_DRAGON", "LEGENDARY"),
+                },
+                {
+                    "bin": True,
+                    "claimed": False,
+                    "item_name": "[Lvl 200] Golden Dragon",
+                    "starting_bid": 850_000_000,
+                    "item_bytes": make_nbt_pet_bytes("GOLDEN_DRAGON", "LEGENDARY"),
+                },
+                {
+                    "bin": True,
+                    "claimed": False,
+                    "item_name": "[Lvl 1] Broken Pet",
+                    "starting_bid": 1_000,
+                    "item_bytes": make_nbt_pet_bytes(None, None, raw_pet_info="{broken"),
+                },
+                {
+                    "bin": True,
+                    "claimed": False,
+                    "item_name": "[Lvl 1] Unknown Rarity Pet",
+                    "starting_bid": 1_000,
+                    "item_bytes": make_nbt_pet_bytes("WOLF", "SPECIAL_UNKNOWN"),
+                },
+                {
+                    "bin": True,
+                    "claimed": False,
+                    "item_name": "Lush Ring",
+                    "starting_bid": 400_000,
+                    "item_bytes": make_nbt_item_bytes("LUSH_RING", 1),
+                },
+            ],
+        }
+        snap = sb_prices.fetch_live_ah_snapshot(fetcher=lambda _u: page0, max_workers=1)
+        self.assertEqual(snap["schema_version"], sb_prices.AH_LIVE_SCHEMA_VERSION)
+        self.assertEqual(snap["schema_version"], 2)
+        self.assertNotIn("PET", snap["items"])
+        self.assertIn("LUSH_RING", snap["items"])
+
+        yeti = snap["pets"]["BABY_YETI;4"]
+        self.assertEqual(
+            yeti["any"],
+            {"lowest": 15_000_000.0, "second_lowest": 16_500_000.0, "count": 4},
+        )
+        self.assertEqual(
+            yeti["lvl1"],
+            {"lowest": 15_000_000.0, "second_lowest": 16_500_000.0, "count": 2},
+        )
+        self.assertEqual(
+            yeti["max"],
+            {"lowest": 24_000_000.0, "second_lowest": None, "count": 1},
+        )
+
+        # Golden Dragon max level is 200 (not 100)
+        gdrag = snap["pets"]["GOLDEN_DRAGON;4"]
+        self.assertEqual(gdrag["any"]["count"], 2)
+        self.assertIsNone(gdrag["lvl1"])
+        self.assertEqual(
+            gdrag["max"],
+            {"lowest": 850_000_000.0, "second_lowest": None, "count": 1},
+        )
+
+    def test_load_market_prices_refreshes_v1_ah_live_and_exposes_pet_ah_stats(self):
+        # Seed a fresh v1 ah_live.json (missing schema_version / pets)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        (self.cache_dir / "ah_live.json").write_text(
+            json.dumps(
+                {
+                    "last_updated": 1766400000000,
+                    "total_pages": 1,
+                    "fetched_pages": 1,
+                    "items": {"LUSH_RING": {"lowest": 300_000.0, "second_lowest": None, "count": 1}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        (self.cache_dir / "bazaar.json").write_text(
+            json.dumps({"success": True, "products": {}}), encoding="utf-8"
+        )
+        (self.cache_dir / "prices_lbin.json").write_text(json.dumps({}), encoding="utf-8")
+
+        fetch_calls = []
+
+        def fake_fetcher(url: str):
+            fetch_calls.append(url)
+            if "auctions" in url:
+                return {
+                    "success": True,
+                    "page": 0,
+                    "totalPages": 1,
+                    "lastUpdated": 1766500000000,
+                    "auctions": [
+                        {
+                            "bin": True,
+                            "claimed": False,
+                            "item_name": "[Lvl 1] Baby Yeti",
+                            "starting_bid": 14_000_000,
+                            "item_bytes": make_nbt_pet_bytes("BABY_YETI", "LEGENDARY"),
+                        }
+                    ],
+                }
+            return {}
+
+        prices = sb_prices.load_market_prices(cache_dir=self.cache_dir, fetcher=fake_fetcher)
+        self.assertTrue(any("auctions" in u for u in fetch_calls))
+        stats = prices.pet_ah_stats("BABY_YETI", "LEGENDARY")
+        self.assertIsNotNone(stats)
+        self.assertEqual(stats["lvl1"]["lowest"], 14_000_000.0)
+        self.assertIsNone(prices.pet_ah_stats("NONEXISTENT", "LEGENDARY"))
+        self.assertIsNone(prices.pet_ah_stats("BABY_YETI", "UNKNOWN"))
 
 
 if __name__ == "__main__":

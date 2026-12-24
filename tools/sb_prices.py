@@ -40,6 +40,17 @@ DEFAULT_PRICE_TTL = 900
 DEFAULT_AH_TTL = 300
 DEFAULT_STATIC_TTL = 86400
 CATALOG_SCHEMA_VERSION = 2
+AH_LIVE_SCHEMA_VERSION = 2
+
+PET_RARITY_INDEX: dict[str, int] = {
+    "COMMON": 0,
+    "UNCOMMON": 1,
+    "RARE": 2,
+    "EPIC": 3,
+    "LEGENDARY": 4,
+    "MYTHIC": 5,
+}
+_PET_LVL_RE = re.compile(r"\[Lvl\s+(\d+)\]", re.IGNORECASE)
 
 _SKIP_LIVE_AH_IDS = frozenset(
     {"PET", "ENCHANTED_BOOK", "RUNE", "POTION", "ATTRIBUTE_SHARD"}
@@ -248,30 +259,32 @@ def parse_crafttext_requirement(crafttext: str) -> dict | None:
     return {"type": "unknown", "raw": cleaned}
 
 
-def extract_nbt_item_id_and_count(item_bytes_b64: str) -> tuple[str | None, int]:
-    """Fast binary NBT scan for ExtraAttributes.id and root item stack Count."""
+def _extract_nbt_item_meta(
+    item_bytes_b64: str,
+) -> tuple[str | None, int, tuple[str, str] | None]:
+    """Single-decompression binary NBT scan for ExtraAttributes.id, stack Count, and petInfo."""
     if not item_bytes_b64:
-        return (None, 1)
+        return (None, 1, None)
     try:
         raw = gzip.decompress(base64.b64decode(item_bytes_b64))
     except Exception:
-        return (None, 1)
+        return (None, 1, None)
 
     ea_idx = raw.find(b"ExtraAttributes")
     if ea_idx == -1:
-        return (None, 1)
+        return (None, 1, None)
 
     id_marker = b"\x08\x00\x02id"
     id_idx = raw.find(id_marker, ea_idx)
     if id_idx == -1 or id_idx + 7 > len(raw):
-        return (None, 1)
+        return (None, 1, None)
 
     str_len = struct.unpack(">H", raw[id_idx + 5 : id_idx + 7])[0]
     if str_len <= 0 or id_idx + 7 + str_len > len(raw):
-        return (None, 1)
+        return (None, 1, None)
     item_id = raw[id_idx + 7 : id_idx + 7 + str_len].decode("ascii", errors="ignore").strip()
     if not item_id:
-        return (None, 1)
+        return (None, 1, None)
 
     count = 1
     cnt_marker = b"\x01\x00\x05Count"
@@ -281,7 +294,56 @@ def extract_nbt_item_id_and_count(item_bytes_b64: str) -> tuple[str | None, int]
         if 1 <= val <= 127:
             count = val
 
+    pet_info: tuple[str, str] | None = None
+    if item_id == "PET":
+        pet_marker = b"\x08\x00\x07petInfo"
+        pet_idx = raw.find(pet_marker, ea_idx)
+        if pet_idx != -1 and pet_idx + len(pet_marker) + 2 <= len(raw):
+            p_len = struct.unpack(">H", raw[pet_idx + len(pet_marker) : pet_idx + len(pet_marker) + 2])[0]
+            p_start = pet_idx + len(pet_marker) + 2
+            if p_len > 0 and p_start + p_len <= len(raw):
+                raw_json = raw[p_start : p_start + p_len].decode("utf-8", errors="ignore")
+                try:
+                    parsed = json.loads(raw_json)
+                except (json.JSONDecodeError, ValueError):
+                    parsed = None
+                if isinstance(parsed, dict):
+                    ptype = str(parsed.get("type") or "").strip().upper()
+                    ptier = str(parsed.get("tier") or "").strip().upper()
+                    if ptype and ptier:
+                        pet_info = (ptype, ptier)
+
+    return (item_id, count, pet_info)
+
+
+def extract_nbt_item_id_and_count(item_bytes_b64: str) -> tuple[str | None, int]:
+    """Fast binary NBT scan for ExtraAttributes.id and root item stack Count."""
+    item_id, count, _ = _extract_nbt_item_meta(item_bytes_b64)
     return (item_id, count)
+
+
+def extract_nbt_pet_info(item_bytes_b64: str) -> tuple[str, str] | None:
+    """Fast binary NBT scan for (pet_type, pet_tier) on SkyBlock PET items."""
+    item_id, _, pet_info = _extract_nbt_item_meta(item_bytes_b64)
+    return pet_info if item_id == "PET" else None
+
+
+def _update_price_bucket(bucket: list | None, price: float) -> list:
+    if bucket is None:
+        return [price, None, 1]
+    bucket[2] += 1
+    if price < bucket[0]:
+        bucket[1] = bucket[0]
+        bucket[0] = price
+    elif bucket[1] is None or price < bucket[1]:
+        bucket[1] = price
+    return bucket
+
+
+def _bucket_to_dict(bucket: list | None) -> dict | None:
+    if bucket is None:
+        return None
+    return {"lowest": bucket[0], "second_lowest": bucket[1], "count": bucket[2]}
 
 
 def fetch_live_ah_snapshot(fetcher=None, max_workers: int = 10) -> dict:
@@ -334,6 +396,7 @@ def fetch_live_ah_snapshot(fetcher=None, max_workers: int = 10) -> dict:
         )
 
     agg: dict[str, list] = {}
+    pet_agg: dict[str, dict[str, list | None]] = {}
     for pdata in pages_data:
         for auc in pdata.get("auctions") or []:
             if not isinstance(auc, dict):
@@ -343,32 +406,53 @@ def fetch_live_ah_snapshot(fetcher=None, max_workers: int = 10) -> dict:
             bid = float(auc.get("starting_bid") or 0)
             if bid <= 0:
                 continue
-            item_id, stack_count = extract_nbt_item_id_and_count(
+            item_id, stack_count, pet_info = _extract_nbt_item_meta(
                 str(auc.get("item_bytes") or "")
             )
-            if not item_id or item_id in _SKIP_LIVE_AH_IDS:
+            if not item_id:
+                continue
+            if item_id == "PET":
+                if pet_info is None:
+                    continue
+                pet_type, pet_tier = pet_info
+                r_idx = PET_RARITY_INDEX.get(pet_tier)
+                if r_idx is None:
+                    continue
+                pet_key = f"{pet_type};{r_idx}"
+                m_lvl = _PET_LVL_RE.search(str(auc.get("item_name") or ""))
+                lvl = int(m_lvl.group(1)) if m_lvl else 0
+                max_lvl = 200 if pet_type == "GOLDEN_DRAGON" else 100
+                pentry = pet_agg.get(pet_key)
+                if pentry is None:
+                    pentry = {"any": None, "lvl1": None, "max": None}
+                    pet_agg[pet_key] = pentry
+                pentry["any"] = _update_price_bucket(pentry["any"], bid)
+                if lvl == 1:
+                    pentry["lvl1"] = _update_price_bucket(pentry["lvl1"], bid)
+                if lvl >= max_lvl:
+                    pentry["max"] = _update_price_bucket(pentry["max"], bid)
+                continue
+            if item_id in _SKIP_LIVE_AH_IDS:
                 continue
             unit_price = bid / stack_count
-            slot = agg.get(item_id)
-            if slot is None:
-                agg[item_id] = [unit_price, None, 1]
-            else:
-                slot[2] += 1
-                if unit_price < slot[0]:
-                    slot[1] = slot[0]
-                    slot[0] = unit_price
-                elif slot[1] is None or unit_price < slot[1]:
-                    slot[1] = unit_price
+            agg[item_id] = _update_price_bucket(agg.get(item_id), unit_price)
 
-    items_out = {
-        k: {"lowest": v[0], "second_lowest": v[1], "count": v[2]}
-        for k, v in agg.items()
+    items_out = {k: _bucket_to_dict(v) for k, v in agg.items()}
+    pets_out = {
+        k: {
+            "any": _bucket_to_dict(v["any"]),
+            "lvl1": _bucket_to_dict(v["lvl1"]),
+            "max": _bucket_to_dict(v["max"]),
+        }
+        for k, v in pet_agg.items()
     }
     return {
+        "schema_version": AH_LIVE_SCHEMA_VERSION,
         "last_updated": last_updated,
         "total_pages": total_pages,
         "fetched_pages": len(pages_data),
         "items": items_out,
+        "pets": pets_out,
     }
 
 
@@ -378,6 +462,7 @@ class MarketPrices:
 
     bazaar: dict[str, dict] = field(default_factory=dict)
     ah_live: dict[str, dict] = field(default_factory=dict)
+    ah_pets: dict[str, dict] = field(default_factory=dict)
     ah_est: dict[str, float] = field(default_factory=dict)
     ah_lbin: dict[str, float] = field(default_factory=dict)
     stale_sources: list[str] = field(default_factory=list)
@@ -413,6 +498,20 @@ class MarketPrices:
             "second_lowest": float(sec) if sec is not None and float(sec) > 0 else None,
             "count": count,
         }
+
+    def pet_ah_stats(self, pet_id: str, rarity: str) -> dict | None:
+        """Return live AH pet buckets {'any', 'lvl1', 'max'} for (pet_id, rarity)."""
+        r_idx = PET_RARITY_INDEX.get(str(rarity or "").strip().upper())
+        if r_idx is None:
+            return None
+        key = f"{str(pet_id or '').strip().upper()};{r_idx}"
+        entry = self.ah_pets.get(key)
+        if not isinstance(entry, dict):
+            return None
+        any_bucket = entry.get("any")
+        if not isinstance(any_bucket, dict) or int(any_bucket.get("count") or 0) <= 0:
+            return None
+        return entry
 
     def is_low_liquidity_ah(self, item_id: str) -> tuple[bool, str | None]:
         """Flag single-listing or wide-spread (2nd >= 2x lowest with count <= 2) AH items."""
@@ -549,6 +648,44 @@ def _extract_ah_live(raw: object) -> dict[str, dict]:
     return out
 
 
+def _normalize_ah_bucket(raw: object) -> dict | None:
+    if not isinstance(raw, dict):
+        return None
+    lowest = raw.get("lowest")
+    count = int(raw.get("count") or 0)
+    if isinstance(lowest, (int, float)) and float(lowest) > 0 and count > 0:
+        sec = raw.get("second_lowest")
+        return {
+            "lowest": float(lowest),
+            "second_lowest": (
+                float(sec) if isinstance(sec, (int, float)) and float(sec) > 0 else None
+            ),
+            "count": count,
+        }
+    return None
+
+
+def _extract_ah_pets(raw: object) -> dict[str, dict]:
+    if not isinstance(raw, dict):
+        return {}
+    pets = raw.get("pets")
+    if not isinstance(pets, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for k, v in pets.items():
+        if not isinstance(v, dict):
+            continue
+        any_b = _normalize_ah_bucket(v.get("any"))
+        if any_b is None:
+            continue
+        out[str(k)] = {
+            "any": any_b,
+            "lvl1": _normalize_ah_bucket(v.get("lvl1")),
+            "max": _normalize_ah_bucket(v.get("max")),
+        }
+    return out
+
+
 def _load_or_fetch_live_ah(
     cache_path: Path,
     ttl_seconds: int,
@@ -562,7 +699,12 @@ def _load_or_fetch_live_ah(
             age = ttl_seconds + 1
         if age < ttl_seconds:
             cached = _read_json_safe(cache_path)
-            if isinstance(cached, dict) and isinstance(cached.get("items"), dict):
+            if (
+                isinstance(cached, dict)
+                and isinstance(cached.get("items"), dict)
+                and int(cached.get("schema_version") or 0) >= AH_LIVE_SCHEMA_VERSION
+                and isinstance(cached.get("pets"), dict)
+            ):
                 return cached, False
 
     try:
@@ -577,7 +719,7 @@ def _load_or_fetch_live_ah(
         stale = _read_json_safe(cache_path)
         if isinstance(stale, dict) and isinstance(stale.get("items"), dict):
             return stale, True
-        return {"items": {}}, True
+        return {"items": {}, "pets": {}}, True
 
     _write_json_atomic(cache_path, snap)
     return snap, False
@@ -624,6 +766,7 @@ def load_market_prices(
     return MarketPrices(
         bazaar=_extract_bazaar_products(raw_bz),
         ah_live=_extract_ah_live(raw_ah_live),
+        ah_pets=_extract_ah_pets(raw_ah_live),
         ah_est=_extract_ah_lbin(raw_ah_est),
         stale_sources=stale_sources,
     )
