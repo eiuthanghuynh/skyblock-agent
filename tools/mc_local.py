@@ -14,7 +14,7 @@ import sb_ledger
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = ROOT / "profile" / "config.json"
 
-_MC_COLOR_RE = re.compile(r"§[0-9a-fk-orA-FK-OR]")
+_MC_COLOR_RE = re.compile(r"§[0-9a-fk-orA-FK-ORzZ]")
 _LOG_TIME_RE = re.compile(r"^\[(\d{2}):(\d{2}):(\d{2})\]")
 _CHAT_LINE_RE = re.compile(r"^\[(\d{2}):(\d{2}):(\d{2})\]\s+\[[^\]]+\]:\s+\[CHAT\]\s+(.*)$")
 _CHAT_REPEAT_RE = re.compile(r"^(.*?)(?:\s*\((\d+)\))?$")
@@ -29,7 +29,15 @@ _EXP_ADDON_RE = re.compile(r"^You claimed the (Chronomatron|Ultrasequencer) rewa
 _RIFT_INFUSION_RE = re.compile(r"^Your dimensional infusion has been consumed!$")
 _KING_TALKED_RE = re.compile(r"^You have met (\d+)/7 Kings\.")
 _FETCHUR_DONE_RE = re.compile(r"^\[NPC\]\s*Fetchur:\s*thanks\b", re.IGNORECASE)
-_PUZZLER_DONE_RE = re.compile(r"^\[NPC\]\s*Puzzler:.*\bsolved\b", re.IGNORECASE)
+_PUZZLER_DONE_RE = re.compile(
+    r"^(?:Puzzler gave you [\d,]+ Mithril Powder for solving the puzzle!|\[NPC\]\s*Puzzler:.*\bsolved\b)",
+    re.IGNORECASE,
+)
+_CROESUS_WINDOW_MS = 48 * 3600 * 1000
+
+
+def _now_ms() -> int:
+    return int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000)
 _SB_LEVEL_UP_RE = re.compile(r"^Level \d+\s*[-➡➜→>]+\s*\[(\d+)\]")
 _COLLECTION_UP_RE = re.compile(
     r"^COLLECTION LEVEL UP\s+(.+?)\s+([IVX\d]+)(?:\s*[-➜➡→>]+\s*([IVX\d]+))?$"
@@ -320,7 +328,13 @@ def backfill_logs(
     return result
 
 
-def read_skyhanni_snapshot(instance_dir: Path, uuid: str, profile_name: str) -> dict:
+def read_skyhanni_snapshot(
+    instance_dir: Path,
+    uuid: str,
+    profile_name: str,
+    *,
+    now_ms: int | None = None,
+) -> dict:
     """Read SkyHanni config/skyhanni/config.json profile storage read-only."""
     out = {
         "placed_minions": [],
@@ -330,6 +344,7 @@ def read_skyhanni_snapshot(instance_dir: Path, uuid: str, profile_name: str) -> 
         "powder_tracker": {},
         "experimentation": {},
         "stats": {},
+        "croesus_unopened": [],
         "errors": [],
     }
     cfg_path = Path(instance_dir) / "config" / "skyhanni" / "config.json"
@@ -414,6 +429,30 @@ def read_skyhanni_snapshot(instance_dir: Path, uuid: str, profile_name: str) -> 
     if isinstance(stats, dict):
         out["stats"] = dict(stats)
 
+    dungeons = prof.get("dungeons")
+    if isinstance(dungeons, dict) and isinstance(dungeons.get("runs"), list):
+        ref_ms = _now_ms() if now_ms is None else int(now_ms)
+        unopened: list[dict] = []
+        for run in dungeons["runs"]:
+            if not isinstance(run, dict):
+                continue
+            if str(run.get("openState") or "").upper() != "UNOPENED":
+                continue
+            rt = run.get("runTime")
+            if not isinstance(rt, (int, float)):
+                continue
+            age_ms = ref_ms - int(rt)
+            if 0 <= age_ms <= _CROESUS_WINDOW_MS:
+                unopened.append(
+                    {
+                        "floor": str(run.get("floor") or "?"),
+                        "run_time_ms": int(rt),
+                        "expires_in_sec": max(0, int((_CROESUS_WINDOW_MS - age_ms) / 1000)),
+                    }
+                )
+        unopened.sort(key=lambda r: r["expires_in_sec"])
+        out["croesus_unopened"] = unopened
+
     return out
 
 
@@ -440,8 +479,14 @@ def _read_skyblockapi_file(
     return dict(prof_obj) if isinstance(prof_obj, dict) else {}
 
 
-def read_skyblockapi_snapshot(instance_dir: Path, uuid: str, profile_name: str) -> dict:
-    """Read SkyBlockAPI JSONs (effects, personal_compactor, crystal_data, community_center, currency)."""
+def read_skyblockapi_snapshot(
+    instance_dir: Path,
+    uuid: str,
+    profile_name: str,
+    *,
+    now_ms: int | None = None,
+) -> dict:
+    """Read SkyBlockAPI JSONs (effects, personal_compactor, crystal_data, community_center, currency, forge)."""
     sbapi_dir = Path(instance_dir) / "config" / "skyblockapi"
     errors: list[str] = []
 
@@ -450,7 +495,37 @@ def read_skyblockapi_snapshot(instance_dir: Path, uuid: str, profile_name: str) 
     crystal_raw = _read_skyblockapi_file(sbapi_dir, "crystal_data.json", uuid, profile_name, errors)
     crystals = crystal_raw.get("crystals") if isinstance(crystal_raw.get("crystals"), dict) else crystal_raw
     community_center = _read_skyblockapi_file(sbapi_dir, "community_center.json", uuid, None, errors)
+    if isinstance(community_center, dict) and isinstance(community_center.get("bitsAvailable"), dict):
+        bits_map = community_center["bitsAvailable"]
+        val = _lookup_profile_key(bits_map, profile_name)
+        community_center = dict(community_center)
+        community_center["bitsAvailable"] = int(val) if isinstance(val, (int, float)) else 0
     local_currency = _read_skyblockapi_file(sbapi_dir, "currency.json", uuid, profile_name, errors)
+
+    forge_raw = _read_skyblockapi_file(sbapi_dir, "forge.json", uuid, profile_name, errors)
+    ref_ms = _now_ms() if now_ms is None else int(now_ms)
+    local_forge: list[dict] = []
+    if isinstance(forge_raw, dict):
+        for slot_key, entry in forge_raw.items():
+            if not isinstance(entry, dict):
+                continue
+            raw_id = str(entry.get("skyBlockId") or "").strip()
+            if not raw_id:
+                continue
+            item_id = raw_id.removeprefix("item:").upper()
+            expiry_ms = int(entry.get("expiryTime") or 0)
+            remaining_sec = max(0, int((expiry_ms - ref_ms) / 1000)) if expiry_ms > 0 else 0
+            ready = expiry_ms > 0 and expiry_ms <= ref_ms
+            local_forge.append(
+                {
+                    "slot": str(slot_key),
+                    "item_id": item_id,
+                    "expiry_ms": expiry_ms,
+                    "ready": ready,
+                    "remaining_sec": remaining_sec,
+                }
+            )
+        local_forge.sort(key=lambda s: (int(s["slot"]) if s["slot"].isdigit() else 999, s["slot"]))
 
     return {
         "effects": effects,
@@ -458,6 +533,7 @@ def read_skyblockapi_snapshot(instance_dir: Path, uuid: str, profile_name: str) 
         "crystals": crystals if isinstance(crystals, dict) else {},
         "community_center": community_center,
         "local_currency": local_currency,
+        "local_forge": local_forge,
         "errors": errors,
     }
 
@@ -537,12 +613,14 @@ def _read_skyocean_chests_with_errors(
         if not isinstance(entry, dict):
             continue
         stack = entry.get("item_stack")
-        if not isinstance(stack, dict):
+        if not isinstance(stack, dict) or not stack:
             continue
         comps = stack.get("components") if isinstance(stack.get("components"), dict) else {}
         custom_data = comps.get("minecraft:custom_data") if isinstance(comps.get("minecraft:custom_data"), dict) else {}
-        mc_id = str(stack.get("id") or "")
-        sb_id = str(custom_data.get("id") or mc_id)
+        mc_id = str(stack.get("id") or "").strip()
+        sb_id = str(custom_data.get("id") or mc_id).strip()
+        if not sb_id or mc_id == "minecraft:air":
+            continue
         name = _extract_mc_text_component(comps.get("minecraft:custom_name")).strip()
         if not name:
             name = mc_id.removeprefix("minecraft:").replace("_", " ").title()
@@ -565,21 +643,69 @@ def read_skyocean_chests(instance_dir: Path, uuid: str, profile_name: str) -> li
     return items
 
 
+def read_marketguard_snapshot(instance_dir: Path, profile_id: str) -> dict:
+    """Read MarketGuard config/scamscreener_marketguard/profit_tracker.json read-only."""
+    out = {
+        "bazaar_all_time_profit": 0.0,
+        "ah_all_time_profit": 0.0,
+        "pending_bazaar_orders": [],
+        "pending_auction_listings": [],
+        "errors": [],
+    }
+    if not str(profile_id or "").strip():
+        return out
+    mg_path = Path(instance_dir) / "config" / "scamscreener_marketguard" / "profit_tracker.json"
+    data, err = _read_json_readonly(mg_path)
+    if err:
+        out["errors"].append(f"marketguard/{err}")
+        return out
+    if not isinstance(data, dict):
+        return out
+    profiles = data.get("profiles")
+    prof = _lookup_uuid_key(profiles, profile_id)
+    if not isinstance(prof, dict):
+        return out
+
+    out["bazaar_all_time_profit"] = float(prof.get("bazaarAllTimeProfit") or 0.0)
+    out["ah_all_time_profit"] = float(prof.get("auctionHouseAllTimeProfit") or 0.0)
+    raw_bz = prof.get("pendingBazaarOrders")
+    if isinstance(raw_bz, list):
+        out["pending_bazaar_orders"] = [
+            {
+                "kind": str(o.get("kind") or "").upper(),
+                "itemId": str(o.get("itemId") or ""),
+                "itemName": str(o.get("itemName") or o.get("itemId") or "Unknown"),
+                "quantity": int(o.get("quantity") or 0),
+                "quotedTotalCoins": float(o.get("quotedTotalCoins") or 0.0),
+            }
+            for o in raw_bz
+            if isinstance(o, dict) and not o.get("filled")
+        ]
+    raw_ah = prof.get("pendingAuctionListings")
+    if isinstance(raw_ah, list):
+        out["pending_auction_listings"] = [dict(a) for a in raw_ah if isinstance(a, dict)]
+    return out
+
+
 def read_all_local_snapshots(
     instance_dir: Path,
     uuid: str,
     profile_name: str,
     conn: sqlite3.Connection | None = None,
+    *,
+    profile_id: str = "",
+    now_ms: int | None = None,
 ) -> dict:
-    """Merge SkyHanni, SkyBlockAPI, SkyOcean chest counts, and ledger kings_met."""
-    sh = read_skyhanni_snapshot(instance_dir, uuid, profile_name)
-    sbapi = read_skyblockapi_snapshot(instance_dir, uuid, profile_name)
+    """Merge SkyHanni, SkyBlockAPI, SkyOcean chests, MarketGuard, and ledger kings_met."""
+    sh = read_skyhanni_snapshot(instance_dir, uuid, profile_name, now_ms=now_ms)
+    sbapi = read_skyblockapi_snapshot(instance_dir, uuid, profile_name, now_ms=now_ms)
     chests, chest_errors = _read_skyocean_chests_with_errors(instance_dir, uuid, profile_name)
+    mg = read_marketguard_snapshot(instance_dir, profile_id)
 
     ledger_kings = sb_ledger.get_kings_met(conn, profile_name) if conn is not None else 0
     kings_met = max(len(sh.get("kings_talked_to", [])), ledger_kings)
 
-    errors = [*sh.get("errors", []), *sbapi.get("errors", []), *chest_errors]
+    errors = [*sh.get("errors", []), *sbapi.get("errors", []), *chest_errors, *mg.get("errors", [])]
 
     return {
         "placed_minions": sh["placed_minions"],
@@ -590,11 +716,19 @@ def read_all_local_snapshots(
         "powder_tracker": sh["powder_tracker"],
         "experimentation": sh["experimentation"],
         "stats": sh["stats"],
+        "croesus_unopened": sh["croesus_unopened"],
         "effects": sbapi["effects"],
         "personal_compactor": sbapi["personal_compactor"],
         "crystals": sbapi["crystals"],
         "community_center": sbapi["community_center"],
         "local_currency": sbapi["local_currency"],
+        "local_forge": sbapi["local_forge"],
+        "marketguard": {
+            "bazaar_all_time_profit": mg["bazaar_all_time_profit"],
+            "ah_all_time_profit": mg["ah_all_time_profit"],
+            "pending_bazaar_orders": mg["pending_bazaar_orders"],
+            "pending_auction_listings": mg["pending_auction_listings"],
+        },
         "island_chests_count": len(chests),
         "island_chests_total_items": sum(int(c.get("count", 1)) for c in chests),
         "errors": errors,

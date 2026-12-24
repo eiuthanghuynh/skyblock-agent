@@ -738,6 +738,18 @@ def _format_local_mods_line(local_mods: dict, now_dt: datetime.datetime) -> str:
     bz = local_mods.get("bazaar_orders") or {}
     bz_buy = int(bz.get("buy_count", 0) or 0)
     bz_sell = int(bz.get("sell_count", 0) or 0)
+    if bz_buy == 0 and bz_sell == 0:
+        mg = local_mods.get("marketguard") or {}
+        for o in mg.get("pending_bazaar_orders") or []:
+            if not isinstance(o, dict):
+                continue
+            kind = str(o.get("kind") or "").upper()
+            if "BUY" in kind:
+                bz_buy += 1
+            elif "SELL" in kind:
+                bz_sell += 1
+    croesus_unopened = local_mods.get("croesus_unopened") or []
+    croesus_suffix = f" | Croesus: {len(croesus_unopened)} unopened" if croesus_unopened else ""
     chests_items = int(
         local_mods.get("island_chests_total_items")
         if local_mods.get("island_chests_total_items") is not None
@@ -759,7 +771,7 @@ def _format_local_mods_line(local_mods: dict, now_dt: datetime.datetime) -> str:
     )
     return (
         f"- **Local Mods:** Placed Minions {placed_minions} | Kings {kings_met}/7 | "
-        f"BZ Orders {bz_buy}/{bz_sell} | Island Chests {chests_items} items | {cookie_str}/{god_str}"
+        f"BZ Orders {bz_buy}/{bz_sell} | Island Chests {chests_items} items | {cookie_str}/{god_str}{croesus_suffix}"
     )
 
 
@@ -859,6 +871,13 @@ def render_state_md(
         )
         if kings_met < 7 and not has_king_talisman:
             gaps.append(f"**King Talisman ({kings_met}/7 Kings met):** Talk to remaining Kings in Dwarven Mines Royal Palace.")
+        croesus_unopened = local_mods.get("croesus_unopened") or []
+        if croesus_unopened:
+            floors = ", ".join(str(r.get("floor") or "?") for r in croesus_unopened[:5])
+            gaps.append(
+                f"**Croesus ({len(croesus_unopened)} unopened dungeon chest(s): {floors}):** "
+                f"Claim in Dungeon Hub before 48h expiry!"
+            )
 
     delta_block = "\n".join(deltas) if deltas else "_None_"
     mus_str = f"ON ({mus['items_count']} items, {fmt_num(mus['value'])} val)" if mus["enabled"] else "OFF"
@@ -915,7 +934,14 @@ def _sync_local_telemetry(
     try:
         if instance_dir is not None:
             bf = mc_local.backfill_logs(conn, instance_dir, default_profile=profile_name)
-            local_mods = mc_local.read_all_local_snapshots(instance_dir, uuid, profile_name, conn=conn)
+            profile_id = str(
+                ((detail or {}).get("meta") or {}).get("profile_id")
+                or cfg.get("profile_id")
+                or ""
+            )
+            local_mods = mc_local.read_all_local_snapshots(
+                instance_dir, uuid, profile_name, conn=conn, profile_id=profile_id
+            )
         else:
             bf = {"files_scanned": 0, "events_added": 0, "errors": ["mc_instance_dir not configured"]}
             local_mods = None

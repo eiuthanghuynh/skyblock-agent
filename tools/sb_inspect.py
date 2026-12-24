@@ -367,7 +367,8 @@ def show_history(_d, flt, days: int = 7):
 
 
 def show_local(_d, flt):
-    _, profile_name, uuid, instance_dir = _load_config()
+    cfg, profile_name, uuid, instance_dir = _load_config()
+    profile_id = str(cfg.get("profile_id") or "").strip()
     pid = sb_watch.read_pid_file(PID_PATH)
     if pid is not None and sb_watch.is_pid_running(pid):
         watcher_status = f"RUNNING (PID {pid})"
@@ -384,7 +385,9 @@ def show_local(_d, flt):
             print(f"Watcher: {watcher_status} | Last heartbeat (UTC): {heartbeat}")
             print("Local mods unavailable: mc_instance_dir is not configured or missing.")
             return
-        snap = mc_local.read_all_local_snapshots(instance_dir, uuid, profile_name, conn=conn)
+        snap = mc_local.read_all_local_snapshots(
+            instance_dir, uuid, profile_name, conn=conn, profile_id=profile_id
+        )
     finally:
         conn.close()
 
@@ -486,8 +489,46 @@ def show_local(_d, flt):
     cc = snap.get("community_center") or {}
     if cc:
         bits_avail = cc.get("bitsAvailable")
-        bits_str = bits_avail if bits_avail else 0
+        if isinstance(bits_avail, dict):
+            bits_val = bits_avail.get(profile_name, 0)
+            bits_str = int(bits_val) if isinstance(bits_val, (int, float)) else 0
+        else:
+            bits_str = bits_avail if bits_avail else 0
         print(f"Community Center: Rank={cc.get('rank', 'N/A')} | Gems={cc.get('gems', 0)} | BitsAvail={bits_str}")
+
+    # Local Forge (SkyBlockAPI offline-live)
+    local_forge = snap.get("local_forge") or []
+    if local_forge:
+        ready_cnt = sum(1 for s in local_forge if s.get("ready"))
+        print(f"Local Forge (SkyBlockAPI): {len(local_forge)} active ({ready_cnt} ready)")
+        for s in local_forge:
+            st = "READY" if s.get("ready") else f"{_fmt_duration(s.get('remaining_sec', 0))} left"
+            print(f"  - Slot {s.get('slot')}: {s.get('item_id')} ({st})")
+
+    # Croesus Unopened (<48h)
+    croesus = snap.get("croesus_unopened") or []
+    if croesus:
+        print(f"Croesus Unopened (<48h): {len(croesus)} chest(s) waiting!")
+        for r in croesus:
+            print(f"  - {r.get('floor')}: expires in ~{_fmt_duration(r.get('expires_in_sec', 0))}")
+
+    # MarketGuard pending orders & profit
+    mg = snap.get("marketguard") or {}
+    mg_bz = mg.get("pending_bazaar_orders") or []
+    mg_ah = mg.get("pending_auction_listings") or []
+    mg_bz_prof = float(mg.get("bazaar_all_time_profit") or 0.0)
+    mg_ah_prof = float(mg.get("ah_all_time_profit") or 0.0)
+    if mg_bz or mg_ah or mg_bz_prof or mg_ah_prof:
+        print(
+            f"MarketGuard: Pending BZ={len(mg_bz)} | Pending AH={len(mg_ah)} | "
+            f"All-Time Profit BZ={_fmt_signed_num(mg_bz_prof)} / AH={_fmt_signed_num(mg_ah_prof)}"
+        )
+        for o in mg_bz[:10]:
+            if match_filter(f"{o.get('kind', '')} {o.get('itemName', '')}", flt):
+                print(
+                    f"  - [{o.get('kind')}] {o.get('itemName')} x{o.get('quantity', 0)} "
+                    f"(~{fmt_num(o.get('quotedTotalCoins'))})"
+                )
     curr = snap.get("local_currency") or {}
     if curr:
         print(
@@ -505,7 +546,8 @@ def show_local(_d, flt):
 
 
 def show_island_chests(_d, flt):
-    _, profile_name, uuid, instance_dir = _load_config()
+    cfg, profile_name, uuid, instance_dir = _load_config()
+    profile_id = str(cfg.get("profile_id") or "").strip()
     if instance_dir is None or not instance_dir.is_dir():
         print(f"=== Island Chests ({profile_name}) ===")
         print("SkyOcean chests unavailable: mc_instance_dir is not configured or missing.")

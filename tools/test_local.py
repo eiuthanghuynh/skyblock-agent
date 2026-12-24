@@ -1114,6 +1114,201 @@ class TestInspectOffline(unittest.TestCase):
         self.assertIn("Wheat Minion VII", chests_filtered)
         self.assertNotIn("Enchanted Emerald", chests_filtered)
 
+    def test_modpack_602_puzzler_empty_chests_forge_croesus_marketguard_and_bits(self):
+        # 1. Real Hypixel Puzzler chat line
+        lines = [
+            "[00:21:01] [Render thread/INFO]: [CHAT] Puzzler gave you 2,500 Mithril Powder for solving the puzzle!",
+        ]
+        events, _ = mc_local.parse_chat_lines(
+            lines,
+            base_local_date=datetime.date(2026, 12, 24),
+            source_file="latest.log",
+            default_profile="Banana",
+            local_tz=datetime.timezone(datetime.timedelta(hours=7)),
+        )
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event_type"], "puzzler_done")
+
+        # 2. SkyOcean chests with empty {} slots and minecraft:air filtered out
+        with tempfile.TemporaryDirectory() as td:
+            inst = Path(td)
+            uuid_dashless = "00000000000040008000000000000001"
+            uuid_dashed = "00000000-0000-4000-8000-000000000001"
+            profile_id = "11111111-1111-4111-8111-111111111111"
+            chests_p = inst / "config" / "skyocean" / "data" / uuid_dashed / "Banana" / "chests.json"
+            chests_p.parent.mkdir(parents=True, exist_ok=True)
+            chests_p.write_text(
+                json.dumps(
+                    {
+                        "@skyocean:version": 0,
+                        "@skyocean:data": [
+                            {"item_stack": {}, "slot": 0, "pos": [2, 101, 5]},
+                            {"item_stack": {"id": "minecraft:air", "count": 1}, "slot": 1, "pos": [2, 101, 5]},
+                            {
+                                "item_stack": {
+                                    "id": "minecraft:emerald",
+                                    "count": 16,
+                                    "components": {
+                                        "minecraft:custom_name": {"text": "Enchanted Emerald"},
+                                        "minecraft:custom_data": {"id": "ENCHANTED_EMERALD"},
+                                    },
+                                },
+                                "slot": 2,
+                                "pos": [2, 101, 5],
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            chests = mc_local.read_skyocean_chests(inst, uuid_dashless, "Banana")
+            self.assertEqual(len(chests), 1)
+            self.assertEqual(chests[0]["id"], "ENCHANTED_EMERALD")
+            self.assertEqual(chests[0]["count"], 16)
+
+            # 3. SkyBlockAPI forge.json + dict bitsAvailable
+            now_ms = 1_798_050_000_000
+            sbapi = inst / "config" / "skyblockapi"
+            sbapi.mkdir(parents=True, exist_ok=True)
+            (sbapi / "forge.json").write_text(
+                json.dumps(
+                    {
+                        "@skyblockapi:version": 1,
+                        "@skyblockapi:data": {
+                            uuid_dashed: {
+                                "Banana": {
+                                    "2": {"skyBlockId": "item:refined_mithril", "expiryTime": now_ms + 3600_000},
+                                    "1": {"skyBlockId": "item:refined_diamond", "expiryTime": now_ms - 10_000},
+                                }
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (sbapi / "community_center.json").write_text(
+                json.dumps(
+                    {
+                        "@skyblockapi:version": 0,
+                        "@skyblockapi:data": {
+                            uuid_dashed: {"rank": "new_player", "gems": 75, "bitsAvailable": {"Banana": 4800}}
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sb_snap = mc_local.read_skyblockapi_snapshot(inst, uuid_dashless, "Banana", now_ms=now_ms)
+            self.assertEqual(sb_snap["community_center"]["bitsAvailable"], 4800)
+            self.assertEqual(len(sb_snap["local_forge"]), 2)
+            self.assertEqual(sb_snap["local_forge"][0]["slot"], "1")
+            self.assertEqual(sb_snap["local_forge"][0]["item_id"], "REFINED_DIAMOND")
+            self.assertTrue(sb_snap["local_forge"][0]["ready"])
+            self.assertEqual(sb_snap["local_forge"][1]["slot"], "2")
+            self.assertFalse(sb_snap["local_forge"][1]["ready"])
+            self.assertEqual(sb_snap["local_forge"][1]["remaining_sec"], 3600)
+
+            # 4. SkyHanni Croesus unopened <48h filtering
+            sh_p = inst / "config" / "skyhanni" / "config.json"
+            sh_p.parent.mkdir(parents=True, exist_ok=True)
+            sh_p.write_text(
+                json.dumps(
+                    {
+                        "storage": {
+                            "players": {
+                                uuid_dashed: {
+                                    "profiles": {
+                                        "banana": {
+                                            "dungeons": {
+                                                "runs": [
+                                                    {"runTime": now_ms - 10 * 3600_000, "floor": "F6", "openState": "UNOPENED"},
+                                                    {"runTime": now_ms - 50 * 3600_000, "floor": "F5", "openState": "UNOPENED"},
+                                                    {"runTime": now_ms - 1 * 3600_000, "floor": "F5", "openState": "OPENED"},
+                                                    {"runTime": now_ms + 3600_000, "floor": "F4", "openState": "UNOPENED"},
+                                                ]
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            sh_snap = mc_local.read_skyhanni_snapshot(inst, uuid_dashless, "Banana", now_ms=now_ms)
+            self.assertEqual(len(sh_snap["croesus_unopened"]), 1)
+            self.assertEqual(sh_snap["croesus_unopened"][0]["floor"], "F6")
+            self.assertEqual(sh_snap["croesus_unopened"][0]["expires_in_sec"], 38 * 3600)
+
+            # 5. MarketGuard profit_tracker.json
+            mg_p = inst / "config" / "scamscreener_marketguard" / "profit_tracker.json"
+            mg_p.parent.mkdir(parents=True, exist_ok=True)
+            mg_p.write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 5,
+                        "profiles": {
+                            profile_id: {
+                                "bazaarAllTimeProfit": 89_500_000.0,
+                                "auctionHouseAllTimeProfit": -200_000.0,
+                                "pendingBazaarOrders": [
+                                    {"kind": "BUY_ORDER", "itemId": "HOT_POTATO_BOOK", "itemName": "Hot Potato Book", "quantity": 10, "quotedTotalCoins": 375_000.0, "filled": False},
+                                    {"kind": "SELL_OFFER", "itemId": "COAL", "itemName": "Coal", "quantity": 64, "quotedTotalCoins": 1_000.0, "filled": True},
+                                ],
+                                "pendingAuctionListings": [],
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            mg_snap = mc_local.read_marketguard_snapshot(inst, profile_id)
+            self.assertEqual(mg_snap["bazaar_all_time_profit"], 89_500_000.0)
+            self.assertEqual(len(mg_snap["pending_bazaar_orders"]), 1)
+            self.assertEqual(mg_snap["pending_bazaar_orders"][0]["itemName"], "Hot Potato Book")
+
+            # Merged snapshot + show_local rendering
+            merged = mc_local.read_all_local_snapshots(
+                inst, uuid_dashless, "Banana", profile_id=profile_id, now_ms=now_ms
+            )
+            self.assertEqual(merged["island_chests_count"], 1)
+            self.assertEqual(merged["island_chests_total_items"], 16)
+            self.assertEqual(len(merged["local_forge"]), 2)
+            self.assertEqual(len(merged["croesus_unopened"]), 1)
+            self.assertEqual(len(merged["marketguard"]["pending_bazaar_orders"]), 1)
+
+            cfg_p = inst / "config.json"
+            cfg_p.write_text(
+                json.dumps(
+                    {
+                        "ign": "TestPlayer",
+                        "uuid": uuid_dashless,
+                        "profile_id": profile_id,
+                        "profile_name": "Banana",
+                        "mc_instance_dir": str(inst),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with (
+                mock.patch.object(sb_inspect, "CONFIG_PATH", cfg_p),
+                mock.patch.object(sb_inspect, "DB_PATH", inst / "ledger.db"),
+                mock.patch.object(sb_inspect, "PID_PATH", inst / "watcher.pid"),
+                mock.patch.object(mc_local, "_now_ms", return_value=now_ms),
+                contextlib.redirect_stdout(buf),
+            ):
+                sb_inspect.show_local(None, None)
+            out = buf.getvalue()
+            self.assertIn("Local Forge (SkyBlockAPI)", out)
+            self.assertIn("REFINED_DIAMOND", out)
+            self.assertIn("READY", out)
+            self.assertIn("Croesus Unopened (<48h)", out)
+            self.assertIn("F6", out)
+            self.assertIn("MarketGuard", out)
+            self.assertIn("Hot Potato Book", out)
+            self.assertIn("BitsAvail=4800", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

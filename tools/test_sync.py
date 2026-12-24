@@ -547,6 +547,44 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_render_state_md_croesus_flag_and_marketguard_bz_fallback(self):
+        now = datetime.datetime(2026, 12, 24, 1, 0, tzinfo=datetime.timezone(datetime.timedelta(hours=7)))
+        uuid = "00000000000040008000000000000001"
+        profile_obj = {
+            "profile_id": "11111111111141118111111111111111",
+            "cute_name": "Banana",
+            "members": {uuid: {"currencies": {"coin_purse": 100.0}, "leveling": {"experience": 1000}}},
+        }
+        detail = sb_sync.build_profile_detail("TestPlayer", uuid, profile_obj, None, None, {}, {}, now_dt=now)
+        local_mods = {
+            "placed_minions": [{"name": "Redstone Minion 7", "pos": "1:100:2"}],
+            "kings_met": 7,
+            "bazaar_orders": {"buy_count": 0, "sell_count": 0},
+            "marketguard": {
+                "pending_bazaar_orders": [
+                    {"kind": "BUY_ORDER", "itemName": "Hot Potato Book", "quantity": 5},
+                    {"kind": "SELL_OFFER", "itemName": "Enchanted Coal", "quantity": 10},
+                ],
+                "pending_auction_listings": [],
+            },
+            "croesus_unopened": [
+                {"floor": "F6", "run_time_ms": 1, "expires_in_sec": 36000},
+                {"floor": "F5", "run_time_ms": 2, "expires_in_sec": 18000},
+            ],
+            "island_chests_total_items": 100,
+            "effects": {},
+        }
+        md = sb_sync.render_state_md(detail, now_dt=now, local_mods=local_mods)
+        self.assertIn("BZ Orders 1/1", md)
+        self.assertIn("Croesus: 2 unopened", md)
+        self.assertIn("Croesus", md)
+        self.assertIn("2 unopened dungeon chest(s)", md)
+
+        # When croesus_unopened is empty, no Croesus flag or suffix appears
+        local_mods_clean = dict(local_mods, croesus_unopened=[])
+        md_clean = sb_sync.render_state_md(detail, now_dt=now, local_mods=local_mods_clean)
+        self.assertNotIn("Croesus", md_clean)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
