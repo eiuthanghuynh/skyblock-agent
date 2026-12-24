@@ -485,26 +485,41 @@ def cmd_pet(args):
 
 
 class _WikiHTMLParser(HTMLParser):
-    """Stdlib HTML-to-text converter preserving tables as pipe rows and stripping CSS/JS/navboxes."""
+    """Stdlib HTML-to-text converter preserving tables (including nested) and stripping CSS/JS/navboxes."""
 
     _SKIP_TAGS = frozenset({"style", "script", "noscript"})
+    _VOID_TAGS = frozenset(
+        {
+            "area",
+            "base",
+            "br",
+            "col",
+            "embed",
+            "hr",
+            "img",
+            "input",
+            "link",
+            "meta",
+            "param",
+            "source",
+            "track",
+            "wbr",
+        }
+    )
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._skip_depth = 0
-        self._skip_stack: list[str] = []
         self._chunks: list[str] = []
-        self._in_row = False
-        self._row_cells: list[str] = []
-        self._cell_buf: list[str] | None = None
+        self._row_stack: list[dict] = []
 
     def _is_skipped_attr(self, tag: str, attrs: list[tuple[str, str | None]]) -> bool:
         attr_map = {k.lower(): (v or "") for k, v in attrs}
-        cls = attr_map.get("class", "").lower()
-        if tag == "sup" and "reference" in cls:
+        cls_tokens = set(attr_map.get("class", "").lower().split())
+        if tag == "sup" and "reference" in cls_tokens:
             return True
-        if tag in ("div", "table", "aside") and any(
-            tok in cls for tok in ("navbox", "mw-editsection", "toc", "noprint")
+        if tag in ("div", "table", "aside") and bool(
+            cls_tokens & {"navbox", "mw-editsection", "toc", "noprint"}
         ):
             return True
         return False
@@ -512,42 +527,48 @@ class _WikiHTMLParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
         if self._skip_depth > 0:
-            if t not in ("br", "img", "hr", "input", "meta", "link"):
+            if t not in self._VOID_TAGS:
                 self._skip_depth += 1
             return
         if t in self._SKIP_TAGS or self._is_skipped_attr(t, attrs):
-            self._skip_depth = 1
+            if t not in self._VOID_TAGS:
+                self._skip_depth = 1
             return
         if t == "tr":
-            self._in_row = True
-            self._row_cells = []
-            self._cell_buf = None
-        elif t in ("th", "td") and self._in_row:
-            self._cell_buf = []
+            self._row_stack.append({"cells": [], "cell_buf": None})
+        elif t in ("th", "td") and self._row_stack:
+            self._row_stack[-1]["cell_buf"] = []
         elif t == "li":
             self._emit("\n- ")
         elif t in ("br", "p", "h1", "h2", "h3", "h4", "h5", "h6", "div"):
-            self._emit("\n")
+            self._emit("\n" if not self._row_stack else " ")
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
         if self._skip_depth > 0:
-            if t not in ("br", "img", "hr", "input", "meta", "link"):
+            if t not in self._VOID_TAGS:
                 self._skip_depth -= 1
             return
-        if t in ("th", "td") and self._in_row and self._cell_buf is not None:
-            cell_txt = re.sub(r"\s+", " ", "".join(self._cell_buf)).strip()
-            if cell_txt:
-                self._row_cells.append(cell_txt)
-            self._cell_buf = None
-        elif t == "tr" and self._in_row:
-            if self._row_cells:
-                self._chunks.append("\n" + " | ".join(self._row_cells) + "\n")
-            self._in_row = False
-            self._row_cells = []
-            self._cell_buf = None
+        if t in ("th", "td") and self._row_stack:
+            top = self._row_stack[-1]
+            if top["cell_buf"] is not None:
+                cell_txt = re.sub(r"\s+", " ", "".join(top["cell_buf"])).strip()
+                if cell_txt:
+                    top["cells"].append(cell_txt)
+                top["cell_buf"] = None
+        elif t == "tr" and self._row_stack:
+            row = self._row_stack.pop()
+            if row["cell_buf"] is not None:
+                cell_txt = re.sub(r"\s+", " ", "".join(row["cell_buf"])).strip()
+                if cell_txt:
+                    row["cells"].append(cell_txt)
+            if row["cells"]:
+                if self._row_stack:
+                    self._emit(" " + " / ".join(row["cells"]) + " ")
+                else:
+                    self._chunks.append("\n" + " | ".join(row["cells"]) + "\n")
         elif t in ("p", "h1", "h2", "h3", "h4", "h5", "h6"):
-            self._emit("\n")
+            self._emit("\n" if not self._row_stack else " ")
 
     def handle_data(self, data: str) -> None:
         if self._skip_depth > 0 or not data:
@@ -555,8 +576,8 @@ class _WikiHTMLParser(HTMLParser):
         self._emit(data)
 
     def _emit(self, text: str) -> None:
-        if self._cell_buf is not None:
-            self._cell_buf.append(text)
+        if self._row_stack and self._row_stack[-1]["cell_buf"] is not None:
+            self._row_stack[-1]["cell_buf"].append(text)
         else:
             self._chunks.append(text)
 

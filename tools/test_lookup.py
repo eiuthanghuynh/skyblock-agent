@@ -139,6 +139,36 @@ class TestLookup(unittest.TestCase):
         self.assertIn("Quick Forge | 20 | -30% Forge Time", cleaned)
         self.assertIn("- Costs Mithril Powder", cleaned)
 
+    def test_clean_wiki_html_nested_tables_and_void_tags_in_skipped_navbox(self):
+        nested_html = """
+        <div class="mw-parser-output">
+          <table class="wikitable">
+            <tr>
+              <th>0.24.3</th>
+              <td>Reworked perks: <table><tr><td>Yeti Fury</td><td>+100 DMG</td></tr></table> Done.</td>
+            </tr>
+            <tr>
+              <th>0.27.3</th>
+              <td>Drop chance increased.</td>
+            </tr>
+          </table>
+          <div class="navbox">
+            <table><colgroup><col class="w1"><col class="w2"></colgroup><tr><td>Hidden Nav</td></tr></table>
+          </div>
+          <p>After Navbox Visible Text</p>
+        </div>
+        """
+        cleaned = sb_lookup.clean_wiki_html(nested_html)
+        self.assertNotIn("Hidden Nav", cleaned)
+        self.assertIn("After Navbox Visible Text", cleaned)
+        rows = sb_lookup.parse_wiki_history_rows(nested_html)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0][0], "0.24.3")
+        self.assertIn("Reworked perks:", rows[0][1])
+        self.assertIn("Yeti Fury", rows[0][1])
+        self.assertIn("Done.", rows[0][1])
+        self.assertEqual(rows[1], ("0.27.3", "Drop chance increased."))
+
     def test_parse_wiki_history_rows_extracts_entries_and_flags_recent_reworks(self):
         html = """
         <div class="mw-parser-output">
