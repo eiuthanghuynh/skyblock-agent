@@ -3,6 +3,7 @@
 
 import argparse
 import datetime
+import hashlib
 import html as html_mod
 from html.parser import HTMLParser
 import json
@@ -26,6 +27,34 @@ import mc_local  # noqa: E402
 import sb_prices  # noqa: E402
 
 CACHE_DIR = ROOT / "tools" / ".cache"
+WIKI_CACHE_DIR = CACHE_DIR / "wiki"
+WIKI_CACHE_TTL_SECONDS = 7 * 86400
+WIKI_SKIP_SECTIONS = frozenset(
+    {
+        "history",
+        "navigation",
+        "gallery",
+        "references",
+        "external links",
+        "see also",
+        "contents",
+    }
+)
+_WIKI_NON_ARTICLE_NAMESPACES = frozenset(
+    {
+        "file",
+        "image",
+        "category",
+        "special",
+        "template",
+        "help",
+        "user",
+        "talk",
+        "module",
+        "mediawiki",
+        "hypixel_skyblock_wiki",
+    }
+)
 UA = "SkyblockAgent/2.0 (local personal CLI)"
 WIKI_API = "https://hypixelskyblock.minecraft.wiki/api.php"
 NEU_RAW = "https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/master/items"
@@ -484,8 +513,12 @@ def cmd_pet(args):
     )
 
 
+def _normalize_wiki_title(title: str) -> str:
+    return " ".join(html_mod.unescape(str(title or "")).replace("_", " ").split()).lower()
+
+
 class _WikiHTMLParser(HTMLParser):
-    """Stdlib HTML-to-text converter preserving tables (including nested) and stripping CSS/JS/navboxes."""
+    """Stdlib HTML-to-text converter preserving tables (including nested), sections, and body links."""
 
     _SKIP_TAGS = frozenset({"style", "script", "noscript"})
     _VOID_TAGS = frozenset(
@@ -507,22 +540,78 @@ class _WikiHTMLParser(HTMLParser):
         }
     )
 
-    def __init__(self) -> None:
+    def __init__(self, *, track_sections: bool = False, page_title: str = "") -> None:
         super().__init__(convert_charrefs=True)
         self._skip_depth = 0
         self._chunks: list[str] = []
         self._row_stack: list[dict] = []
+        self._track_sections = track_sections
+        self._page_title_norm = _normalize_wiki_title(page_title) if page_title else ""
+        self._in_h2 = False
+        self._h2_buf: list[str] = []
+        self._current_title = "Intro"
+        self._current_links: list[str] = []
+        self._current_links_seen: set[str] = set()
+        self._sections: list[dict] = []
+        self._all_links: list[str] = []
+        self._all_links_seen: set[str] = set()
 
     def _is_skipped_attr(self, tag: str, attrs: list[tuple[str, str | None]]) -> bool:
         attr_map = {k.lower(): (v or "") for k, v in attrs}
-        cls_tokens = set(attr_map.get("class", "").lower().split())
-        if tag == "sup" and "reference" in cls_tokens:
+        if attr_map.get("id", "").lower() == "toc":
             return True
-        if tag in ("div", "table", "aside") and bool(
+        cls_tokens = set(attr_map.get("class", "").lower().split())
+        if "reference" in cls_tokens:
+            return True
+        if tag in ("div", "table", "aside", "span", "nav") and bool(
             cls_tokens & {"navbox", "mw-editsection", "toc", "noprint"}
         ):
             return True
         return False
+
+    def _extract_wiki_link_title(self, href: str) -> str | None:
+        if not href:
+            return None
+        parsed = urllib.parse.urlparse(href.strip())
+        if parsed.scheme and parsed.netloc.lower() != "hypixelskyblock.minecraft.wiki":
+            return None
+        path = parsed.path or ""
+        if not path.startswith("/w/"):
+            return None
+        slug = path[3:]
+        if not slug or slug.startswith("index.php"):
+            return None
+        decoded = " ".join(urllib.parse.unquote(slug).replace("_", " ").split())
+        if not decoded:
+            return None
+        if ":" in decoded:
+            ns = decoded.split(":", 1)[0].strip().replace(" ", "_").lower()
+            if ns in _WIKI_NON_ARTICLE_NAMESPACES or ns.endswith("_talk"):
+                return None
+        if self._page_title_norm and _normalize_wiki_title(decoded) == self._page_title_norm:
+            return None
+        return decoded
+
+    def _flush_section(self) -> None:
+        text = self._render_chunks(self._chunks)
+        self._chunks = []
+        self._row_stack = []
+        if (
+            self._current_title == "Intro"
+            and not self._sections
+            and not text
+            and not self._current_links
+        ):
+            return
+        self._sections.append(
+            {
+                "title": self._current_title,
+                "text": text,
+                "links": self._current_links,
+            }
+        )
+        self._current_links = []
+        self._current_links_seen = set()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
@@ -533,6 +622,27 @@ class _WikiHTMLParser(HTMLParser):
         if t in self._SKIP_TAGS or self._is_skipped_attr(t, attrs):
             if t not in self._VOID_TAGS:
                 self._skip_depth = 1
+            return
+        if self._track_sections and t == "h2":
+            self._flush_section()
+            self._in_h2 = True
+            self._h2_buf = []
+            return
+        if self._track_sections and t == "a":
+            href = ""
+            for k, v in attrs:
+                if k.lower() == "href":
+                    href = v or ""
+                    break
+            target_title = self._extract_wiki_link_title(href)
+            if target_title:
+                norm = _normalize_wiki_title(target_title)
+                if norm not in self._current_links_seen:
+                    self._current_links_seen.add(norm)
+                    self._current_links.append(target_title)
+                if norm not in self._all_links_seen:
+                    self._all_links_seen.add(norm)
+                    self._all_links.append(target_title)
             return
         if t == "tr":
             self._row_stack.append({"cells": [], "cell_buf": None})
@@ -548,6 +658,12 @@ class _WikiHTMLParser(HTMLParser):
         if self._skip_depth > 0:
             if t not in self._VOID_TAGS:
                 self._skip_depth -= 1
+            return
+        if self._track_sections and t == "h2" and self._in_h2:
+            self._in_h2 = False
+            title = re.sub(r"\s+", " ", html_mod.unescape("".join(self._h2_buf))).strip()
+            self._h2_buf = []
+            self._current_title = title or "Section"
             return
         if t in ("th", "td") and self._row_stack:
             top = self._row_stack[-1]
@@ -573,6 +689,9 @@ class _WikiHTMLParser(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self._skip_depth > 0 or not data:
             return
+        if self._in_h2:
+            self._h2_buf.append(data)
+            return
         self._emit(data)
 
     def _emit(self, text: str) -> None:
@@ -581,8 +700,9 @@ class _WikiHTMLParser(HTMLParser):
         else:
             self._chunks.append(text)
 
-    def get_text(self) -> str:
-        raw = html_mod.unescape("".join(self._chunks))
+    @staticmethod
+    def _render_chunks(chunks: list[str]) -> str:
+        raw = html_mod.unescape("".join(chunks))
         lines = [re.sub(r"[ \t]+", " ", ln).strip() for ln in raw.splitlines()]
         out: list[str] = []
         prev_blank = False
@@ -596,6 +716,14 @@ class _WikiHTMLParser(HTMLParser):
                 prev_blank = False
         return "\n".join(out).strip()
 
+    def get_text(self) -> str:
+        return self._render_chunks(self._chunks)
+
+    def get_sections(self) -> tuple[list[dict], list[str]]:
+        if self._track_sections:
+            self._flush_section()
+        return self._sections, self._all_links
+
 
 def clean_wiki_html(html_text: str) -> str:
     """Convert MediaWiki rendered HTML into compact plain text preserving tables and lists."""
@@ -603,6 +731,14 @@ def clean_wiki_html(html_text: str) -> str:
     parser.feed(html_text or "")
     parser.close()
     return parser.get_text()
+
+
+def parse_wiki_sections(html_text: str, page_title: str = "") -> tuple[list[dict], list[str]]:
+    """Parse MediaWiki HTML into Intro + h2 sections and extract decoded in-body /w/ links."""
+    parser = _WikiHTMLParser(track_sections=True, page_title=page_title)
+    parser.feed(html_text or "")
+    parser.close()
+    return parser.get_sections()
 
 
 def parse_wiki_history_rows(html_text: str) -> list[tuple[str, str]]:
@@ -668,48 +804,301 @@ def _fetch_wiki_section_html(resolved_title: str, sec_index: str) -> str:
     return ((resp.get("parse") or {}).get("text") or {}).get("*", "")
 
 
+def _wiki_cache_path(cache_dir: Path, resolved_title: str) -> Path:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", resolved_title.strip()).strip("_")[:60] or "page"
+    digest = hashlib.sha1(resolved_title.encode("utf-8")).hexdigest()[:8]
+    return Path(cache_dir) / f"{slug}_{digest}.json"
+
+
+def _is_valid_wiki_payload(payload: object) -> bool:
+    return (
+        isinstance(payload, dict)
+        and isinstance(payload.get("resolved_title"), str)
+        and isinstance(payload.get("page_url"), str)
+        and isinstance(payload.get("sections_meta"), list)
+        and isinstance(payload.get("html"), str)
+        and isinstance(payload.get("fetched_at"), (int, float))
+    )
+
+
+def resolve_and_load_wiki_page(
+    query: str,
+    *,
+    cache_dir: Path = WIKI_CACHE_DIR,
+    ttl_seconds: int = WIKI_CACHE_TTL_SECONDS,
+    refresh: bool = False,
+    fetcher=None,
+) -> tuple[dict | None, bool]:
+    """Resolve and load a rendered SkyBlock Wiki page using a 7-day local cache."""
+    q = str(query or "").strip()
+    if not q:
+        return None, False
+
+    cache_root = Path(cache_dir)
+    index_path = cache_root / "index.json"
+    q_norm = " ".join(q.lower().split())
+
+    raw_index = sb_prices._read_json_safe(index_path)
+    index_data = raw_index if isinstance(raw_index, dict) else {}
+
+    if not refresh and ttl_seconds > 0:
+        cached_title = index_data.get(q_norm)
+        if isinstance(cached_title, str) and cached_title.strip():
+            page_path = _wiki_cache_path(cache_root, cached_title)
+            payload = sb_prices._read_json_safe(page_path)
+            if _is_valid_wiki_payload(payload):
+                now = time.time()
+                try:
+                    file_age = now - page_path.stat().st_mtime
+                except OSError:
+                    file_age = ttl_seconds + 1
+                payload_age = now - float(payload["fetched_at"])
+                if file_age < ttl_seconds and payload_age < ttl_seconds:
+                    return payload, True
+
+    fn = fetcher or fetch_json
+    search_url = f"{WIKI_API}?action=opensearch&search={urllib.parse.quote(q)}&limit=5&format=json"
+    res = fn(search_url)
+    titles = res[1] if isinstance(res, list) and len(res) > 1 else []
+    if not titles:
+        s2 = fn(
+            f"{WIKI_API}?action=query&list=search&srsearch={urllib.parse.quote(q)}&srlimit=5&format=json"
+        )
+        hits = ((s2 or {}).get("query") or {}).get("search") or []
+        if not hits:
+            return None, False
+        title = hits[0]["title"]
+    else:
+        title = titles[0]
+
+    parse_resp = fn(
+        f"{WIKI_API}?action=parse&page={urllib.parse.quote(title)}&redirects=1"
+        f"&prop=text|sections&disableeditsection=1&format=json"
+    )
+    parse_obj = (parse_resp or {}).get("parse") or {}
+    if not parse_obj:
+        return None, False
+
+    resolved_title = parse_obj.get("title") or title
+    page_url = (
+        f"https://hypixelskyblock.minecraft.wiki/w/"
+        f"{urllib.parse.quote(resolved_title.replace(' ', '_'))}"
+    )
+    sections_meta = parse_obj.get("sections") or []
+    html_text = (parse_obj.get("text") or {}).get("*", "")
+    payload = {
+        "title": title,
+        "resolved_title": resolved_title,
+        "page_url": page_url,
+        "sections_meta": sections_meta,
+        "html": html_text,
+        "fetched_at": time.time(),
+    }
+
+    page_path = _wiki_cache_path(cache_root, resolved_title)
+    sb_prices._write_json_atomic(page_path, payload)
+
+    fresh_index = sb_prices._read_json_safe(index_path)
+    if not isinstance(fresh_index, dict):
+        fresh_index = {}
+    fresh_index[q_norm] = resolved_title
+    fresh_index[" ".join(resolved_title.strip().lower().split())] = resolved_title
+    sb_prices._write_json_atomic(index_path, fresh_index)
+    return payload, False
+
+
+def _print_linked_pages(links: list[str], limit: int = 40) -> None:
+    if not links:
+        return
+    shown = links[:limit]
+    suffix = " ..." if len(links) > limit else ""
+    print(f"Linked pages ({len(links)}): " + ", ".join(shown) + suffix)
+
+
 def cmd_wiki(args):
     q = " ".join(args.query).strip()
-    resolved = _resolve_wiki_page(q)
-    if resolved is None:
+    is_full = bool(getattr(args, "full", False))
+    include_dialogue = bool(getattr(args, "include_dialogue", False))
+    section_q = getattr(args, "section", None)
+    chars_arg = getattr(args, "chars", None)
+    max_chars = int(chars_arg) if chars_arg is not None else (6000 if is_full else 1600)
+    refresh = bool(getattr(args, "refresh", False))
+
+    payload, cache_hit = resolve_and_load_wiki_page(
+        q,
+        cache_dir=WIKI_CACHE_DIR,
+        ttl_seconds=WIKI_CACHE_TTL_SECONDS,
+        refresh=refresh,
+    )
+    if payload is None:
         print(f"No wiki page found for '{q}' on hypixelskyblock.minecraft.wiki.")
         return
-    title, resolved_title, page_url, sections = resolved
 
-    print(f"[Verified | {page_url} | {datetime.date.today()}]")
+    title = payload["title"]
+    resolved_title = payload["resolved_title"]
+    page_url = payload["page_url"]
+    fetched_date = datetime.date.fromtimestamp(float(payload["fetched_at"]))
+    cache_label = "HIT" if cache_hit else "MISS"
+    sections, _all_links = parse_wiki_sections(payload["html"], page_title=resolved_title)
+
+    print(f"[Verified | {page_url} | {fetched_date} | cache: {cache_label}]")
     print(f"Page: {resolved_title}" + (f" (redirected from {title})" if resolved_title != title else ""))
 
-    if args.section:
-        target = args.section.lower()
-        sec = next((s for s in sections if target in s.get("line", "").lower()), None)
+    if section_q:
+        target = section_q.lower()
+        sec = next((s for s in sections if target in s["title"].lower()), None)
         if not sec:
-            print(f"Section '{args.section}' not found. Available sections:")
-            print("  " + ", ".join(s.get("line", "") for s in sections[:25]))
+            avail = [s["title"] for s in sections] or [
+                s.get("line", "") for s in (payload.get("sections_meta") or [])
+            ]
+            print(f"Section '{section_q}' not found. Available sections:")
+            print("  " + ", ".join(avail[:25]))
             return
-        html_body = _fetch_wiki_section_html(resolved_title, sec["index"])
-        cleaned = clean_wiki_html(html_body) if html_body else ""
-        if not cleaned:
-            wt_resp = fetch_json(
-                f"{WIKI_API}?action=parse&page={urllib.parse.quote(resolved_title)}"
-                f"&redirects=1&section={sec['index']}&prop=wikitext&format=json"
+        print(f"Sections read: {sec['title']}")
+        _print_linked_pages(sec["links"], limit=30)
+        print(f"--- Section: {sec['title']} ---")
+        text = sec["text"]
+        print(text[:max_chars])
+        if len(text) > max_chars:
+            print(f"... [truncated at {max_chars} chars; pass --chars N for more]")
+        return
+
+    if is_full:
+        read_secs: list[dict] = []
+        skipped_titles: list[str] = []
+        for sec in sections:
+            sec_lower = sec["title"].strip().lower()
+            is_dialogue = sec_lower == "dialogue" or "dialogue" in sec_lower.split()
+            if sec_lower in WIKI_SKIP_SECTIONS or (not include_dialogue and is_dialogue):
+                skipped_titles.append(sec["title"])
+                continue
+            if sec["text"] or sec["links"]:
+                read_secs.append(sec)
+
+        linked_pages: list[str] = []
+        seen_links: set[str] = set()
+        for sec in read_secs:
+            for lnk in sec["links"]:
+                norm = _normalize_wiki_title(lnk)
+                if norm not in seen_links:
+                    seen_links.add(norm)
+                    linked_pages.append(lnk)
+
+        print("Sections read: " + (", ".join(s["title"] for s in read_secs) if read_secs else "(none)"))
+        if skipped_titles:
+            print("Skipped: " + ", ".join(skipped_titles))
+        _print_linked_pages(linked_pages, limit=40)
+
+        body = "\n\n".join(f"## {s['title']}\n{s['text']}" for s in read_secs if s["text"])
+        if body:
+            print(body[:max_chars])
+            if len(body) > max_chars:
+                print(f"... [truncated at {max_chars} chars; pass --chars N for more]")
+        return
+
+    # Default intro mode
+    intro_sec = next((s for s in sections if s["title"] == "Intro"), sections[0] if sections else None)
+    print(f"Sections read: {intro_sec['title'] if intro_sec else '(none)'}")
+    if intro_sec and intro_sec["links"]:
+        _print_linked_pages(intro_sec["links"], limit=30)
+    if intro_sec and intro_sec["text"]:
+        print(intro_sec["text"][:max_chars])
+        if len(intro_sec["text"]) > max_chars:
+            print(f"... [truncated at {max_chars} chars; pass --chars N for more]")
+    other_secs = [s["title"] for s in sections if not intro_sec or s["title"] != intro_sec["title"]]
+    if other_secs:
+        print("Sections:", ", ".join(other_secs[:25]))
+    elif payload.get("sections_meta"):
+        print("Sections:", ", ".join(s.get("line", "") for s in payload["sections_meta"][:25]))
+    print('Tip: pass --full or --section "<name>" to read more cleanly.')
+
+
+def _normalize_zone_key(raw: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", str(raw or "").strip().lower()).strip("_")
+
+
+def cmd_rift_guide(args):
+    refresh = bool(getattr(args, "refresh", False))
+    zone_arg = getattr(args, "zone", None)
+    query_arg = getattr(args, "query", None)
+
+    guide = sb_prices.load_rift_guide(
+        instance_dir=mc_local.get_mc_instance_dir(),
+        refresh=refresh,
+    )
+    print(f"[Verified | NEU Rift Guide | {datetime.date.today()}]")
+    if not isinstance(guide, dict) or not guide:
+        print("Rift guide catalog is empty or unavailable.")
+        return
+
+    zone_items = [(str(k), v) for k, v in guide.items() if isinstance(v, list)]
+    if not zone_items:
+        print("Rift guide catalog is empty or unavailable.")
+        return
+
+    if zone_arg:
+        z_norm = _normalize_zone_key(zone_arg)
+        exact = [(k, v) for k, v in zone_items if _normalize_zone_key(k) == z_norm]
+        if exact:
+            matched_zones = exact
+        else:
+            sub_matches = [(k, v) for k, v in zone_items if z_norm and z_norm in _normalize_zone_key(k)]
+            if sub_matches:
+                matched_zones = sub_matches
+            else:
+                z_words = [w for w in z_norm.split("_") if w]
+                matched_zones = [
+                    (k, v)
+                    for k, v in zone_items
+                    if z_words and all(w in _normalize_zone_key(k) for w in z_words)
+                ]
+        if not matched_zones:
+            print(
+                f"No Rift Guide zone matched '{zone_arg}'. Available zones: "
+                + ", ".join(k for k, _ in zone_items)
             )
-            wt = ((wt_resp.get("parse") or {}).get("wikitext") or {}).get("*", "")
-            cleaned = clean_wikitext(wt)
-        print(f"--- Section: {sec['line']} ---")
-        print(cleaned[: args.chars])
-        if len(cleaned) > args.chars:
-            print(f"... [truncated at {args.chars} chars; pass --chars N for more]")
+            return
     else:
-        ext_resp = fetch_json(
-            f"{WIKI_API}?action=query&titles={urllib.parse.quote(resolved_title)}&redirects=1&prop=extracts&exintro=1&explaintext=1&format=json"
-        )
-        pages = (ext_resp.get("query") or {}).get("pages") or {}
-        extract = next(iter(pages.values()), {}).get("extract", "").strip()
-        if extract:
-            print(extract[: args.chars])
-        if sections:
-            print("Sections:", ", ".join(s.get("line", "") for s in sections[:25]))
-            print('Tip: pass --section "<name>" to read a specific section cleanly.')
+        matched_zones = zone_items
+
+    q_words = [w for w in re.split(r"\s+", str(query_arg or "").strip().lower()) if w]
+    total_shown = 0
+    for zone_key, entries in matched_zones:
+        filtered = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            if q_words:
+                haystack = " ".join(
+                    [
+                        str(entry.get("id") or ""),
+                        strip_mc_colors(str(entry.get("name") or "")),
+                        strip_mc_colors(str(entry.get("description") or "")),
+                    ]
+                ).lower()
+                if not all(w in haystack for w in q_words):
+                    continue
+            filtered.append(entry)
+
+        if q_words and not filtered:
+            continue
+
+        zone_label = zone_key.replace("_", " ").title()
+        print(f"Zone: {zone_label} ({zone_key}) — {len(filtered)} entries")
+        for entry in filtered:
+            total_shown += 1
+            eid = str(entry.get("id") or "")
+            name = strip_mc_colors(str(entry.get("name") or eid)).strip()
+            desc = strip_mc_colors(str(entry.get("description") or "")).strip()
+            wiki = str(entry.get("wiki") or "").strip()
+            print(f"  - {name}" + (f" (id: {eid})" if eid else ""))
+            if desc:
+                print(f"    {desc}")
+            if wiki:
+                print(f"    Wiki: {wiki}")
+
+    if q_words and total_shown == 0:
+        print(f"No Rift Guide entries matched '{query_arg}'.")
 
 
 def cmd_history(args):
@@ -768,7 +1157,15 @@ def main():
     p_wk = sub.add_parser("wiki", help="Clean rendered MediaWiki extract from hypixelskyblock.minecraft.wiki")
     p_wk.add_argument("query", nargs="+")
     p_wk.add_argument("--section", help="Specific section name to read")
-    p_wk.add_argument("--chars", type=int, default=1600)
+    p_wk.add_argument("--full", action="store_true", help="Read all content sections (skipping boilerplate)")
+    p_wk.add_argument("--include-dialogue", action="store_true", help="Include Dialogue sections when using --full")
+    p_wk.add_argument("--chars", type=int, default=None, help="Max output chars (default 6000 for --full, 1600 otherwise)")
+    p_wk.add_argument("--refresh", action="store_true", help="Bypass 7-day local wiki cache")
+
+    p_rg = sub.add_parser("rift-guide", help="NEU Rift Guide objectives by zone or keyword")
+    p_rg.add_argument("--zone", help="Filter by Rift zone (e.g. 'Black Lagoon', 'black_lagoon', 'lagoon')")
+    p_rg.add_argument("--query", help="Filter entries by text query")
+    p_rg.add_argument("--refresh", action="store_true", help="Bypass cached remote NEU rift_guide.json")
 
     p_hist = sub.add_parser("history", help="Recent patch History table from hypixelskyblock.minecraft.wiki")
     p_hist.add_argument("query", nargs="+")
@@ -782,6 +1179,7 @@ def main():
         "item": cmd_item,
         "pet": cmd_pet,
         "wiki": cmd_wiki,
+        "rift-guide": cmd_rift_guide,
         "history": cmd_history,
     }[args.cmd](args)
 

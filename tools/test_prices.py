@@ -604,6 +604,71 @@ class TestLiveAhAndCatalog(unittest.TestCase):
         self.assertEqual(sb_prices.attribute_level_from_syphoned(120, common_inc), (10, 0))
         self.assertEqual(sb_prices.attribute_level_from_syphoned(5, []), (0, 0))
 
+    def test_load_rift_guide_local_and_remote_fallback(self):
+        self.assertEqual(
+            sb_prices.RIFT_GUIDE_URL,
+            "https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/master/constants/rift_guide.json",
+        )
+        local_payload = {
+            "black_lagoon": [
+                {
+                    "id": "SYNTH_LOCAL_1",
+                    "name": "Local Objective",
+                    "description": "Synthetic local description",
+                    "wiki": "https://hypixelskyblock.minecraft.wiki/w/Black_Lagoon",
+                }
+            ]
+        }
+        remote_payload = {
+            "wyld_woods": [
+                {
+                    "id": "SYNTH_REMOTE_1",
+                    "name": "Remote Objective",
+                    "description": "Synthetic remote description",
+                    "wiki": "https://hypixelskyblock.minecraft.wiki/w/Wyld_Woods",
+                }
+            ]
+        }
+
+        local_file = (
+            self.instance_dir / "skyhanni" / "neurepo" / "constants" / "rift_guide.json"
+        )
+        local_file.parent.mkdir(parents=True, exist_ok=True)
+        local_file.write_text(json.dumps(local_payload), encoding="utf-8")
+
+        fetch_calls = []
+
+        def fake_fetcher(url: str):
+            fetch_calls.append(url)
+            return remote_payload
+
+        loaded_local = sb_prices.load_rift_guide(
+            instance_dir=self.instance_dir,
+            cache_dir=self.cache_dir,
+            fetcher=fake_fetcher,
+        )
+        self.assertIn("black_lagoon", loaded_local)
+        self.assertEqual(loaded_local["black_lagoon"][0]["id"], "SYNTH_LOCAL_1")
+        self.assertEqual(fetch_calls, [])
+
+        loaded_remote = sb_prices.load_rift_guide(
+            instance_dir=None,
+            cache_dir=self.cache_dir,
+            fetcher=fake_fetcher,
+        )
+        self.assertIn("wyld_woods", loaded_remote)
+        self.assertEqual(loaded_remote["wyld_woods"][0]["id"], "SYNTH_REMOTE_1")
+        self.assertEqual(fetch_calls, [sb_prices.RIFT_GUIDE_URL])
+        self.assertTrue((self.cache_dir / "neu_rift_guide.json").exists())
+
+        loaded_cached = sb_prices.load_rift_guide(
+            instance_dir=None,
+            cache_dir=self.cache_dir,
+            fetcher=fake_fetcher,
+        )
+        self.assertEqual(loaded_cached["wyld_woods"][0]["id"], "SYNTH_REMOTE_1")
+        self.assertEqual(len(fetch_calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

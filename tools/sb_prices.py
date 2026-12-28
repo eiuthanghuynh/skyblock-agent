@@ -39,6 +39,10 @@ ATTRIBUTE_SHARDS_URL = (
     "https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/"
     "master/constants/attribute_shards.json"
 )
+RIFT_GUIDE_URL = (
+    "https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/"
+    "master/constants/rift_guide.json"
+)
 
 DEFAULT_PRICE_TTL = 900
 DEFAULT_AH_TTL = 300
@@ -872,6 +876,27 @@ def load_attribute_shards(
         local_path,
         Path(cache_dir) / "neu_attribute_shards.json",
         ATTRIBUTE_SHARDS_URL,
+        refresh,
+        fetcher,
+    )
+
+
+def load_rift_guide(
+    instance_dir: Path | None = None,
+    cache_dir: Path = CACHE_DIR,
+    refresh: bool = False,
+    fetcher=None,
+) -> dict:
+    """Load NEU constants/rift_guide.json read-only from instance_dir or cached GitHub fallback."""
+    local_path = (
+        Path(instance_dir) / "skyhanni" / "neurepo" / "constants" / "rift_guide.json"
+        if instance_dir is not None
+        else None
+    )
+    return _load_local_or_remote_json(
+        local_path,
+        Path(cache_dir) / "neu_rift_guide.json",
+        RIFT_GUIDE_URL,
         refresh,
         fetcher,
     )
