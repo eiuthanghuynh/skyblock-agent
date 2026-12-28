@@ -216,6 +216,21 @@ class TestTipsCatalog(unittest.TestCase):
         self.assertIsNotNone(shellwise_tip, "Catalog must include Shellwise tip with shard_id 'e26'")
         self.assertEqual(shellwise_tip["done_when"]["level"], 10)
 
+        by_id = {entry["id"]: entry for entry in data}
+        self.assertNotIn("slayer_zombie3_batphone", by_id)
+        batphone_tip = by_id.get("slayer_wolf3_batphone")
+        self.assertIsNotNone(batphone_tip, "Catalog must include slayer_wolf3_batphone")
+        self.assertEqual(
+            batphone_tip["done_when"],
+            {"type": "slayer_gte", "slayer": "wolf", "level": 3},
+        )
+        self.assertIn("wolf slayer", f"{batphone_tip['title']} {batphone_tip['body']}".lower())
+
+        enigma_tip = by_id.get("rift_enigma_souls_cloak")
+        self.assertIsNotNone(enigma_tip)
+        self.assertIn("Speed", enigma_tip["body"])
+        self.assertNotIn("Intelligence", enigma_tip["body"])
+
         # Ensure zero personal/machine paths
         lowered = raw_text.lower()
         for forbidden in ("c:\\users", "e:\\modrinth", "modrinth", "app-data"):
@@ -632,6 +647,61 @@ class TestCLI(unittest.TestCase):
         rc, out_list_final = self._run_cli(["list"])
         self.assertEqual(rc, 0)
         self.assertIn("mining_7_kings", out_list_final)
+
+    def test_build_tip_context_skips_network_when_shards_files_missing(self):
+        inst_dir = self.tmp_root / "mc_instance"
+        sbapi_dir = inst_dir / "config" / "skyblockapi"
+        sbapi_dir.mkdir(parents=True, exist_ok=True)
+        (sbapi_dir / "attribute_data.json").write_text(
+            json.dumps(
+                {
+                    "@skyblockapi:data": {
+                        "test-uuid": {
+                            "TestProfile": {
+                                "attribute:c1": {"owned": 3, "syphoned": 1, "rarity": "COMMON"}
+                            }
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.cfg_path.write_text(
+            json.dumps(
+                {
+                    "profile_name": "TestProfile",
+                    "uuid": "test-uuid",
+                    "mc_instance_dir": str(inst_dir),
+                }
+            ),
+            encoding="utf-8",
+        )
+        fake_cache_dir = self.tmp_root / "empty_cache"
+        fake_cache_dir.mkdir(parents=True, exist_ok=True)
+
+        conn = sb_ledger.init_db(self.db_path)
+        try:
+            with (
+                mock.patch.object(sb_tip.sb_prices, "CACHE_DIR", fake_cache_dir),
+                mock.patch.object(
+                    sb_tip.sb_prices,
+                    "load_attribute_shards",
+                    side_effect=AssertionError("Must not call load_attribute_shards without local or cached shards"),
+                ),
+            ):
+                pname, ctx = sb_tip.build_tip_context(
+                    conn,
+                    config_path=self.cfg_path,
+                    detail_path=self.detail_path,
+                )
+        finally:
+            conn.close()
+
+        self.assertEqual(pname, "TestProfile")
+        self.assertEqual(ctx["shards_catalog"], {})
+        self.assertIn("c1", ctx["attributes"])
+        dyn = {t["id"] for t in sb_tip.generate_dynamic_tips(ctx)}
+        self.assertIn("dyn_hunting_free_syphons", dyn)
 
 
 if __name__ == "__main__":

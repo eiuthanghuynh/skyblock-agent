@@ -718,8 +718,12 @@ def build_tip_context(
         local_mods = detail.get("local_mods") if isinstance(detail, dict) and isinstance(detail.get("local_mods"), dict) else None
         attributes = {}
 
+    local_shards_exists = (
+        instance_dir is not None
+        and (instance_dir / "skyhanni" / "neurepo" / "constants" / "attribute_shards.json").is_file()
+    )
     shards_cache_exists = (sb_prices.CACHE_DIR / "neu_attribute_shards.json").is_file()
-    if (instance_dir is not None and instance_dir.is_dir()) or shards_cache_exists or attributes:
+    if local_shards_exists or shards_cache_exists:
         shards_catalog = sb_prices.load_attribute_shards(instance_dir=instance_dir)
     else:
         shards_catalog = {}

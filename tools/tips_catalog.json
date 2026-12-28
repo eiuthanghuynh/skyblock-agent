@@ -99,7 +99,7 @@
     "min_sb": 12,
     "max_sb": 450,
     "title": "Enigma Souls tăng chỉ số Rift & nâng Enigma Cloak",
-    "body": "Thu thập Enigma Souls trong Rift giúp tăng Rift Time, Intelligence, Mana Regen và mở khóa/nâng cấp Enigma Cloak — càng nhiều soul chỉ số càng mạnh.",
+    "body": "Thu thập Enigma Souls trong Rift giúp tăng Rift Time, Speed, Mana Regen và mở khóa/nâng cấp Enigma Cloak — càng nhiều soul chỉ số càng mạnh.",
     "done_when": {
       "type": "rift_timecharms_gte",
       "count": 8
@@ -136,15 +136,15 @@
     "source": "https://hypixelskyblock.minecraft.wiki/w/Fairy_Souls"
   },
   {
-    "id": "slayer_zombie3_batphone",
+    "id": "slayer_wolf3_batphone",
     "topic": "slayer",
     "min_sb": 10,
     "max_sb": 300,
-    "title": "Zombie Slayer 3 mở khóa Maddox Batphone",
-    "body": "Đạt Zombie Slayer Lv 3 để nhận/craft Maddox Batphone — gọi Maddox bắt đầu và nhận thưởng quest Slayer từ bất kỳ đâu thay vì phải chạy về Hub.",
+    "title": "Wolf Slayer 3 mở khóa Maddox Batphone",
+    "body": "Đạt Wolf Slayer Lv 3 để nhận/craft Maddox Batphone — gọi Maddox bắt đầu và nhận thưởng quest Slayer từ bất kỳ đâu thay vì phải chạy về Hub.",
     "done_when": {
       "type": "slayer_gte",
-      "slayer": "zombie",
+      "slayer": "wolf",
       "level": 3
     },
     "verified": "2026-12-28",
