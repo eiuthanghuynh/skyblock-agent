@@ -585,6 +585,163 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
         md_clean = sb_sync.render_state_md(detail, now_dt=now, local_mods=local_mods_clean)
         self.assertNotIn("Croesus", md_clean)
 
+    def test_parse_rift_and_crimson_expanded_telemetry(self):
+        rift_inv_b64 = encode_inv_b64([
+            make_item_nbt_compound("§dAspect of the Leech", "ASPECT_OF_THE_LEECH", stars=1),
+        ])
+        rift_armor_b64 = encode_inv_b64([
+            make_item_nbt_compound("§9Wyld Boots", "WYLD_BOOTS"),
+        ])
+        rift_equip_b64 = encode_inv_b64([
+            make_item_nbt_compound("§aRift Necklace", "RIFT_NECKLACE"),
+        ])
+        rift_ec_b64 = encode_inv_b64([
+            make_item_nbt_compound("§fBerberis Fuel Injector", "BERBERIS_FUEL_INJECTOR", count=2),
+        ])
+        member = {
+            "currencies": {"motes_purse": 12345},
+            "player_stats": {"rift": {"lifetime_motes_earned": 99999, "visits": 12}},
+            "rift": {
+                "gallery": {
+                    "secured_trophies": [
+                        {"type": "wyld", "timestamp": 1700000000000, "visits": 3},
+                        "lagoon",
+                    ]
+                },
+                "enigma": {"found_souls": ["soul_1", "soul_2"], "bought_cloak": True},
+                "dead_cats": {"found_cats": ["cat_wyld", "cat_village"], "unlocked_pet": False},
+                "access": {"last_free": 1700000000000, "charge_track_timestamp": 1700001000000},
+                "lifetime_motes": 88888,
+                "inventory": {
+                    "inv_contents": {"data": rift_inv_b64},
+                    "inv_armor": {"data": rift_armor_b64},
+                    "equipment_contents": {"data": rift_equip_b64},
+                    "ender_chest_contents": {"data": rift_ec_b64},
+                },
+                "wyld_woods": {"talked_sirius": True},
+                "black_lagoon": {"step": 2},
+                "dreadfarm": {"volt_crux": 4},
+                "castle": {"talked_barry": True},
+                "empty_zone": {},
+                "none_zone": None,
+            },
+        }
+        rift, _crimson = sb_sync.parse_rift_and_crimson(member)
+        self.assertEqual(rift["timecharms"], 2)
+        self.assertEqual(
+            rift["secured_trophies"],
+            [
+                {"type": "wyld", "timestamp": 1700000000000, "visits": 3},
+                {"type": "lagoon", "timestamp": 0, "visits": 0},
+            ],
+        )
+        self.assertEqual(rift["found_cats"], ["cat_wyld", "cat_village"])
+        self.assertEqual(rift["montezuma_cats"], 2)
+        self.assertEqual(rift["wyld_woods"], {"talked_sirius": True})
+        self.assertEqual(
+            rift["zone_progress"],
+            {
+                "wyld_woods": {"talked_sirius": True},
+                "black_lagoon": {"step": 2},
+                "dreadfarm": {"volt_crux": 4},
+                "castle": {"talked_barry": True},
+            },
+        )
+        for excluded in ("inventory", "enigma", "gallery", "dead_cats", "access", "lifetime_motes", "empty_zone", "none_zone"):
+            self.assertNotIn(excluded, rift["zone_progress"])
+        self.assertEqual(rift["inventory"][0]["id"], "ASPECT_OF_THE_LEECH")
+        self.assertEqual(rift["armor"][0]["id"], "WYLD_BOOTS")
+        self.assertEqual(rift["equipment"][0]["id"], "RIFT_NECKLACE")
+        self.assertEqual(rift["ender_chest"][0]["id"], "BERBERIS_FUEL_INJECTOR")
+
+    def test_show_rift_displays_expanded_sections_filter_and_legacy_compat(self):
+        detail = {
+            "rift": {
+                "timecharms": 2,
+                "secured_trophies": [
+                    {"type": "wyld", "timestamp": 1700000000000, "visits": 3},
+                    {"type": "lagoon", "timestamp": 1700000500000, "visits": 5},
+                ],
+                "enigma_souls": 10,
+                "found_souls": ["soul_a"],
+                "bought_cloak": True,
+                "motes": 5000,
+                "lifetime_motes": 25000,
+                "visits": 7,
+                "montezuma_cats": 2,
+                "montezuma_unlocked": False,
+                "found_cats": ["cat_wyld", "cat_lagoon"],
+                "wyld_woods": {"talked_sirius": True},
+                "zone_progress": {
+                    "wyld_woods": {"talked_sirius": True},
+                    "black_lagoon": {"step": 2},
+                    "dreadfarm": {"volt_crux": 4},
+                },
+                "equipment": [{"name": "Rift Necklace", "id": "RIFT_NECKLACE", "count": 1}],
+                "armor": [{"name": "Wyld Boots", "id": "WYLD_BOOTS", "count": 1, "recomb": 1}],
+                "inventory": [{"name": "Aspect of the Leech", "id": "ASPECT_OF_THE_LEECH", "count": 1, "enchants": {"sharpness": 5}}],
+                "ender_chest": [{"name": "Berberis Fuel Injector", "id": "BERBERIS_FUEL_INJECTOR", "count": 2}],
+            },
+            "combat": {"slayers": {"vampire": {"level": 2, "xp": 350}}},
+        }
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sb_inspect.show_rift(detail, None)
+        out = buf.getvalue()
+        self.assertIn("Secured Timecharms", out)
+        self.assertIn("wyld", out)
+        self.assertIn("lagoon", out)
+        self.assertIn("Montezuma Cats", out)
+        self.assertIn("cat_wyld", out)
+        self.assertIn("cat_lagoon", out)
+        self.assertIn("Zone Progress", out)
+        self.assertIn("black_lagoon", out)
+        self.assertIn("dreadfarm", out)
+        self.assertIn("Rift Equipment", out)
+        self.assertIn("RIFT_NECKLACE", out)
+        self.assertIn("Rift Armor", out)
+        self.assertIn("WYLD_BOOTS, Recomb", out)
+        self.assertIn("Rift Inventory", out)
+        self.assertIn("Enchants: sharpness:5", out)
+        self.assertIn("Rift Enderchest", out)
+        self.assertIn("Berberis Fuel Injector x2 (BERBERIS_FUEL_INJECTOR)", out)
+
+        buf_flt = io.StringIO()
+        with contextlib.redirect_stdout(buf_flt):
+            sb_inspect.show_rift(detail, "lagoon")
+        out_flt = buf_flt.getvalue()
+        self.assertIn("black_lagoon", out_flt)
+        self.assertNotIn("dreadfarm", out_flt)
+        self.assertNotIn("RIFT_NECKLACE", out_flt)
+
+        # Legacy detail["rift"] lacking secured_trophies, found_cats, and zone_progress
+        legacy_detail = {
+            "rift": {
+                "timecharms": 1,
+                "enigma_souls": 2,
+                "found_souls": ["s1"],
+                "bought_cloak": False,
+                "motes": 1000,
+                "lifetime_motes": 5000,
+                "visits": 1,
+                "montezuma_cats": 1,
+                "montezuma_unlocked": False,
+                "wyld_woods": {"sirius": True},
+                "equipment": [],
+                "armor": [],
+                "inventory": [],
+                "ender_chest": [],
+            },
+            "combat": {"slayers": {"vampire": {"level": 0, "xp": 0}}},
+        }
+        buf_leg = io.StringIO()
+        with contextlib.redirect_stdout(buf_leg):
+            sb_inspect.show_rift(legacy_detail, None)
+        out_leg = buf_leg.getvalue()
+        self.assertIn("=== Rift ===", out_leg)
+        self.assertIn("wyld_woods", out_leg)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -195,22 +195,42 @@ def show_garden(d: dict, _flt):
         print("Greenhouse/Composter:", json.dumps(g["greenhouse"], ensure_ascii=False)[:400])
 
 
-def show_rift(d: dict, _flt):
-    r = d["rift"]
-    vamp = d["combat"]["slayers"]["vampire"]
+def show_rift(d: dict, flt=None):
+    r = d.get("rift") or {}
+    vamp = ((d.get("combat") or {}).get("slayers") or {}).get("vampire") or {"level": 0, "xp": 0}
     print("=== Rift ===")
-    print(f"Timecharms: {r['timecharms']} | Enigma Souls: {r['enigma_souls']} | Motes: {fmt_num(r['motes'])} (Lifetime: {fmt_num(r['lifetime_motes'])}) | Visits: {r.get('visits', 0)}")
+    print(f"Timecharms: {r.get('timecharms', 0)} | Enigma Souls: {r.get('enigma_souls', 0)} | Motes: {fmt_num(r.get('motes', 0))} (Lifetime: {fmt_num(r.get('lifetime_motes', 0))}) | Visits: {r.get('visits', 0)}")
+    secured = r.get("secured_trophies") or []
+    if secured:
+        trophy_names = [t.get("type", str(t)) if isinstance(t, dict) else str(t) for t in secured]
+        print(f"Secured Timecharms ({len(trophy_names)}): {', '.join(trophy_names)}")
     print(f"Enigma Cloak: {r.get('bought_cloak', False)} | Montezuma Unlocked: {r.get('montezuma_unlocked', False)} ({r.get('montezuma_cats', 0)} cats)")
-    ww = r.get("wyld_woods") or {}
-    if ww:
-        print(f"Wyld Woods: {ww}")
+    found_cats = r.get("found_cats") or []
+    if found_cats:
+        print(f"Montezuma Cats ({len(found_cats)}): {', '.join(str(c) for c in found_cats)}")
+    zp = r.get("zone_progress")
+    if zp is None and r.get("wyld_woods"):
+        zp = {"wyld_woods": r["wyld_woods"]}
+    zone_lines = []
+    for zone, val in sorted((zp or {}).items()):
+        val_str = json.dumps(val, ensure_ascii=False) if isinstance(val, (dict, list)) else str(val)
+        if len(val_str) > 400:
+            val_str = val_str[:397] + "..."
+        if match_filter(f"{zone} {val_str}", flt):
+            zone_lines.append(f"  - {zone}: {val_str}")
+    if zone_lines:
+        print(f"Zone Progress ({len(zone_lines)}):")
+        for line in zone_lines:
+            print(line)
     if r.get("found_souls"):
         print(f"Found Souls: {', '.join(r['found_souls'])}")
     for key, title in [("equipment", "Rift Equipment"), ("armor", "Rift Armor"), ("inventory", "Rift Inventory"), ("ender_chest", "Rift Enderchest")]:
-        items = r.get(key) or []
-        if items:
-            print(f"{title} ({len(items)}): " + ", ".join(f"{it['name']}" + (f" x{it['count']}" if it.get('count', 1) > 1 else "") for it in items))
-    print(f"Vampire Slayer: Lv {vamp['level']} ({vamp['xp']} XP)")
+        items = [it for it in r.get(key) or [] if match_filter(it.get("name", "") + " " + it.get("id", ""), flt)]
+        if items or not flt:
+            print(f"=== {title} ({len(items)}) ===")
+            for it in items:
+                print(fmt_item_full(it))
+    print(f"Vampire Slayer: Lv {vamp.get('level', 0)} ({vamp.get('xp', 0)} XP)")
 
 
 def show_crimson(d: dict, _flt):

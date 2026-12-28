@@ -430,11 +430,15 @@ def parse_garden(garden_resp: dict | None, member: dict) -> dict:
     }
 
 
+_RIFT_META_KEYS = {"inventory", "enigma", "gallery", "dead_cats", "access", "lifetime_motes"}
+
+
 def parse_rift_and_crimson(member: dict) -> tuple[dict, dict]:
     r = member.get("rift") or {}
     r_access = r.get("access") or {}
     r_enigma = r.get("enigma") or {}
     r_gallery = r.get("gallery") or {}
+    r_dead_cats = r.get("dead_cats") or {}
     r_curr = member.get("currencies") or {}
     r_stats = (member.get("player_stats") or {}).get("rift") or {}
     r_inv_root = r.get("inventory") or {}
@@ -447,8 +451,31 @@ def parse_rift_and_crimson(member: dict) -> tuple[dict, dict]:
     motes = int(r_curr.get("motes_purse") if r_curr.get("motes_purse") is not None else (r_curr.get("motes", 0) or 0))
     lifetime_motes = int(r_stats.get("lifetime_motes_earned") if r_stats.get("lifetime_motes_earned") is not None else (r.get("lifetime_motes") or 0))
 
+    secured_trophies = []
+    for entry in r_gallery.get("secured_trophies") or []:
+        if isinstance(entry, dict):
+            secured_trophies.append({
+                "type": str(entry.get("type") or ""),
+                "timestamp": int(entry.get("timestamp") or 0),
+                "visits": int(entry.get("visits") or 0),
+            })
+        elif entry:
+            secured_trophies.append({
+                "type": str(entry),
+                "timestamp": 0,
+                "visits": 0,
+            })
+
+    found_cats = [str(c) for c in (r_dead_cats.get("found_cats") or []) if c]
+    zone_progress = {
+        k: v
+        for k, v in r.items()
+        if k not in _RIFT_META_KEYS and v not in (None, {}, [], "")
+    }
+
     rift = {
-        "timecharms": len(r_gallery.get("secured_trophies") or []),
+        "timecharms": len(secured_trophies),
+        "secured_trophies": secured_trophies,
         "enigma_souls": len(r_enigma.get("found_souls") or []),
         "found_souls": r_enigma.get("found_souls") or [],
         "bought_cloak": bool(r_enigma.get("bought_cloak", False)),
@@ -456,9 +483,11 @@ def parse_rift_and_crimson(member: dict) -> tuple[dict, dict]:
         "lifetime_motes": lifetime_motes,
         "visits": int(r_stats.get("visits") or (1 if r_access.get("last_free", 0) > 0 else 0)),
         "charge_track_ts": int((r_access.get("charge_track_timestamp") or 0) / 1000) if (r_access.get("charge_track_timestamp") or 0) > 10_000_000_000 else int(r_access.get("charge_track_timestamp") or 0),
-        "montezuma_cats": len((r.get("dead_cats") or {}).get("found_cats") or []),
-        "montezuma_unlocked": bool((r.get("dead_cats") or {}).get("unlocked_pet", False)),
+        "montezuma_cats": len(found_cats),
+        "found_cats": found_cats,
+        "montezuma_unlocked": bool(r_dead_cats.get("unlocked_pet", False)),
         "wyld_woods": r.get("wyld_woods") or {},
+        "zone_progress": zone_progress,
         "inventory": dec_rift(r_inv_root.get("inv_contents")),
         "armor": dec_rift(r_inv_root.get("inv_armor")),
         "equipment": dec_rift(r_inv_root.get("equipment_contents")),
