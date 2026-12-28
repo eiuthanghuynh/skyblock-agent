@@ -43,6 +43,7 @@ DEFAULT_ATTRIBUTE_LEVELLING: dict[str, list[int]] = {
 }
 
 FORGE_SLOTS_BY_HOTM: dict[int, int] = {0: 0, 1: 0, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7}
+DEFAULT_COOLDOWN_DAYS = 21
 
 
 def _read_json_safe(path: Path):
@@ -311,8 +312,8 @@ def _gen_croesus(local_mods: dict | None) -> dict | None:
     return _dyn_tip(
         "dyn_croesus_unopened",
         "dungeons",
-        f"Croesus đang giữ {len(unopened)} chest chưa mở",
-        f"Floor: {floors} (sớm nhất hết hạn sau ~{_fmt_duration(soonest)}). Ghé NPC Croesus ở Dungeon Hub để nhận trước mốc 48h.",
+        f"Croesus có {len(unopened)} rương Dungeon chưa mở",
+        f"Floor: {floors} (rương Dungeon chưa mở trong cửa sổ cảnh báo 48h gần đây, còn ~{_fmt_duration(soonest)} trong cửa sổ cảnh báo) — Croesus chỉ giữ tối đa 72h, hãy ghé Dungeon Hub hoặc gõ /croesus để kiểm tra.",
     )
 
 
@@ -419,7 +420,7 @@ def _gen_hunting_free(detail: dict | None, attributes: dict | None, shards_catal
         "dyn_hunting_free_syphons",
         "hunting",
         f"Có +{total_xp} SB XP miễn phí trong Hunting Box",
-        f"Bạn đang có sẵn shard dư để syphon 0 coin: {preview}{extra}. Mở `/hunting` để nâng cấp ngay.",
+        f"Bạn đang có sẵn shard dư để syphon 0 coin: {preview}{extra}. Dùng `/huntingbox` (`/hb`) để mở Hunting Box và nâng cấp ngay.",
     )
 
 
@@ -429,17 +430,20 @@ def _gen_rift_stale(detail: dict | None, daily_summary: dict | None, now_utc: da
         if sb_lvl is not None and float(sb_lvl) < 12:
             return None
 
-    last_dt: datetime.datetime | None = None
+    candidates_dt: list[datetime.datetime] = []
     if isinstance(daily_summary, dict) and daily_summary.get("last_rift_utc"):
-        last_dt = _parse_utc_iso(str(daily_summary["last_rift_utc"]))
-    if last_dt is None and isinstance(detail, dict):
+        parsed = _parse_utc_iso(str(daily_summary["last_rift_utc"]))
+        if parsed is not None:
+            candidates_dt.append(parsed)
+    if isinstance(detail, dict):
         rift = detail.get("rift") if isinstance(detail.get("rift"), dict) else {}
         ts = int(rift.get("charge_track_ts") or 0)
         if ts > 0:
-            last_dt = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)
+            candidates_dt.append(datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc))
 
-    if last_dt is None:
+    if not candidates_dt:
         return None
+    last_dt = max(candidates_dt)
     elapsed_days = (now_utc - last_dt).total_seconds() / 86400.0
     if elapsed_days < 3.0:
         return None
@@ -603,7 +607,7 @@ def pick_tips(
     *,
     exclude_topics: set[str] | None = None,
     only_topic: str | None = None,
-    cooldown_days: int = 21,
+    cooldown_days: int = DEFAULT_COOLDOWN_DAYS,
     count: int = 1,
     dry_run: bool = False,
     now_utc: datetime.datetime | None = None,
@@ -814,7 +818,7 @@ def _run_list(args) -> int:
         catalog = load_tips_catalog(CATALOG_PATH)
         tip_states = sb_ledger.get_tip_states(conn, pname)
         now = _normalize_utc(ctx.get("now_utc"))
-        cooldown_secs = 21 * 86400
+        cooldown_secs = DEFAULT_COOLDOWN_DAYS * 86400
         all_tips = [*generate_dynamic_tips(ctx), *catalog]
 
         print(f"=== Tips ({pname} | {len(all_tips)} total) ===")
@@ -886,7 +890,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     pick_parser.add_argument("--exclude-topic", help="Comma-separated topic(s) to exclude")
     pick_parser.add_argument("--topic", help="Restrict selection to a single topic")
-    pick_parser.add_argument("--cooldown-days", type=int, default=21, help="Repeat cooldown in days (default: 21)")
+    pick_parser.add_argument(
+        "--cooldown-days",
+        type=int,
+        default=DEFAULT_COOLDOWN_DAYS,
+        help=f"Repeat cooldown in days (default: {DEFAULT_COOLDOWN_DAYS})",
+    )
     pick_parser.add_argument("--dry-run", action="store_true", help="Preview tip(s) without recording in shown_tips")
     pick_parser.add_argument("--count", type=int, default=1, help="Number of tips to pick (default: 1)")
     pick_parser.add_argument("--profile", help="Override profile cute name")

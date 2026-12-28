@@ -231,6 +231,29 @@ class TestTipsCatalog(unittest.TestCase):
         self.assertIn("Speed", enigma_tip["body"])
         self.assertNotIn("Intelligence", enigma_tip["body"])
 
+        forge_tip = by_id.get("economy_forge_passive")
+        self.assertIsNotNone(forge_tip)
+        self.assertIn("python tools/sb_opt.py forge-profit", forge_tip["body"])
+        self.assertIsNone(re.search(r"sb_opt\.py forge(?!-profit)\b", forge_tip["body"]))
+
+        mining_daily_tip = by_id.get("mining_daily_comms_fetchur_puzzler")
+        self.assertIsNotNone(mining_daily_tip)
+        mining_text = f"{mining_daily_tip['title']} {mining_daily_tip['body']}"
+        self.assertIn("00:00 UTC", mining_text)
+        self.assertIn("Fetchur", mining_text)
+        self.assertIn("04:00/05:00 UTC", mining_text)
+        self.assertIn("Puzzler", mining_text)
+        self.assertIn("24h", mining_text)
+        self.assertNotIn("Fetchur và Puzzler reset theo ngày UTC", mining_text)
+
+        self.assertNotIn("dungeons_croesus_48h", by_id)
+        croesus_tip = by_id.get("dungeons_croesus_72h")
+        self.assertIsNotNone(croesus_tip)
+        croesus_text = f"{croesus_tip['title']} {croesus_tip['body']}"
+        self.assertIn("72", croesus_text)
+        self.assertIn("60", croesus_text)
+        self.assertNotIn("48", croesus_text)
+
         # Ensure zero personal/machine paths
         lowered = raw_text.lower()
         for forbidden in ("c:\\users", "e:\\modrinth", "modrinth", "app-data"):
@@ -369,6 +392,10 @@ class TestGenerateDynamicTips(unittest.TestCase):
         self.assertEqual(set(emitted.keys()), expected_ids)
         self.assertIn("Grove", emitted["dyn_hunting_free_syphons"]["body"])
         self.assertNotIn("Shellwise", emitted["dyn_hunting_free_syphons"]["body"])
+        self.assertIn("/huntingbox", emitted["dyn_hunting_free_syphons"]["body"])
+        self.assertIn("/hb", emitted["dyn_hunting_free_syphons"]["body"])
+        self.assertIn("72h", emitted["dyn_croesus_unopened"]["body"])
+        self.assertIn("/croesus", emitted["dyn_croesus_unopened"]["body"])
 
         clean_ctx = {
             "detail": _sample_detail(
@@ -406,6 +433,28 @@ class TestGenerateDynamicTips(unittest.TestCase):
 
     def test_empty_context_safe(self):
         self.assertEqual(sb_tip.generate_dynamic_tips({}), [])
+
+    def test_rift_stale_uses_newer_charge_track_ts(self):
+        now_utc = datetime.datetime(2026, 12, 28, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        recent_ts = int((now_utc - datetime.timedelta(hours=12)).timestamp())
+        detail = _sample_detail(sb_level=50)
+        detail["rift"]["charge_track_ts"] = recent_ts
+        daily_summary = {"last_rift_utc": "2026-12-20T10:00:00Z"}  # 8 days old in log, but API is 12h ago
+        self.assertIsNone(sb_tip._gen_rift_stale(detail, daily_summary, now_utc))
+
+        # Conversely, if daily_summary is newer (12h ago) and charge_track_ts is stale (8 days ago), stay quiet
+        stale_ts = int((now_utc - datetime.timedelta(days=8)).timestamp())
+        detail["rift"]["charge_track_ts"] = stale_ts
+        daily_summary_recent = {"last_rift_utc": (now_utc - datetime.timedelta(hours=12)).isoformat()}
+        self.assertIsNone(sb_tip._gen_rift_stale(detail, daily_summary_recent, now_utc))
+
+        # When both are >= 3 days old, pick the newer one for elapsed_days display (4 days, not 10 days)
+        four_days_ts = int((now_utc - datetime.timedelta(days=4)).timestamp())
+        detail["rift"]["charge_track_ts"] = four_days_ts
+        daily_summary_older = {"last_rift_utc": (now_utc - datetime.timedelta(days=10)).isoformat()}
+        tip = sb_tip._gen_rift_stale(detail, daily_summary_older, now_utc)
+        self.assertIsNotNone(tip)
+        self.assertIn("~4 ngày", tip["title"])
 
 
 class TestPickTipsAndBriefing(unittest.TestCase):

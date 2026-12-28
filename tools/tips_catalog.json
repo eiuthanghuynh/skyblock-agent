@@ -30,12 +30,12 @@
     "source": "https://hypixelskyblock.minecraft.wiki/w/Attributes"
   },
   {
-    "id": "dungeons_croesus_48h",
+    "id": "dungeons_croesus_72h",
     "topic": "dungeons",
     "min_sb": 20,
     "max_sb": 500,
-    "title": "Croesus giữ chest dungeon trong 48 giờ",
-    "body": "Quên mở chest cuối run hoặc thiếu coin trong ví? Nói chuyện với NPC Croesus tại Dungeon Hub để mở lại chest đã thắng trong vòng 48 giờ trước khi hết hạn.",
+    "title": "Croesus giữ chest tối đa 72 giờ (3 ngày)",
+    "body": "Quên mở chest cuối run hoặc thiếu coin trong ví? Nói chuyện với NPC Croesus tại Dungeon Hub (hoặc gõ /croesus) — Croesus lưu tối đa 60 run Dungeon & Kuudra trong vòng 72 giờ (3 ngày) trước khi hết hạn.",
     "done_when": null,
     "verified": "2026-12-28",
     "source": "https://hypixelskyblock.minecraft.wiki/w/Croesus"
@@ -73,8 +73,8 @@
     "topic": "mining",
     "min_sb": 10,
     "max_sb": 450,
-    "title": "4 Daily Commissions + Fetchur/Puzzler mỗi ngày UTC",
-    "body": "4 Commission đầu ngày nhận bonus HOTM XP lớn, cộng thêm Fetchur và Puzzler reset theo ngày UTC cho Mithril Powder miễn phí nhanh hơn hẳn đào tay.",
+    "title": "4 Daily Commissions (00:00 UTC) + Fetchur & Puzzler mỗi ngày",
+    "body": "4 Commission đầu ngày (reset 00:00 UTC) nhận bonus HOTM XP lớn; Fetchur reset lúc nửa đêm giờ Hypixel (04:00/05:00 UTC tùy DST) còn The Puzzler hồi theo cooldown 24h cá nhân từ lần hoàn thành trước — cả hai cho Mithril Powder miễn phí nhanh hơn hẳn đào tay.",
     "done_when": {
       "type": "hotm_gte",
       "tier": 10
@@ -241,7 +241,7 @@
     "min_sb": 15,
     "max_sb": 500,
     "title": "Luôn giữ mọi slot Forge hoạt động ở Dwarven Mines",
-    "body": "Forge chạy theo thời gian thực ngay cả khi bạn offline hoặc đi Dungeon/Garden. Luôn kiểm tra `sb_opt.py forge` để đặt recipe đang có lời nhất.",
+    "body": "Forge chạy theo thời gian thực ngay cả khi bạn offline hoặc đi Dungeon/Garden. Luôn kiểm tra `python tools/sb_opt.py forge-profit` để đặt recipe đang có lời nhất.",
     "done_when": null,
     "verified": "2026-12-28",
     "source": "https://hypixelskyblock.minecraft.wiki/w/The_Forge"
