@@ -1755,16 +1755,7 @@ def compute_rift_checklist(
             if not sources and matched_manual:
                 sources = ["manual"]
 
-            guide_entry = (
-                soul_guides.get(sb_rift_state.normalize_soul_key(name))
-                if isinstance(soul_guides, dict)
-                else None
-            )
-            guide_text = (
-                str(guide_entry.get("guide") or "").strip()
-                if isinstance(guide_entry, dict)
-                else ""
-            )
+            guide_text = sb_rift_state.lookup_enigma_soul_guide(soul_guides, name, pos)
 
             soul_rec = {
                 "name": name,
@@ -2682,6 +2673,46 @@ def _resolve_rift_mark_target(
     return "soul", sb_rift_state.normalize_soul_key(cleaned) or cleaned
 
 
+def _load_enigma_catalog_readonly_for_mark(
+    instance_dir: Path | None, *, refresh: bool = False
+) -> dict:
+    local_path = (
+        Path(instance_dir) / "skyhanni" / "shrepo" / "constants" / "EnigmaSouls.json"
+        if instance_dir is not None
+        else None
+    )
+    cache_path = Path(sb_prices.CACHE_DIR) / "enigma_souls.json"
+    if refresh or (local_path is not None and local_path.is_file()):
+        data = sb_prices.load_enigma_souls(instance_dir, refresh=refresh)
+        return data if isinstance(data, dict) else {}
+    if cache_path.is_file():
+        data = sb_prices._read_json_safe(cache_path)
+        return data if isinstance(data, dict) else {}
+    return {}
+
+
+def _find_matching_enigma_souls(
+    enigma_catalog: dict, soul_key: str
+) -> list[tuple[str, str, str]]:
+    matches: list[tuple[str, str, str]] = []
+    areas = (enigma_catalog or {}).get("areas") or {}
+    if not isinstance(areas, dict):
+        return matches
+    for area_name, entries in areas.items():
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "").strip()
+            if sb_rift_state.normalize_soul_key(name) != soul_key:
+                continue
+            raw_pos = entry.get("position")
+            pos = _normalize_enigma_coord(raw_pos) or str(raw_pos or "").strip()
+            matches.append((str(area_name), name, pos))
+    return matches
+
+
 def _prepare_rift_mark_argv(raw_argv: list[str]) -> list[str]:
     """Allow negative x:y:z Enigma Soul coords (e.g. -115:69:61) without requiring '--'."""
     if not raw_argv or "--" in raw_argv or "-h" in raw_argv or "--help" in raw_argv:
@@ -2741,6 +2772,25 @@ def main(argv: list[str] | None = None) -> int:
         kind, canonical_id = _resolve_rift_mark_target(
             raw_id, args.kind, instance_dir=instance_dir
         )
+        if (
+            args.action == "done"
+            and kind == "soul"
+            and _parse_numeric_coord(canonical_id) is None
+        ):
+            enigma_catalog = _load_enigma_catalog_readonly_for_mark(
+                instance_dir, refresh=refresh
+            )
+            matches = _find_matching_enigma_souls(enigma_catalog, canonical_id)
+            if len(matches) > 1:
+                choices = ", ".join(
+                    f"{area_name} @ {pos}" for area_name, _name, pos in matches
+                )
+                print(
+                    f"Ambiguous Enigma Soul name '{raw_id}' matches {len(matches)} souls ({choices}). "
+                    "Use an exact x:y:z coordinate instead.",
+                    file=sys.stderr,
+                )
+                return 1
         conn = sb_ledger.init_db(DB_PATH)
         try:
             if args.action == "done":

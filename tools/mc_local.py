@@ -862,7 +862,7 @@ def _normalize_id_list(raw: object) -> list[str]:
 def read_skyblocker_accessories(instance_dir: Path | None, uuid: str, profile_id: str) -> dict:
     """Read Skyblocker config/skyblocker/collected_accessories.json read-only."""
     out: dict = {"accessories": [], "recombobulated": [], "errors": []}
-    if instance_dir is None or not str(uuid or "").strip() or not str(profile_id or "").strip():
+    if not instance_dir or not str(uuid or "").strip() or not str(profile_id or "").strip():
         return out
     acc_path = Path(instance_dir) / "config" / "skyblocker" / "collected_accessories.json"
     data, err = _read_json_readonly(acc_path)

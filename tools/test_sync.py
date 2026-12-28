@@ -760,9 +760,13 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
             },
             "combat": {"slayers": {"vampire": {"level": 0, "xp": 0}}},
         }
-        buf_leg = io.StringIO()
-        with contextlib.redirect_stdout(buf_leg):
-            sb_inspect.show_rift(legacy_detail, None)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            with mock.patch.object(sb_inspect, "CONFIG_PATH", tmp_root / "config.json"), \
+                 mock.patch.object(sb_prices, "CACHE_DIR", tmp_root / "cache"):
+                buf_leg = io.StringIO()
+                with contextlib.redirect_stdout(buf_leg):
+                    sb_inspect.show_rift(legacy_detail, None)
         out_leg = buf_leg.getvalue()
         self.assertIn("=== Rift ===", out_leg)
         self.assertIn("wyld_woods", out_leg)

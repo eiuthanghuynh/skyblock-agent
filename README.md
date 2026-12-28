@@ -88,7 +88,7 @@ python tools/sb_opt.py cheapest-attributes [--top 15] [--budget 10M] [--alignmen
 - `rift-checklist` surfaces Secured Timecharms, deterministic `[x]`/`[~]`/`[ ]`/`[?]` NEU Rift Guide (`/riftguide`) evaluation, and missing Enigma Souls with normalized `--area` zone filtering, `--guides` live-cached Official Wiki 52 Enigma Soul obtain guides, `Unresolved API souls` delta reporting, and copy-ready SkyHanni `/shnav` navigation blocks.
 - `rift-mark` records or clears persistent SQLite overrides in `data/ledger.db` for `[?]` `/riftguide` tasks or pre-mod Enigma Souls (automatically superseded once API or mod data proves completion).
 - **Live pricing & local recipe cache (`tools/sb_prices.py`):** Uses Official Hypixel Bazaar (15-min TTL) + Official Live AH BIN scanner (5-min TTL, including per-level-bucket Pet BINs) with CoflNet historical reference fallback, and reads NEU / SkyHanni / Skyblocker mod repos strictly read-only.
-- **Offline graceful degradation:** `rift-checklist` and `cheapest-attributes` work from local Skyblocker / SkyBlockAPI / Bazaar caches even before `profile_detail.json` is synced; the other four subcommands require a synced `profile_detail.json` (`python tools/sb_sync.py`).
+- **Offline graceful degradation:** `rift-checklist`, `rift-mark`, and `cheapest-attributes` work from local Skyblocker / SkyBlockAPI / Bazaar caches and SQLite overrides even before `profile_detail.json` is synced; the other four subcommands require a synced `profile_detail.json` (`python tools/sb_sync.py`).
 
 ### Off-Topic Smart Tips (`tools/sb_tip.py`)
 ```powershell

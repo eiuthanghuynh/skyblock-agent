@@ -24,6 +24,7 @@ import sb_ledger  # noqa: E402
 import sb_lookup  # noqa: E402
 import sb_opt  # noqa: E402
 import sb_prices  # noqa: E402
+import sb_rift_state  # noqa: E402
 
 
 class TestPricesAndCatalog(unittest.TestCase):
@@ -2443,6 +2444,34 @@ class TestRiftChecklist(unittest.TestCase):
         self.assertIn("Unresolved API souls: 1", txt_unres)
         self.assertNotIn("Unmapped API soul IDs", txt_unres)
 
+    def test_compute_rift_checklist_resolves_duplicate_fleespook_guides_by_coord(self):
+        catalog = {
+            "areas": {
+                "Wyld Woods": [{"name": "Fleespook", "position": "-27:89:136"}],
+                "Mountaintop": [{"name": "Fleespook", "position": "22:208:-5"}],
+            }
+        }
+        wiki_html = (
+            "<h2>Locations</h2><table>"
+            "<tr><th>Name</th><th>X</th><th>Y</th><th>Z</th><th>Location</th><th>Description</th></tr>"
+            "<tr><td>Fleespook</td><td>-26.5</td><td>89</td><td>136.5</td><td>Wyld Woods</td>"
+            "<td>Found inside the Wyld Woods hollow.</td></tr>"
+            "<tr><td>Fleespook</td><td>22.5</td><td>208</td><td>-4.5</td><td>Mountaintop</td>"
+            "<td>Found at the end of the Time-Torn Isles.</td></tr>"
+            "</table>"
+        )
+        soul_guides = sb_rift_state.parse_enigma_souls_wiki_table(wiki_html)
+        res = sb_opt.compute_rift_checklist(None, catalog, set(), soul_guides=soul_guides)
+        by_area = {a["area"]: a for a in res["areas"]}
+        self.assertEqual(
+            by_area["Wyld Woods"]["missing_souls"][0]["guide"],
+            "Found inside the Wyld Woods hollow.",
+        )
+        self.assertEqual(
+            by_area["Mountaintop"]["missing_souls"][0]["guide"],
+            "Found at the end of the Time-Torn Isles.",
+        )
+
 
 class TestOptCli(unittest.TestCase):
     def test_rift_checklist_cli_end_to_end_with_and_without_detail(self):
@@ -2857,6 +2886,84 @@ class TestOptCli(unittest.TestCase):
                 self.assertIn(("soul", "tough_bark"), ov)
                 self.assertIn(("soul", "tel_kar"), ov)
                 self.assertIn(("soul", "-115:69:61"), ov)
+
+    def test_rift_mark_rejects_ambiguous_fleespook_name_and_accepts_exact_coord(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "mc_instance"
+            cache_dir = root / "cache"
+            cfg_path = root / "config.json"
+            detail_path = root / "profile_detail.json"
+            db_path = root / "ledger.db"
+
+            sh_enigma = inst / "skyhanni" / "shrepo" / "constants" / "EnigmaSouls.json"
+            sh_enigma.parent.mkdir(parents=True, exist_ok=True)
+            sh_enigma.write_text(
+                json.dumps(
+                    {
+                        "areas": {
+                            "Wyld Woods": [
+                                {"name": "Fleespook", "position": "-27:89:136"},
+                            ],
+                            "Mountaintop": [
+                                {"name": "Fleespook", "position": "22:208:-5"},
+                            ],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "ign": "TestPlayer",
+                        "uuid": "00000000000040008000000000000001",
+                        "profile_name": "Banana",
+                        "mc_instance_dir": str(inst),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            detail_path.write_text(
+                json.dumps({"meta": {"profile_name": "Banana"}, "rift": {}}),
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path), \
+                 mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path), \
+                 mock.patch.object(sb_opt.sb_prices, "CACHE_DIR", cache_dir), \
+                 mock.patch.object(sb_opt, "DB_PATH", db_path), \
+                 mock.patch.object(sb_lookup, "WIKI_CACHE_DIR", cache_dir / "wiki"), \
+                 mock.patch("urllib.request.urlopen", side_effect=AssertionError("network call not allowed")):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc_ambig = sb_opt.main(["rift-mark", "done", "Fleespook"])
+                self.assertEqual(rc_ambig, 1)
+                err_txt = err.getvalue()
+                self.assertIn("-27:89:136", err_txt)
+                self.assertIn("22:208:-5", err_txt)
+                self.assertIn("Wyld Woods", err_txt)
+                self.assertIn("Mountaintop", err_txt)
+
+                conn = sb_ledger.init_db(db_path)
+                try:
+                    ov_after_err = sb_ledger.get_rift_overrides(conn, "Banana")
+                finally:
+                    conn.close()
+                self.assertNotIn(("soul", "fleespook"), ov_after_err)
+
+                buf_ok = io.StringIO()
+                with contextlib.redirect_stdout(buf_ok):
+                    rc_ok = sb_opt.main(["rift-mark", "done", "-27:89:136"])
+                self.assertEqual(rc_ok, 0)
+
+                buf_chk = io.StringIO()
+                with contextlib.redirect_stdout(buf_chk):
+                    rc_chk = sb_opt.main(["rift-checklist", "--show-found"])
+                self.assertEqual(rc_chk, 0)
+                chk_out = buf_chk.getvalue()
+                self.assertIn("[x] Fleespook @ -27:89:136 (manual)", chk_out)
+                self.assertIn("[ ] Fleespook @ 22:208:-5", chk_out)
 
     def test_api_dependent_subcommands_fail_cleanly_when_detail_missing(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -414,6 +414,37 @@ class TestEnigmaSoulsWikiParserAndLoader(unittest.TestCase):
                 )
                 self.assertEqual(cached, guides)
 
+    def test_preserves_duplicate_fleespook_variants_and_resolves_by_coord(self):
+        wiki_html = """
+        <h2>Locations</h2>
+        <table>
+          <tr><th>Name</th><th>Minimap</th><th>X</th><th>Y</th><th>Z</th><th>Location</th><th>Description</th></tr>
+          <tr>
+            <td>Fleespook</td><td></td><td>-26.5</td><td>89</td><td>136.5</td>
+            <td>\ue020 Wyld Woods</td><td>Found inside the Wyld Woods hollow.</td>
+          </tr>
+          <tr>
+            <td>Fleespook</td><td></td><td>22.5</td><td>208</td><td>-4.5</td>
+            <td>\ue021 Mountaintop</td><td>Found at the end of the Time-Torn Isles.</td>
+          </tr>
+        </table>
+        """
+        parsed = sb_rift_state.parse_enigma_souls_wiki_table(wiki_html)
+        self.assertIn("fleespook", parsed)
+        self.assertEqual(len(parsed["fleespook"].get("variants") or []), 2)
+        self.assertEqual(
+            sb_rift_state.lookup_enigma_soul_guide(parsed, "Fleespook", "-27:89:136"),
+            "Found inside the Wyld Woods hollow.",
+        )
+        self.assertEqual(
+            sb_rift_state.lookup_enigma_soul_guide(parsed, "Fleespook", "22:208:-5"),
+            "Found at the end of the Time-Torn Isles.",
+        )
+        self.assertEqual(
+            sb_rift_state.lookup_enigma_soul_guide(parsed, "Fleespook"),
+            "Found inside the Wyld Woods hollow.",
+        )
+
 
 class TestEvaluateRiftGuide(unittest.TestCase):
     def test_evaluates_all_9_zones_73_tasks_rules_and_override_precedence(self):
@@ -505,8 +536,8 @@ class TestEvaluateRiftGuide(unittest.TestCase):
         self.assertEqual(tasks["rift_porhtal"]["status"], "done")
         self.assertEqual(tasks["rift_trafficker"]["status"], "in_progress")
 
-        # Trophies & item-gated
-        self.assertEqual(tasks["rift_defeat_leech_supreme"]["status"], "done")
+        # Trophies & item-gated (chicken_n_egg does NOT complete Leech Supreme)
+        self.assertEqual(tasks["rift_defeat_leech_supreme"]["status"], "todo")
         self.assertEqual(tasks["rift_complete_mirrorverse"]["status"], "in_progress")
         self.assertEqual(tasks["rift_cave_4_craft_timecharm"]["status"], "todo")
         self.assertEqual(tasks["rift_defeat_bacte"]["status"], "todo")
@@ -525,8 +556,9 @@ class TestEvaluateRiftGuide(unittest.TestCase):
             (tasks["rift_mountaintop_eleanor"]["status"], tasks["rift_mountaintop_eleanor"]["evidence"]),
             ("done", "manual"),
         )
-        # Unmarked unverifiable task
-        self.assertEqual(tasks["rift_jacquelle"]["status"], "unknown")
+        # found_cats non-empty proves Sad Jacquelle; unmarked unverifiable task stays unknown
+        self.assertEqual((tasks["rift_jacquelle"]["status"], tasks["rift_jacquelle"]["evidence"]), ("done", "api"))
+        self.assertEqual(tasks["rift_shania"]["status"], "unknown")
 
     def test_wyld_armor_0_vs_4_and_no_api_detail_degradation(self):
         guide = _make_full_9_zone_guide()
@@ -575,7 +607,7 @@ class TestEvaluateRiftGuide(unittest.TestCase):
         self.assertEqual(tasks_done["rift_inverted_sirius"]["status"], "done")
         self.assertEqual(tasks_done["rift_threebrothers"]["status"], "done")
         self.assertEqual(tasks_done["rift_talk_to_enigma"]["status"], "todo")
-        self.assertEqual(tasks_done["rift_porhtal"]["status"], "todo")
+        self.assertEqual(tasks_done["rift_porhtal"]["status"], "unknown")
         self.assertEqual(tasks_done["rift_complete_mirrorverse"]["status"], "done")
         self.assertEqual(tasks_done["rift_cave_4_craft_timecharm"]["status"], "done")
         self.assertEqual(tasks_done["rift_defeat_bacte"]["status"], "done")
@@ -583,6 +615,104 @@ class TestEvaluateRiftGuide(unittest.TestCase):
         self.assertEqual(tasks_done["rift_deadgehog_helmet"]["status"], "done")
         self.assertEqual(tasks_done["rift_disinfestor"]["status"], "done")
         self.assertEqual(tasks_done["rift_cave_1_craft_pickaxe"]["status"], "done")
+
+    def test_leech_supreme_trophy_and_proof_items(self):
+        guide = _make_full_9_zone_guide()
+
+        def eval_leech(rift_payload: dict) -> tuple[str, str]:
+            zones = sb_rift_state.evaluate_rift_guide({"rift": rift_payload}, guide)
+            tasks = {t["id"]: t for z in zones for t in z["tasks"]}
+            t = tasks["rift_defeat_leech_supreme"]
+            return t["status"], t["evidence"]
+
+        self.assertEqual(eval_leech({"secured_trophies": [{"type": "chicken_n_egg"}]}), ("todo", "api"))
+        self.assertEqual(eval_leech({"secured_trophies": [{"type": "wyldly_supreme"}]}), ("done", "api"))
+        self.assertEqual(eval_leech({"inventory": [{"id": "RIFT_TROPHY_WYLDLY_SUPREME"}]}), ("done", "api"))
+        for proof_id in (
+            "LEECH_SWORD",
+            "SELF_RECURSIVE_PICKAXE",
+            "ANTI_SENTIENT_PICKAXE",
+            "EON_PICKAXE",
+            "CHRONO_PICKAXE",
+            "LEECH_SUPREME_FRAGMENT",
+        ):
+            self.assertEqual(eval_leech({"inventory": [{"id": proof_id}]}), ("done", "api"), msg=proof_id)
+
+    def test_wyld_armor_upgrade_chains_4_slots(self):
+        guide = _make_full_9_zone_guide()
+
+        def eval_trafficker(armor_ids: list[str]) -> tuple[str, str, str]:
+            zones = sb_rift_state.evaluate_rift_guide(
+                {"rift": {"armor": [{"id": iid} for iid in armor_ids]}}, guide
+            )
+            tasks = {t["id"]: t for z in zones for t in z["tasks"]}
+            t = tasks["rift_trafficker"]
+            return t["status"], t["evidence"], t["note"]
+
+        self.assertEqual(
+            eval_trafficker(["NOT_DEADGEHOG_MASK", "WYLD_CHESTPLATE", "WYLD_LEGGINGS", "WYLD_BOOTS"]),
+            ("done", "api", "4/4 pieces"),
+        )
+        self.assertEqual(
+            eval_trafficker(["AGARICUS_CAP_CAP", "ETALPTSEHC_NORI", "CHICKEN_LEGGS", "GUNTHER_SNEAKERS"]),
+            ("done", "api", "4/4 pieces"),
+        )
+        self.assertEqual(
+            eval_trafficker(["WYLD_HELMET", "NOT_DEADGEHOG_MASK"]),
+            ("in_progress", "api", "1/4 pieces"),
+        )
+
+    def test_porhtal_barry_jacquelle_and_manual_enigma_souls_evidence(self):
+        guide = _make_full_9_zone_guide()
+        enigma_areas = [
+            {
+                "area": "Wyld Woods",
+                "total": 1,
+                "found_count": 1,
+                "missing_count": 0,
+                "found_souls": [
+                    {"name": "Tough Bark", "matched_api": False, "matched_skyblocker": False, "matched_manual": True}
+                ],
+            },
+            {
+                "area": "Black Lagoon",
+                "total": 2,
+                "found_count": 1,
+                "missing_count": 1,
+                "found_souls": [
+                    {"name": "Tel Kar", "matched_api": False, "matched_skyblocker": False, "matched_manual": True}
+                ],
+            },
+        ]
+        detail = {
+            "rift": {
+                "secured_trophies": [{"type": "citizen"}],
+                "montezuma_unlocked": True,
+                "wyld_woods": {"talked_porhtal": True},
+            }
+        }
+        zones = sb_rift_state.evaluate_rift_guide(detail, guide, enigma_areas=enigma_areas)
+        tasks = {t["id"]: t for z in zones for t in z["tasks"]}
+        self.assertEqual((tasks["rift_porhtal"]["status"], tasks["rift_porhtal"]["evidence"]), ("done", "api"))
+        self.assertEqual((tasks["rift_barry"]["status"], tasks["rift_barry"]["evidence"]), ("done", "api"))
+        self.assertEqual((tasks["rift_jacquelle"]["status"], tasks["rift_jacquelle"]["evidence"]), ("done", "api"))
+        self.assertEqual(
+            (tasks["rift_enigma_souls_wyld_woods"]["status"], tasks["rift_enigma_souls_wyld_woods"]["evidence"]),
+            ("done", "manual"),
+        )
+        self.assertEqual(
+            (tasks["rift_enigma_souls_black_lagoon"]["status"], tasks["rift_enigma_souls_black_lagoon"]["evidence"]),
+            ("in_progress", "manual"),
+        )
+
+        # RIFT_TROPHY_CITIZEN item also completes rift_barry; empty flags leave jacquelle/porhtal unknown
+        zones2 = sb_rift_state.evaluate_rift_guide(
+            {"rift": {"inventory": [{"id": "RIFT_TROPHY_CITIZEN"}]}}, guide
+        )
+        tasks2 = {t["id"]: t for z in zones2 for t in z["tasks"]}
+        self.assertEqual((tasks2["rift_barry"]["status"], tasks2["rift_barry"]["evidence"]), ("done", "api"))
+        self.assertEqual(tasks2["rift_jacquelle"]["status"], "unknown")
+        self.assertEqual(tasks2["rift_porhtal"]["status"], "unknown")
 
 
 if __name__ == "__main__":

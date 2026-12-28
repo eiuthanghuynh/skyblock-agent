@@ -57,8 +57,50 @@ _EYE_INDEX_TO_API_SLUGS: dict[int, set[str]] = {
     7: {"mountaintop", "the_7th_sin", "7th_sin", "seventh_sin"},
 }
 
-_WYLD_ARMOR_IDS = frozenset(
-    {"WYLD_HELMET", "WYLD_CHESTPLATE", "WYLD_LEGGINGS", "WYLD_BOOTS"}
+_WYLD_ARMOR_SLOTS: dict[str, frozenset[str]] = {
+    "helmet": frozenset(
+        {
+            "WYLD_HELMET",
+            "NOT_DEADGEHOG_MASK",
+            "AGARICUS_CAP_CAP",
+            "ANTI_BITE_SCARF",
+            "VAMPIRE_WITCH_MASK",
+            "DETRANSFIGURED_MASK",
+        }
+    ),
+    "chestplate": frozenset(
+        {
+            "WYLD_CHESTPLATE",
+            "ETALPTSEHC_NORI",
+            "LIVELY_SEPULTURE_CHESTPLATE",
+        }
+    ),
+    "leggings": frozenset(
+        {
+            "WYLD_LEGGINGS",
+            "CHICKEN_LEGGS",
+            "FEMURGROWTH_LEGGINGS",
+        }
+    ),
+    "boots": frozenset(
+        {
+            "WYLD_BOOTS",
+            "GUNTHER_SNEAKERS",
+            "EXCEEDINGLY_COMFY_SNEAKERS",
+        }
+    ),
+}
+_ALL_WYLD_ARMOR_IDS: frozenset[str] = frozenset().union(*_WYLD_ARMOR_SLOTS.values())
+
+_LEECH_SUPREME_PROOF_ITEMS: frozenset[str] = frozenset(
+    {
+        "LEECH_SWORD",
+        "SELF_RECURSIVE_PICKAXE",
+        "ANTI_SENTIENT_PICKAXE",
+        "EON_PICKAXE",
+        "CHRONO_PICKAXE",
+        "LEECH_SUPREME_FRAGMENT",
+    }
 )
 
 _ITEM_GATED_TASKS: dict[str, set[str]] = {
@@ -75,7 +117,7 @@ _ITEM_GATED_TASKS: dict[str, set[str]] = {
 }
 
 _TROPHY_TASKS: dict[str, tuple[str, str]] = {
-    "rift_defeat_leech_supreme": ("chicken_n_egg", "RIFT_TROPHY_CHICKEN_N_EGG"),
+    "rift_defeat_leech_supreme": ("wyldly_supreme", "RIFT_TROPHY_WYLDLY_SUPREME"),
     "rift_complete_mirrorverse": ("mirrored", "RIFT_TROPHY_MIRRORED"),
     "rift_cave_4_craft_timecharm": ("lazy_living", "RIFT_TROPHY_LAZY_LIVING"),
     "rift_defeat_bacte": ("slime", "RIFT_TROPHY_SLIME"),
@@ -330,14 +372,75 @@ def parse_enigma_souls_wiki_table(
                 continue
 
             key = normalize_soul_key(name)
-            if key and key not in guides:
-                guides[key] = {
-                    "name": name,
-                    "position": f"{x}:{y}:{z}",
-                    "location": location,
-                    "guide": guide_text,
-                }
+            if not key:
+                continue
+            rec = {
+                "name": name,
+                "position": f"{x}:{y}:{z}",
+                "location": location,
+                "guide": guide_text,
+            }
+            if key not in guides:
+                guides[key] = rec
+            else:
+                if "variants" not in guides[key]:
+                    first = {
+                        k: guides[key][k]
+                        for k in ("name", "position", "location", "guide")
+                    }
+                    guides[key]["variants"] = [first]
+                guides[key]["variants"].append(rec)
     return guides
+
+
+def _parse_xyz(raw: object) -> tuple[float, float, float] | None:
+    parts = [p.strip() for p in re.split(r"[,:]", str(raw or "")) if p.strip()]
+    if len(parts) != 3:
+        return None
+    try:
+        return float(parts[0]), float(parts[1]), float(parts[2])
+    except ValueError:
+        return None
+
+
+def lookup_enigma_soul_guide(
+    soul_guides: dict | None, name: str, position: str | None = None
+) -> str:
+    """Look up Wiki Enigma Soul guide text, disambiguating duplicate names by coords."""
+    if not isinstance(soul_guides, dict):
+        return ""
+    key = normalize_soul_key(name)
+    entry = soul_guides.get(key)
+    if not isinstance(entry, dict):
+        return ""
+    variants = entry.get("variants")
+    candidates = (
+        [v for v in variants if isinstance(v, dict)]
+        if isinstance(variants, list) and variants
+        else [entry]
+    )
+    if not candidates:
+        return ""
+    target_xyz = _parse_xyz(position)
+    if target_xyz is not None and len(candidates) > 1:
+        tx, ty, tz = target_xyz
+        best_cand: dict | None = None
+        best_dist = float("inf")
+        for cand in candidates:
+            c_xyz = _parse_xyz(cand.get("position"))
+            if c_xyz is None:
+                continue
+            dist = (
+                (c_xyz[0] - tx) ** 2
+                + (c_xyz[1] - ty) ** 2
+                + (c_xyz[2] - tz) ** 2
+            ) ** 0.5
+            if dist <= 5.0 and dist < best_dist:
+                best_dist = dist
+                best_cand = cand
+        if best_cand is not None:
+            return str(best_cand.get("guide") or "").strip()
+    return str(candidates[0].get("guide") or entry.get("guide") or "").strip()
 
 
 def _load_cached_wiki_page_offline(cache_dir: Path, title: str) -> dict | None:
@@ -501,9 +604,25 @@ def _evaluate_single_task(
         found = int(area_entry.get("found_count") or 0)
         total = int(area_entry.get("total") or 0)
         note = f"{found}/{total} souls"
-        found_souls = area_entry.get("found_souls") or []
-        all_api = bool(found_souls) and all(bool(s.get("matched_api")) for s in found_souls)
-        ev = "api" if all_api else ("mod" if found > 0 else "")
+        found_souls = [
+            s for s in (area_entry.get("found_souls") or []) if isinstance(s, dict)
+        ]
+        if found > 0:
+            if found_souls and all(bool(s.get("matched_api")) for s in found_souls):
+                ev = "api"
+            elif (
+                found_souls
+                and all(bool(s.get("matched_manual")) for s in found_souls)
+                and not any(
+                    s.get("matched_api") or s.get("matched_skyblocker")
+                    for s in found_souls
+                )
+            ):
+                ev = "manual"
+            else:
+                ev = "mod"
+        else:
+            ev = ""
         if found >= total:
             return "done", ev or "mod", note
         if found > 0:
@@ -515,15 +634,17 @@ def _evaluate_single_task(
         ev = _item_evidence(_ITEM_GATED_TASKS[task_id], api_ids, mod_ids)
         return ("done", ev, "") if ev else ("unknown", "", "")
 
-    # 4. Wyld Armor Set (rift_trafficker)
+    # 4. Wyld Armor Set (rift_trafficker) — 4-slot equivalence across Rift upgrade chains
     if task_id == "rift_trafficker":
-        owned_pieces = len(_WYLD_ARMOR_IDS & all_owned_ids)
-        if owned_pieces >= 4:
-            ev = "api" if (_WYLD_ARMOR_IDS & api_ids) else "mod"
+        satisfied_slots = sum(
+            1 for slot_ids in _WYLD_ARMOR_SLOTS.values() if slot_ids & all_owned_ids
+        )
+        if satisfied_slots >= 4:
+            ev = "api" if (_ALL_WYLD_ARMOR_IDS & api_ids) else "mod"
             return "done", ev, "4/4 pieces"
-        if owned_pieces > 0:
-            ev = "api" if (_WYLD_ARMOR_IDS & api_ids) else "mod"
-            return "in_progress", ev, f"{owned_pieces}/4 pieces"
+        if satisfied_slots > 0:
+            ev = "api" if (_ALL_WYLD_ARMOR_IDS & api_ids) else "mod"
+            return "in_progress", ev, f"{satisfied_slots}/4 pieces"
         return "unknown", "", ""
 
     # Everything below relies on authoritative Hypixel API Rift state.
@@ -590,7 +711,7 @@ def _evaluate_single_task(
         wt = zone_progress.get("wizard_tower") if isinstance(zone_progress.get("wizard_tower"), dict) else {}
         if killed_eyes or zone_progress.get("porhtal") or wyld_woods.get("talked_porhtal") or wt.get("porhtal"):
             return "done", "api", ""
-        return "todo", "api", ""
+        return "unknown", "", ""
 
     # 8. Trophy-verified tasks (Leech Supreme, Mirrorverse, Living Timecharm, Bacte)
     if task_id in _TROPHY_TASKS:
@@ -599,7 +720,7 @@ def _evaluate_single_task(
             return "done", "api", ""
         if task_id == "rift_defeat_leech_supreme":
             bl = zone_progress.get("black_lagoon") if isinstance(zone_progress.get("black_lagoon"), dict) else {}
-            if bl.get("defeated_leech_supreme"):
+            if bl.get("defeated_leech_supreme") or (_LEECH_SUPREME_PROOF_ITEMS & all_owned_ids):
                 return "done", "api", ""
         elif task_id == "rift_defeat_bacte":
             col = zone_progress.get("colosseum") if isinstance(zone_progress.get("colosseum"), dict) else {}
@@ -613,7 +734,15 @@ def _evaluate_single_task(
                 return "in_progress", "api", ""
         return "todo", "api", ""
 
-    # 9. Village Plaza non-empty progress telemetry
+    if task_id == "rift_jacquelle":
+        if bool(rift.get("montezuma_unlocked")) or bool(found_cats):
+            return "done", "api", ""
+        return "unknown", "", ""
+
+    # 9. Village Plaza trophies & non-empty progress telemetry
+    if task_id == "rift_barry":
+        if "citizen" in secured_trophies or "RIFT_TROPHY_CITIZEN" in all_owned_ids:
+            return "done", "api", ""
     if task_id in _PLAZA_PROGRESS_KEYS:
         vp = zone_progress.get("village_plaza") if isinstance(zone_progress.get("village_plaza"), dict) else {}
         sub = vp.get(_PLAZA_PROGRESS_KEYS[task_id])
