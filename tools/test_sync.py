@@ -1209,6 +1209,54 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
             self.assertIn("72h (3 days)", err_text)
             self.assertNotIn("24h", err_text)
 
+    def test_render_state_md_croesus_kuudra_mixed_labels_and_et_dailies(self):
+        now = datetime.datetime(2026, 7, 15, 12, 0, tzinfo=datetime.timezone.utc)
+        uuid = "00000000000040008000000000000001"
+        profile_obj = {
+            "profile_id": "11111111111141118111111111111111",
+            "cute_name": "Banana",
+            "members": {uuid: {"currencies": {"coin_purse": 100.0}, "leveling": {"experience": 1000}}},
+        }
+        detail = sb_sync.build_profile_detail("TestPlayer", uuid, profile_obj, None, None, {}, {}, now_dt=now)
+        base_mods = {
+            "placed_minions": [],
+            "kings_met": 7,
+            "bazaar_orders": {"buy_count": 0, "sell_count": 0},
+            "island_chests_total_items": 0,
+            "effects": {},
+        }
+        md_kuudra = sb_sync.render_state_md(
+            detail,
+            now_dt=now,
+            daily_summary={
+                "utc_day": "2026-07-15",
+                "reset_in_str": "12h 0m",
+                "et_day": "2026-07-15",
+                "et_reset_in_str": "16h 0m",
+                "hotm_commissions": 2,
+                "hotf_starlyn_daily": 1,
+                "experiments_superpairs": 1,
+                "rift_infusions": 0,
+            },
+            local_mods={**base_mods, "croesus_unopened": [{"floor": "T4", "run_time_ms": 1, "expires_in_sec": 3600}]},
+        )
+        self.assertIn("unopened Kuudra chest(s)", md_kuudra)
+        self.assertIn("ET 2026-07-15", md_kuudra)
+        self.assertIn("16h 0m", md_kuudra)
+
+        md_mixed = sb_sync.render_state_md(
+            detail,
+            now_dt=now,
+            local_mods={
+                **base_mods,
+                "croesus_unopened": [
+                    {"floor": "F6", "run_time_ms": 1, "expires_in_sec": 3600},
+                    {"floor": "T4", "run_time_ms": 2, "expires_in_sec": 7200},
+                ],
+            },
+        )
+        self.assertIn("unopened dungeon/Kuudra chest(s)", md_mixed)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

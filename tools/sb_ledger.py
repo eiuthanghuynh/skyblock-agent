@@ -6,13 +6,17 @@ import hashlib
 import json
 import re
 import sqlite3
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_DB_PATH: Path = ROOT / "data" / "ledger.db"
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 
-# Official cumulative HOTM XP thresholds for Tiers 1..10
-HOTM_XP = [0, 3_000, 12_000, 37_000, 97_000, 197_000, 347_000, 557_000, 847_000, 1_247_000]
+from sb_constants import HOTM_XP  # noqa: E402
+
+DEFAULT_DB_PATH: Path = ROOT / "data" / "ledger.db"
 
 _EVENT_COUNTER_MAP = {
     "hotm_commission": "hotm_commissions",
@@ -30,6 +34,77 @@ def _normalize_utc(now_utc: datetime.datetime | None = None) -> datetime.datetim
     if now_utc.tzinfo is None:
         return now_utc.replace(tzinfo=datetime.timezone.utc)
     return now_utc.astimezone(datetime.timezone.utc)
+
+
+def _us_eastern_dst_bounds_utc(year: int) -> tuple[datetime.datetime, datetime.datetime]:
+    """Return (dst_start_utc, dst_end_utc) for US Eastern (2nd Sun Mar 07:00Z .. 1st Sun Nov 06:00Z)."""
+    mar1 = datetime.date(year, 3, 1)
+    mar_second_sun = mar1 + datetime.timedelta(days=((6 - mar1.weekday()) % 7) + 7)
+    dst_start = datetime.datetime(
+        mar_second_sun.year, 3, mar_second_sun.day, 7, 0, 0, tzinfo=datetime.timezone.utc
+    )
+
+    nov1 = datetime.date(year, 11, 1)
+    nov_first_sun = nov1 + datetime.timedelta(days=(6 - nov1.weekday()) % 7)
+    dst_end = datetime.datetime(
+        nov_first_sun.year, 11, nov_first_sun.day, 6, 0, 0, tzinfo=datetime.timezone.utc
+    )
+    return dst_start, dst_end
+
+
+def _et_offset_for_utc(dt_utc: datetime.datetime) -> datetime.timedelta:
+    dst_start, dst_end = _us_eastern_dst_bounds_utc(dt_utc.year)
+    if dst_start <= dt_utc < dst_end:
+        return datetime.timedelta(hours=-4)
+    return datetime.timedelta(hours=-5)
+
+
+def _et_midnight_utc_for_date(et_date: datetime.date) -> datetime.datetime:
+    dst_start, dst_end = _us_eastern_dst_bounds_utc(et_date.year)
+    cand_edt = datetime.datetime(
+        et_date.year, et_date.month, et_date.day, 4, 0, 0, tzinfo=datetime.timezone.utc
+    )
+    if dst_start <= cand_edt < dst_end:
+        return cand_edt
+    return datetime.datetime(
+        et_date.year, et_date.month, et_date.day, 5, 0, 0, tzinfo=datetime.timezone.utc
+    )
+
+
+def _et_day_bounds_utc_fallback(
+    now_utc: datetime.datetime,
+) -> tuple[str, datetime.datetime, datetime.datetime]:
+    now = _normalize_utc(now_utc)
+    et_date = (now + _et_offset_for_utc(now)).date()
+    start_utc = _et_midnight_utc_for_date(et_date)
+    end_utc = _et_midnight_utc_for_date(et_date + datetime.timedelta(days=1))
+    return et_date.isoformat(), start_utc, end_utc
+
+
+def _et_day_bounds_utc(
+    now_utc: datetime.datetime,
+) -> tuple[str, datetime.datetime, datetime.datetime]:
+    """Return (et_day, start_utc, end_utc) for US Eastern midnight bounds with pure-Python fallback."""
+    now = _normalize_utc(now_utc)
+    try:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    except ImportError:
+        return _et_day_bounds_utc_fallback(now)
+    try:
+        et_tz = ZoneInfo("America/New_York")
+    except (ZoneInfoNotFoundError, KeyError, OSError):
+        return _et_day_bounds_utc_fallback(now)
+
+    et_now = now.astimezone(et_tz)
+    et_date = et_now.date()
+    next_date = et_date + datetime.timedelta(days=1)
+    start_et = datetime.datetime(et_date.year, et_date.month, et_date.day, 0, 0, 0, tzinfo=et_tz)
+    end_et = datetime.datetime(next_date.year, next_date.month, next_date.day, 0, 0, 0, tzinfo=et_tz)
+    return (
+        et_date.isoformat(),
+        start_et.astimezone(datetime.timezone.utc),
+        end_et.astimezone(datetime.timezone.utc),
+    )
 
 
 def _parse_utc_iso(ts: str) -> datetime.datetime:
@@ -269,29 +344,29 @@ def _parse_utc_ts_ms(utc_ts: str | None) -> int | None:
         return None
 
 
-def get_dungeon_chest_opens(
+def _get_chest_opens(
     conn: sqlite3.Connection,
     profile_name: str,
+    event_type: str,
     since_utc: str | None = None,
 ) -> tuple[list[int], int | None]:
-    """Return (sorted open_ts_ms, earliest_logged_event_ms) for Croesus reconciliation."""
     if since_utc:
         rows = conn.execute(
             """
             SELECT utc_ts FROM events
-            WHERE profile_name = ? AND event_type = 'dungeon_chest_open' AND utc_ts >= ?
+            WHERE profile_name = ? AND event_type = ? AND utc_ts >= ?
             ORDER BY utc_ts ASC, occurrence_idx ASC
             """,
-            (profile_name, since_utc),
+            (profile_name, event_type, since_utc),
         ).fetchall()
     else:
         rows = conn.execute(
             """
             SELECT utc_ts FROM events
-            WHERE profile_name = ? AND event_type = 'dungeon_chest_open'
+            WHERE profile_name = ? AND event_type = ?
             ORDER BY utc_ts ASC, occurrence_idx ASC
             """,
-            (profile_name,),
+            (profile_name, event_type),
         ).fetchall()
 
     open_ts_ms: list[int] = []
@@ -300,9 +375,30 @@ def get_dungeon_chest_opens(
         if ms is not None:
             open_ts_ms.append(ms)
 
-    min_row = conn.execute("SELECT MIN(utc_ts) FROM events").fetchone()
+    min_row = conn.execute(
+        "SELECT MIN(utc_ts) FROM events WHERE profile_name = ?",
+        (profile_name,),
+    ).fetchone()
     coverage_start_ms = _parse_utc_ts_ms(min_row[0]) if (min_row and min_row[0]) else None
     return open_ts_ms, coverage_start_ms
+
+
+def get_dungeon_chest_opens(
+    conn: sqlite3.Connection,
+    profile_name: str,
+    since_utc: str | None = None,
+) -> tuple[list[int], int | None]:
+    """Return (sorted open_ts_ms, earliest_logged_event_ms) for Dungeon Croesus reconciliation."""
+    return _get_chest_opens(conn, profile_name, "dungeon_chest_open", since_utc=since_utc)
+
+
+def get_kuudra_chest_opens(
+    conn: sqlite3.Connection,
+    profile_name: str,
+    since_utc: str | None = None,
+) -> tuple[list[int], int | None]:
+    """Return (sorted open_ts_ms, earliest_logged_event_ms) for Kuudra Croesus reconciliation."""
+    return _get_chest_opens(conn, profile_name, "kuudra_chest_open", since_utc=since_utc)
 
 
 def get_state(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
@@ -416,13 +512,20 @@ def get_daily_summary(
     profile_name: str,
     now_utc: datetime.datetime | None = None,
 ) -> dict:
-    """Return Hypixel UTC-day daily counters, reset countdown, Rift timer, and today's events."""
+    """Return daily counters (UTC, ET-midnight, and 24h rolling), reset countdowns, Rift timer, and today's events."""
     now = _normalize_utc(now_utc)
     utc_day = now.strftime("%Y-%m-%d")
     now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     next_reset = datetime.datetime(now.year, now.month, now.day, tzinfo=datetime.timezone.utc) + datetime.timedelta(days=1)
     reset_in_minutes = max(0, int((next_reset - now).total_seconds() // 60))
     reset_in_str = f"{reset_in_minutes // 60}h {reset_in_minutes % 60}m"
+
+    et_day, et_start_utc, et_end_utc = _et_day_bounds_utc(now)
+    et_reset_in_minutes = max(0, int((et_end_utc - now).total_seconds() // 60))
+    et_reset_in_str = f"{et_reset_in_minutes // 60}h {et_reset_in_minutes % 60}m"
+    et_start_iso = et_start_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    et_end_iso = et_end_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    rolling_start_iso = (now - datetime.timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     rows = conn.execute(
         """
@@ -436,8 +539,10 @@ def get_daily_summary(
 
     counts = _empty_day_bucket()
     events_today = []
+    utc_day_types = {"hotf_starlyn_daily", "hotf_starlyn_claim", "experiment_addon", "rift_infusion_consumed"}
     for utc_ts, event_type, detail, source_file, occurrence_idx in rows:
-        _tally_event(counts, event_type)
+        if event_type in utc_day_types:
+            _tally_event(counts, event_type)
         events_today.append(
             {
                 "utc_ts": utc_ts,
@@ -447,6 +552,30 @@ def get_daily_summary(
                 "occurrence_idx": occurrence_idx,
             }
         )
+
+    et_rows = conn.execute(
+        """
+        SELECT event_type
+        FROM events
+        WHERE profile_name = ? AND event_type IN ('hotm_commission', 'fetchur_done')
+          AND utc_ts >= ? AND utc_ts < ?
+        """,
+        (profile_name, et_start_iso, et_end_iso),
+    ).fetchall()
+    for (event_type,) in et_rows:
+        _tally_event(counts, event_type)
+
+    rolling_rows = conn.execute(
+        """
+        SELECT event_type
+        FROM events
+        WHERE profile_name = ? AND event_type IN ('experiment_superpairs', 'puzzler_done')
+          AND utc_ts >= ? AND utc_ts <= ?
+        """,
+        (profile_name, rolling_start_iso, now_iso),
+    ).fetchall()
+    for (event_type,) in rolling_rows:
+        _tally_event(counts, event_type)
 
     rift_row = conn.execute(
         """
@@ -467,6 +596,9 @@ def get_daily_summary(
         "utc_day": utc_day,
         "reset_in_minutes": reset_in_minutes,
         "reset_in_str": reset_in_str,
+        "et_day": et_day,
+        "et_reset_in_minutes": et_reset_in_minutes,
+        "et_reset_in_str": et_reset_in_str,
         **counts,
         "last_rift_utc": last_rift_utc,
         "last_rift_ago_str": last_rift_ago_str,

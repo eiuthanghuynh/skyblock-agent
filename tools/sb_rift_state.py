@@ -104,9 +104,14 @@ _LEECH_SUPREME_PROOF_ITEMS: frozenset[str] = frozenset(
 )
 
 _ITEM_GATED_TASKS: dict[str, set[str]] = {
-    "rift_deadgehog_helmet": {"NOT_DEADGEHOG_MASK"},
+    "rift_deadgehog_helmet": {
+        "NOT_DEADGEHOG_MASK",
+        "AGARICUS_CAP_CAP",
+        "ANTI_BITE_SCARF",
+        "DETRANSFIGURED_MASK",
+    },
     "rift_complete_okron": {"WARDING_TRINKET"},
-    "rift_disinfestor": {"DISINFESTOR_GLOVES"},
+    "rift_disinfestor": {"DISINFESTOR_GLOVES", "SHENS_RINGALIA"},
     "rift_cave_1_craft_pickaxe": {
         "SELF_RECURSIVE_PICKAXE",
         "ANTI_SENTIENT_PICKAXE",
@@ -114,6 +119,14 @@ _ITEM_GATED_TASKS: dict[str, set[str]] = {
         "CHRONO_PICKAXE",
     },
     "rift_unhinged_kloon": {"DEFECTIVE_MONITOR"},
+    "rift_obtain_healing_melon": {"HEALING_MELON", "JUICY_HEALING_MELON"},
+}
+
+_RIFT_ACCESSORY_PREDECESSORS: dict[str, tuple[str, ...]] = {
+    "BLOOD_DONOR_RING": ("BLOOD_DONOR_TALISMAN",),
+    "BLOOD_DONOR_ARTIFACT": ("BLOOD_DONOR_TALISMAN", "BLOOD_DONOR_RING"),
+    "TWO_IQ_POINT": ("IQ_POINT",),
+    "RING_OF_ETERNAL_LOVE": ("RING_OF_BROKEN_LOVE",),
 }
 
 _TROPHY_TASKS: dict[str, tuple[str, str]] = {
@@ -291,7 +304,7 @@ def extract_rift_accessories(
             if item is not None:
                 candidates[iid] = item
 
-    # Drop explicit upgrade_from predecessors when the upgraded item is present.
+    # Drop explicit upgrade_from predecessors and known unnumbered Rift upgrade chains.
     superseded_ids: set[str] = set()
     for iid in candidates:
         meta = all_by_id.get(iid) or {}
@@ -302,6 +315,8 @@ def extract_rift_accessories(
             for prev_id in upg:
                 if str(prev_id or "").strip():
                     superseded_ids.add(str(prev_id).strip().upper())
+        for prev_id in _RIFT_ACCESSORY_PREDECESSORS.get(iid, ()):
+            superseded_ids.add(prev_id)
 
     # Deduplicate tiered families (<PREFIX>_<INT>), keeping highest tier per prefix.
     highest_tier_by_prefix: dict[str, tuple[int, str]] = {}
@@ -565,12 +580,22 @@ def _item_evidence(target_ids: set[str], api_ids: set[str], mod_ids: set[str]) -
     return ""
 
 
+def _has_collection(collections: dict, coll_id: str) -> bool:
+    entry = collections.get(coll_id)
+    if isinstance(entry, dict):
+        return int(entry.get("amount") or 0) > 0 or int(entry.get("tier") or 0) > 0
+    if isinstance(entry, (int, float)):
+        return entry > 0
+    return False
+
+
 def _evaluate_single_task(
     task_id: str,
     zone_key: str,
     *,
     api_loaded: bool,
     rift: dict,
+    collections: dict,
     secured_trophies: set[str],
     found_cats: set[str],
     killed_eyes: set[str],
@@ -633,6 +658,42 @@ def _evaluate_single_task(
     if task_id in _ITEM_GATED_TASKS:
         ev = _item_evidence(_ITEM_GATED_TASKS[task_id], api_ids, mod_ids)
         return ("done", ev, "") if ev else ("unknown", "", "")
+
+    # Item-verified quest completions (also checked against zone_progress below if API loaded)
+    if task_id == "rift_seraphine":
+        ev = _item_evidence({"DETRANSFIGURED_MASK"}, api_ids, mod_ids)
+        if ev:
+            return "done", ev, ""
+    elif task_id == "rift_shania":
+        ev = _item_evidence({"CHICKEN_LEGGS", "FEMURGROWTH_LEGGINGS"}, api_ids, mod_ids)
+        if ev:
+            return "done", ev, ""
+    elif task_id == "rift_seymour":
+        ev = _item_evidence({"EXCEEDINGLY_COMFY_SNEAKERS", "GUNTHER_SNEAKERS"}, api_ids, mod_ids)
+        if ev:
+            return "done", ev, ""
+    elif task_id == "rift_west_parkour":
+        ev = _item_evidence({"GUNTHER_SNEAKERS"}, api_ids, mod_ids)
+        if ev:
+            return "done", ev, ""
+    elif task_id == "rift_find_shen":
+        ev = _item_evidence({"SHENS_RINGALIA"}, api_ids, mod_ids)
+        if ev:
+            return "done", ev, ""
+    elif task_id == "rift_cave_5_unlock_collection":
+        if _has_collection(collections, "METAL_HEART"):
+            return "done", "api", ""
+        ev = _item_evidence({"METAL_HEART"}, api_ids, mod_ids)
+        if ev:
+            return "done", ev, ""
+        return "unknown", "", ""
+    elif task_id == "rift_mountain_unlock_timite":
+        if _has_collection(collections, "TIMITE"):
+            return "done", "api", ""
+        ev = _item_evidence({"TIMITE"}, api_ids, mod_ids)
+        if ev:
+            return "done", ev, ""
+        return "unknown", "", ""
 
     # 4. Wyld Armor Set (rift_trafficker) — 4-slot equivalence across Rift upgrade chains
     if task_id == "rift_trafficker":
@@ -739,14 +800,56 @@ def _evaluate_single_task(
             return "done", "api", ""
         return "unknown", "", ""
 
-    # 9. Village Plaza trophies & non-empty progress telemetry
+    # 9. Village Plaza, Dreadfarm, West Village & Mountaintop progress telemetry
+    vp = zone_progress.get("village_plaza") if isinstance(zone_progress.get("village_plaza"), dict) else {}
+    mt = zone_progress.get("mountaintop") if isinstance(zone_progress.get("mountaintop"), dict) else {}
+
     if task_id == "rift_barry":
         if "citizen" in secured_trophies or "RIFT_TROPHY_CITIZEN" in all_owned_ids:
             return "done", "api", ""
+    if task_id == "rift_shania":
+        df = zone_progress.get("dreadfarm") if isinstance(zone_progress.get("dreadfarm"), dict) else {}
+        if df.get("shania") or df.get("completed_shania"):
+            return "done", "api", ""
+        return "unknown", "", ""
+    if task_id == "rift_seymour":
+        if vp.get("seymour") or vp.get("fancy_sneakers"):
+            return "done", "api", ""
+        return "unknown", "", ""
+    if task_id == "rift_west_parkour":
+        wv = zone_progress.get("west_village") if isinstance(zone_progress.get("west_village"), dict) else {}
+        if wv.get("gunther_race") or wv.get("west_parkour") or wv.get("race_completed"):
+            return "done", "api", ""
+        return "unknown", "", ""
+    if task_id == "rift_find_shen":
+        shen_zp = zone_progress.get("shen") if isinstance(zone_progress.get("shen"), dict) else {}
+        mt_shen = mt.get("shen")
+        if mt.get("found_shen") or mt.get("shen_completed") or mt_shen is True or shen_zp:
+            return "done", "api", ""
+        if isinstance(mt_shen, dict) and mt_shen:
+            return ("done" if mt_shen.get("completed") else "in_progress"), "api", ""
+        return "unknown", "", ""
+    if task_id == "rift_reverse_murder_part_three":
+        if "mountain" in secured_trophies or "RIFT_TROPHY_MOUNTAIN" in all_owned_ids:
+            return "done", "api", ""
+        vp_murder = vp.get("murder") if isinstance(vp.get("murder"), dict) else {}
+        mt_murder = mt.get("murder") if isinstance(mt.get("murder"), dict) else {}
+        if (
+            vp_murder.get("completed")
+            or vp_murder.get("part_three")
+            or vp_murder.get("wallet")
+            or mt_murder.get("completed")
+            or mt_murder.get("wallet")
+        ):
+            return "done", "api", ""
+        if mt_murder:
+            return "in_progress", "api", ""
+        return "unknown", "", ""
     if task_id in _PLAZA_PROGRESS_KEYS:
-        vp = zone_progress.get("village_plaza") if isinstance(zone_progress.get("village_plaza"), dict) else {}
         sub = vp.get(_PLAZA_PROGRESS_KEYS[task_id])
         if isinstance(sub, dict) and sub:
+            if task_id == "rift_seraphine" and sub.get("completed"):
+                return "done", "api", ""
             return "in_progress", "api", ""
         return "unknown", "", ""
 
@@ -767,6 +870,11 @@ def evaluate_rift_guide(
 
     api_loaded = isinstance(detail, dict) and isinstance(detail.get("rift"), dict)
     rift = (detail.get("rift") if api_loaded else {}) or {}
+    collections = (
+        detail.get("collections")
+        if isinstance(detail, dict) and isinstance(detail.get("collections"), dict)
+        else {}
+    )
 
     secured_trophies = {
         str(entry.get("type") if isinstance(entry, dict) else entry or "").strip().lower()
@@ -818,6 +926,7 @@ def evaluate_rift_guide(
                 zone_key,
                 api_loaded=api_loaded,
                 rift=rift,
+                collections=collections,
                 secured_trophies=secured_trophies,
                 found_cats=found_cats,
                 killed_eyes=killed_eyes,

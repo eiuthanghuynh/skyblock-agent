@@ -815,8 +815,11 @@ def _format_dailies_line(daily_summary: dict, now_dt: datetime.datetime) -> str:
     starlyn = int(daily_summary.get("hotf_starlyn_daily", 0) or 0)
     exps = int(daily_summary.get("experiments_superpairs", 0) or 0)
     rift = int(daily_summary.get("rift_infusions", 0) or 0)
+    et_day = daily_summary.get("et_day")
+    et_reset = daily_summary.get("et_reset_in_str")
+    et_part = f" | ET {et_day}, reset in {et_reset}" if (et_day and et_reset) else ""
     return (
-        f"- **Dailies (UTC {utc_day}, reset in {reset_in_str}):** "
+        f"- **Dailies (UTC {utc_day}, reset in {reset_in_str}{et_part}):** "
         f"HOTM Comms {comms}/4 | HOTF Starlyn {starlyn}/3 | Experiments {exps}/1 | Rift Infusions {rift} used"
     )
 
@@ -991,10 +994,19 @@ def render_state_md(
             gaps.append(f"**King Talisman ({kings_met}/7 Kings met):** Talk to remaining Kings in Dwarven Mines Royal Palace.")
         croesus_unopened = local_mods.get("croesus_unopened") or []
         if croesus_unopened:
+            has_kuudra = any(str(r.get("floor") or "").strip().upper().startswith("T") for r in croesus_unopened)
+            has_dungeon = any(not str(r.get("floor") or "").strip().upper().startswith("T") for r in croesus_unopened)
+            if has_kuudra and has_dungeon:
+                chest_kind = "dungeon/Kuudra"
+            elif has_kuudra:
+                chest_kind = "Kuudra"
+            else:
+                chest_kind = "dungeon"
+            claim_loc = "Croesus (Dungeon Hub / Forgotten Skull)" if has_kuudra else "Dungeon Hub"
             floors = ", ".join(str(r.get("floor") or "?") for r in croesus_unopened[:5])
             gaps.append(
-                f"**Croesus ({len(croesus_unopened)} unopened dungeon chest(s): {floors}):** "
-                f"Claim in Dungeon Hub before {CROESUS_WINDOW_HOURS}h expiry!"
+                f"**Croesus ({len(croesus_unopened)} unopened {chest_kind} chest(s): {floors}):** "
+                f"Claim in {claim_loc} before {CROESUS_WINDOW_HOURS}h expiry!"
             )
 
     delta_block = "\n".join(deltas) if deltas else "_None_"

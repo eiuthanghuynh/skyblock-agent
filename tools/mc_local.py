@@ -20,7 +20,7 @@ import sb_ledger  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = ROOT / "profile" / "config.json"
-LOG_PARSER_VERSION = "2"
+LOG_PARSER_VERSION = "3"
 
 _MC_COLOR_RE = re.compile(r"§[0-9a-fk-orA-FK-ORzZ]")
 _LOG_TIME_RE = re.compile(r"^\[(\d{2}):(\d{2}):(\d{2})\]")
@@ -31,6 +31,14 @@ _GZ_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-|\.)")
 _PROFILE_SWITCH_RE = re.compile(r"^You are playing on profile:\s+([A-Za-z0-9_]+)")
 _HOTM_COMMISSION_RE = re.compile(r"^(.+?)\s+Commission Complete!")
 _HOTF_STARLYN_DAILY_RE = re.compile(r"\+\s*[\d,]+\s+HOTF Exp\s+\(Daily Bonus\)")
+_HOTF_STARLYN_WHISPER_DAILY_RE = re.compile(
+    r"\+\s*[\d,]+\s+(?:Forest|Desert)\s+Whispers\s+\(Daily Bonus\)",
+    re.IGNORECASE,
+)
+_HOTF_STARLYN_SUMMARY_RE = re.compile(
+    r"^\+\s*([\d,]+)\s+(?:HOTF Exp|(?:Forest|Desert)\s+Whispers)$",
+    re.IGNORECASE,
+)
 _HOTF_STARLYN_CLAIM_RE = re.compile(r"^STARLYN CONTEST REWARDS CLAIMED$")
 _EXP_SUPERPAIRS_RE = re.compile(r"^You claimed the Superpairs rewards!$")
 _EXP_ADDON_RE = re.compile(r"^You claimed the (Chronomatron|Ultrasequencer) rewards!$")
@@ -44,6 +52,10 @@ _PUZZLER_DONE_RE = re.compile(
 _CROESUS_WINDOW_MS = CROESUS_WINDOW_MS
 _DUNGEON_CHEST_OPEN_RE = re.compile(
     r"^(WOOD|GOLD|DIAMOND|EMERALD|OBSIDIAN|BEDROCK)\s+CHEST\s+REWARDS$",
+    re.IGNORECASE,
+)
+_KUUDRA_CHEST_OPEN_RE = re.compile(
+    r"^(FREE|PAID|KUUDRA(?:\s+[A-Z]+)*)\s+CHEST\s+REWARDS$",
     re.IGNORECASE,
 )
 
@@ -129,7 +141,7 @@ def strip_mc(text: str) -> str:
 def _match_chat_event(text: str) -> tuple[str, str] | None:
     if m := _HOTM_COMMISSION_RE.match(text):
         return "hotm_commission", m.group(1).strip()
-    if _HOTF_STARLYN_DAILY_RE.search(text):
+    if _HOTF_STARLYN_DAILY_RE.search(text) or _HOTF_STARLYN_WHISPER_DAILY_RE.search(text):
         return "hotf_starlyn_daily", text
     if _HOTF_STARLYN_CLAIM_RE.match(text):
         return "hotf_starlyn_claim", "Starlyn Contest"
@@ -145,6 +157,8 @@ def _match_chat_event(text: str) -> tuple[str, str] | None:
         return "fetchur_done", "Fetchur"
     if m := _PUZZLER_DONE_RE.match(text):
         return "puzzler_done", "Puzzler"
+    if m := _KUUDRA_CHEST_OPEN_RE.match(text):
+        return "kuudra_chest_open", m.group(1).upper()
     if m := _DUNGEON_CHEST_OPEN_RE.match(text):
         return "dungeon_chest_open", m.group(1).upper()
     if m := _SB_LEVEL_UP_RE.match(text):
@@ -170,6 +184,7 @@ def parse_chat_lines(
     active_profile = str(default_profile or "Banana")
     events: list[dict] = []
     seen_in_sec: dict[tuple[str, str, str, str], int] = {}
+    starlyn_claim: dict | None = None
 
     for raw_line in lines:
         line = raw_line.rstrip("\r\n")
@@ -198,13 +213,46 @@ def parse_chat_lines(
 
         if pm := _PROFILE_SWITCH_RE.match(base_text):
             active_profile = pm.group(1)
+            starlyn_claim = None
             continue
+
+        if starlyn_claim is not None:
+            if (
+                cur_date != starlyn_claim["date"]
+                or cur_secs < starlyn_claim["secs"]
+                or (cur_secs - starlyn_claim["secs"]) > 2
+                or starlyn_claim["lines_left"] <= 0
+            ):
+                starlyn_claim = None
+            else:
+                starlyn_claim["lines_left"] -= 1
 
         matched = _match_chat_event(base_text)
         if matched is None:
-            continue
+            if starlyn_claim is not None:
+                sm = _HOTF_STARLYN_SUMMARY_RE.match(base_text)
+                if sm:
+                    amt = int(sm.group(1).replace(",", ""))
+                    if amt >= 1200 and not starlyn_claim["saw_explicit"] and not starlyn_claim["emitted_summary"]:
+                        matched = ("hotf_starlyn_daily", base_text)
+                        starlyn_claim["emitted_summary"] = True
+            if matched is None:
+                continue
 
         event_type, detail = matched
+        if event_type == "hotf_starlyn_claim":
+            starlyn_claim = {
+                "date": cur_date,
+                "secs": cur_secs,
+                "lines_left": 8,
+                "saw_explicit": False,
+                "emitted_summary": False,
+            }
+        elif event_type == "hotf_starlyn_daily":
+            if starlyn_claim is not None:
+                starlyn_claim["saw_explicit"] = True
+        else:
+            starlyn_claim = None
         local_dt = datetime.datetime(
             cur_date.year, cur_date.month, cur_date.day, hh, mm, ss, tzinfo=tz
         )
@@ -477,19 +525,11 @@ def read_skyhanni_snapshot(
     return out
 
 
-def reconcile_croesus_unopened(
+def _reconcile_croesus_queue(
     runs: list[dict],
-    chest_open_ts_ms: list[int],
-    *,
+    open_ts_ms: list[int],
     log_coverage_start_ms: int | None = None,
 ) -> list[dict]:
-    """Reconcile SkyHanni Croesus runs against chat '* CHEST REWARDS' opens.
-
-    SkyHanni only updates run openState to OPENED when the Croesus main menu is
-    re-opened, leaving the last claimed chest (or chests claimed inside the
-    boss room) stuck as UNOPENED. Reconciling chronologically against logged
-    chest-open events resolves stale UNOPENED states without any blind offset.
-    """
     unopened_fallback = sorted(
         (
             {
@@ -502,14 +542,14 @@ def reconcile_croesus_unopened(
         ),
         key=lambda r: r["expires_in_sec"],
     )
-    if not unopened_fallback or not chest_open_ts_ms:
+    if not unopened_fallback or not open_ts_ms:
         return unopened_fallback
 
-    opens_sorted = sorted(int(ts) for ts in chest_open_ts_ms)
+    opens_sorted = sorted(int(ts) for ts in open_ts_ms)
     coverage_start = int(log_coverage_start_ms) if log_coverage_start_ms is not None else opens_sorted[0]
 
     # Build chronological event list: kind 0 = run completed (whole-second floor to match MC log timestamps),
-    # kind 1 = dungeon chest opened in chat.
+    # kind 1 = chest opened in chat.
     timeline: list[tuple[int, int, int, dict | None]] = []
     seq = 0
     for r in sorted(runs, key=lambda x: int(x["run_time_ms"])):
@@ -550,6 +590,35 @@ def reconcile_croesus_unopened(
                 pending_unopened.popleft()
 
     return sorted(pending_unopened, key=lambda r: r["expires_in_sec"])
+
+
+def reconcile_croesus_unopened(
+    runs: list[dict],
+    chest_open_ts_ms: list[int],
+    *,
+    kuudra_open_ts_ms: list[int] | None = None,
+    log_coverage_start_ms: int | None = None,
+) -> list[dict]:
+    """Reconcile SkyHanni Croesus runs against Dungeon and Kuudra chat chest-open FIFO queues.
+
+    SkyHanni only updates run openState to OPENED when the Croesus main menu is
+    re-opened, leaving the last claimed chest (or chests claimed inside the
+    boss room) stuck as UNOPENED. Dungeon (non-T*) and Kuudra (T1-T5) runs are
+    reconciled in independent FIFO queues so Dungeon opens never clear Kuudra runs
+    and vice versa.
+    """
+    dungeon_runs = [r for r in runs if not str(r.get("floor") or "").strip().upper().startswith("T")]
+    kuudra_runs = [r for r in runs if str(r.get("floor") or "").strip().upper().startswith("T")]
+    rem = _reconcile_croesus_queue(
+        dungeon_runs,
+        list(chest_open_ts_ms or []),
+        log_coverage_start_ms=log_coverage_start_ms,
+    ) + _reconcile_croesus_queue(
+        kuudra_runs,
+        list(kuudra_open_ts_ms or []),
+        log_coverage_start_ms=log_coverage_start_ms,
+    )
+    return sorted(rem, key=lambda r: r["expires_in_sec"])
 
 
 def _read_skyblockapi_file(
@@ -918,11 +987,14 @@ def read_all_local_snapshots(
 
     croesus_unopened = sh["croesus_unopened"]
     if conn is not None and croesus_unopened:
-        open_ts_ms, coverage_start_ms = sb_ledger.get_dungeon_chest_opens(conn, profile_name)
-        if open_ts_ms:
+        open_ts_ms, d_cov = sb_ledger.get_dungeon_chest_opens(conn, profile_name)
+        kuudra_open_ts_ms, k_cov = sb_ledger.get_kuudra_chest_opens(conn, profile_name)
+        coverage_start_ms = d_cov if d_cov is not None else k_cov
+        if open_ts_ms or kuudra_open_ts_ms:
             croesus_unopened = reconcile_croesus_unopened(
                 sh.get("croesus_runs") or [],
                 open_ts_ms,
+                kuudra_open_ts_ms=kuudra_open_ts_ms,
                 log_coverage_start_ms=coverage_start_ms,
             )
 

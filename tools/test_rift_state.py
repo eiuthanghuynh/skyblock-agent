@@ -726,6 +726,108 @@ class TestEvaluateRiftGuide(unittest.TestCase):
         self.assertEqual(tasks2["rift_jacquelle"]["status"], "unknown")
         self.assertEqual(tasks2["rift_porhtal"]["status"], "unknown")
 
+    def test_unnumbered_rift_accessory_upgrade_chain_deduplication(self):
+        items = _make_sample_hypixel_items() + [
+            {"id": "TWO_IQ_POINT", "name": "§92 IQ Point", "origin": "RIFT", "category": "ACCESSORY", "rift_transferrable": True},
+            {"id": "BLOOD_DONOR_TALISMAN", "name": "§aBlood Donor Talisman", "origin": "RIFT", "category": "ACCESSORY", "rift_transferrable": True},
+            {"id": "BLOOD_DONOR_RING", "name": "§9Blood Donor Ring", "origin": "RIFT", "category": "ACCESSORY", "rift_transferrable": True},
+            {"id": "RING_OF_BROKEN_LOVE", "name": "§aRing of Broken Love", "origin": "RIFT", "category": "ACCESSORY"},
+            {"id": "RING_OF_ETERNAL_LOVE", "name": "§5Ring of Eternal Love", "origin": "RIFT", "category": "ACCESSORY"},
+        ]
+        skyblocker = {
+            "accessories": [
+                "RING_OF_BROKEN_LOVE",
+                "RING_OF_ETERNAL_LOVE",
+            ],
+            "recombobulated": [],
+            "errors": [],
+        }
+        detail = {
+            "gear": {"talisman_bag": [], "inventory": [], "ender_chest": [], "backpacks": {}},
+            "rift": {
+                "accessories": [
+                    {"id": "IQ_POINT", "name": "IQ Point"},
+                    {"id": "TWO_IQ_POINT", "name": "2 IQ Point"},
+                    {"id": "BLOOD_DONOR_TALISMAN", "name": "Blood Donor Talisman"},
+                    {"id": "BLOOD_DONOR_RING", "name": "Blood Donor Ring"},
+                ],
+                "inventory": [],
+                "ender_chest": [],
+            },
+        }
+        out = sb_rift_state.extract_rift_accessories(detail, skyblocker, items)
+        ids = {x["id"] for x in out}
+        self.assertEqual(ids, {"TWO_IQ_POINT", "BLOOD_DONOR_RING", "RING_OF_ETERNAL_LOVE"})
+
+    def test_deadgehog_disinfestor_variants_and_all_9_missed_guide_tasks(self):
+        guide = _make_full_9_zone_guide()
+
+        # Deadgehog helmet upgrade variants
+        for helm_id in ("NOT_DEADGEHOG_MASK", "AGARICUS_CAP_CAP", "ANTI_BITE_SCARF", "DETRANSFIGURED_MASK"):
+            zones = sb_rift_state.evaluate_rift_guide({"rift": {"armor": [{"id": helm_id}]}}, guide)
+            tasks = {t["id"]: t for z in zones for t in z["tasks"]}
+            self.assertEqual(tasks["rift_deadgehog_helmet"]["status"], "done", msg=helm_id)
+
+        # SHENS_RINGALIA proves both rift_disinfestor and rift_find_shen
+        zones_shen = sb_rift_state.evaluate_rift_guide(
+            {"rift": {"equipment": [{"id": "SHENS_RINGALIA"}]}},
+            guide,
+        )
+        tasks_shen = {t["id"]: t for z in zones_shen for t in z["tasks"]}
+        self.assertEqual(tasks_shen["rift_disinfestor"]["status"], "done")
+        self.assertEqual(tasks_shen["rift_find_shen"]["status"], "done")
+
+        # All 9 missed tasks via deterministic API/item signals
+        detail_9 = {
+            "collections": {
+                "METAL_HEART": {"name": "Living Metal Heart", "amount": 2, "tier": 1, "max_tier": 5},
+                "TIMITE": {"name": "Timite", "amount": 10, "tier": 1, "max_tier": 6},
+            },
+            "rift": {
+                "secured_trophies": [{"type": "mountain"}],
+                "armor": [
+                    {"id": "DETRANSFIGURED_MASK"},
+                    {"id": "CHICKEN_LEGGS"},
+                    {"id": "GUNTHER_SNEAKERS"},
+                ],
+                "inventory": [
+                    {"id": "JUICY_HEALING_MELON"},
+                    {"id": "EXCEEDINGLY_COMFY_SNEAKERS"},
+                ],
+                "equipment": [{"id": "SHENS_RINGALIA"}],
+            },
+        }
+        zones_9 = sb_rift_state.evaluate_rift_guide(detail_9, guide)
+        tasks_9 = {t["id"]: t for z in zones_9 for t in z["tasks"]}
+        for tid in (
+            "rift_seraphine",
+            "rift_cave_5_unlock_collection",
+            "rift_mountain_unlock_timite",
+            "rift_find_shen",
+            "rift_obtain_healing_melon",
+            "rift_reverse_murder_part_three",
+            "rift_shania",
+            "rift_seymour",
+            "rift_west_parkour",
+        ):
+            self.assertEqual(tasks_9[tid]["status"], "done", msg=tid)
+
+        # Without signals, none of the 9 falsely mark as done
+        zones_empty = sb_rift_state.evaluate_rift_guide({"collections": {}, "rift": {}}, guide)
+        tasks_empty = {t["id"]: t for z in zones_empty for t in z["tasks"]}
+        for tid in (
+            "rift_seraphine",
+            "rift_cave_5_unlock_collection",
+            "rift_mountain_unlock_timite",
+            "rift_find_shen",
+            "rift_obtain_healing_melon",
+            "rift_reverse_murder_part_three",
+            "rift_shania",
+            "rift_seymour",
+            "rift_west_parkour",
+        ):
+            self.assertNotEqual(tasks_empty[tid]["status"], "done", msg=tid)
+
 
 if __name__ == "__main__":
     unittest.main()

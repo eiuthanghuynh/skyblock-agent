@@ -381,6 +381,172 @@ class TestLedger(unittest.TestCase):
         )
         self.assertIn(("guide", "rift_wyld_sirius"), sb_ledger.get_rift_overrides(self.conn, "Bingo"))
 
+    def test_hotm_xp_imported_from_sb_constants(self):
+        import sb_constants
+        self.assertIs(sb_ledger.HOTM_XP, sb_constants.HOTM_XP)
+
+    def test_et_timezone_est_edt_dst_transitions_and_rolling_resets(self):
+        # 1. Pure-Python fallback matches EST, EDT, and DST transition days
+        cases = [
+            # Winter EST (UTC-5): 04:59:59Z is still prev ET day; 05:00:00Z is new ET day
+            (
+                datetime.datetime(2026, 1, 15, 4, 59, 59, tzinfo=datetime.timezone.utc),
+                "2026-01-14",
+                datetime.datetime(2026, 1, 14, 5, 0, 0, tzinfo=datetime.timezone.utc),
+                datetime.datetime(2026, 1, 15, 5, 0, 0, tzinfo=datetime.timezone.utc),
+            ),
+            (
+                datetime.datetime(2026, 1, 15, 5, 0, 0, tzinfo=datetime.timezone.utc),
+                "2026-01-15",
+                datetime.datetime(2026, 1, 15, 5, 0, 0, tzinfo=datetime.timezone.utc),
+                datetime.datetime(2026, 1, 16, 5, 0, 0, tzinfo=datetime.timezone.utc),
+            ),
+            # Spring forward (2nd Sunday of March 2026 = 2026-03-08): 23-hour ET day
+            (
+                datetime.datetime(2026, 3, 8, 12, 0, 0, tzinfo=datetime.timezone.utc),
+                "2026-03-08",
+                datetime.datetime(2026, 3, 8, 5, 0, 0, tzinfo=datetime.timezone.utc),
+                datetime.datetime(2026, 3, 9, 4, 0, 0, tzinfo=datetime.timezone.utc),
+            ),
+            # Summer EDT (UTC-4): 03:59:59Z is prev ET day; 04:00:00Z is new ET day
+            (
+                datetime.datetime(2026, 7, 15, 3, 59, 59, tzinfo=datetime.timezone.utc),
+                "2026-07-14",
+                datetime.datetime(2026, 7, 14, 4, 0, 0, tzinfo=datetime.timezone.utc),
+                datetime.datetime(2026, 7, 15, 4, 0, 0, tzinfo=datetime.timezone.utc),
+            ),
+            (
+                datetime.datetime(2026, 7, 15, 4, 0, 0, tzinfo=datetime.timezone.utc),
+                "2026-07-15",
+                datetime.datetime(2026, 7, 15, 4, 0, 0, tzinfo=datetime.timezone.utc),
+                datetime.datetime(2026, 7, 16, 4, 0, 0, tzinfo=datetime.timezone.utc),
+            ),
+            # Fall back (1st Sunday of November 2026 = 2026-11-01): 25-hour ET day
+            (
+                datetime.datetime(2026, 11, 1, 12, 0, 0, tzinfo=datetime.timezone.utc),
+                "2026-11-01",
+                datetime.datetime(2026, 11, 1, 4, 0, 0, tzinfo=datetime.timezone.utc),
+                datetime.datetime(2026, 11, 2, 5, 0, 0, tzinfo=datetime.timezone.utc),
+            ),
+        ]
+        for dt, exp_day, exp_start, exp_end in cases:
+            self.assertEqual(sb_ledger._et_day_bounds_utc_fallback(dt), (exp_day, exp_start, exp_end))
+            self.assertEqual(sb_ledger._et_day_bounds_utc(dt), (exp_day, exp_start, exp_end))
+
+        # Force fallback path when ZoneInfoNotFoundError is raised
+        import zoneinfo
+        with mock.patch.object(zoneinfo, "ZoneInfo", side_effect=zoneinfo.ZoneInfoNotFoundError("no tzdata")):
+            self.assertEqual(
+                sb_ledger._et_day_bounds_utc(datetime.datetime(2026, 7, 15, 12, 0, 0, tzinfo=datetime.timezone.utc)),
+                (
+                    "2026-07-15",
+                    datetime.datetime(2026, 7, 15, 4, 0, 0, tzinfo=datetime.timezone.utc),
+                    datetime.datetime(2026, 7, 16, 4, 0, 0, tzinfo=datetime.timezone.utc),
+                ),
+            )
+
+        # 2. get_daily_summary ET-midnight (comms/fetchur) + 24h rolling (puzzler/superpairs)
+        events = [
+            # Before ET midnight (03:30Z on 2026-07-15 = 23:30 EDT on 2026-07-14) -> NOT in 2026-07-15 ET day
+            {
+                "profile_name": "Banana",
+                "utc_ts": "2026-07-15T03:30:00Z",
+                "utc_day": "2026-07-15",
+                "event_type": "hotm_commission",
+                "detail": "Prev ET Comm",
+                "source_file": "latest.log",
+                "occurrence_idx": 0,
+            },
+            {
+                "profile_name": "Banana",
+                "utc_ts": "2026-07-15T03:35:00Z",
+                "utc_day": "2026-07-15",
+                "event_type": "fetchur_done",
+                "detail": "Fetchur",
+                "source_file": "latest.log",
+                "occurrence_idx": 0,
+            },
+            # After ET midnight (04:30Z = 00:30 EDT on 2026-07-15) -> IN 2026-07-15 ET day
+            {
+                "profile_name": "Banana",
+                "utc_ts": "2026-07-15T04:30:00Z",
+                "utc_day": "2026-07-15",
+                "event_type": "hotm_commission",
+                "detail": "Curr ET Comm",
+                "source_file": "latest.log",
+                "occurrence_idx": 0,
+            },
+            # Rolling 24h window relative to 2026-07-15T12:00:00Z:
+            # 11:59Z yesterday (>24h ago) -> excluded; 12:05Z yesterday (23h55m ago, prev UTC & ET day) -> included!
+            {
+                "profile_name": "Banana",
+                "utc_ts": "2026-07-14T11:59:00Z",
+                "utc_day": "2026-07-14",
+                "event_type": "experiment_superpairs",
+                "detail": "Superpairs",
+                "source_file": "2026-07-14-1.log.gz",
+                "occurrence_idx": 0,
+            },
+            {
+                "profile_name": "Banana",
+                "utc_ts": "2026-07-14T12:05:00Z",
+                "utc_day": "2026-07-14",
+                "event_type": "puzzler_done",
+                "detail": "Puzzler",
+                "source_file": "2026-07-14-1.log.gz",
+                "occurrence_idx": 0,
+            },
+        ]
+        sb_ledger.insert_events(self.conn, events)
+        now_edt = datetime.datetime(2026, 7, 15, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        summary = sb_ledger.get_daily_summary(self.conn, "Banana", now_utc=now_edt)
+        self.assertEqual(summary["utc_day"], "2026-07-15")
+        self.assertEqual(summary["et_day"], "2026-07-15")
+        self.assertEqual(summary["et_reset_in_str"], "16h 0m")
+        self.assertEqual(summary["hotm_commissions"], 1)
+        self.assertFalse(summary["fetchur_done"])
+        self.assertEqual(summary["experiments_superpairs"], 0)
+        self.assertTrue(summary["puzzler_done"])
+
+    def test_chest_opens_profile_scoped_min_ts_and_kuudra(self):
+        events = [
+            {
+                "profile_name": "Bingo",
+                "utc_ts": "2026-12-01T00:00:00Z",
+                "utc_day": "2026-12-01",
+                "event_type": "hotm_commission",
+                "detail": "Old Bingo",
+                "source_file": "2026-12-01-1.log.gz",
+                "occurrence_idx": 0,
+            },
+            {
+                "profile_name": "Banana",
+                "utc_ts": "2026-12-18T10:00:00Z",
+                "utc_day": "2026-12-18",
+                "event_type": "dungeon_chest_open",
+                "detail": "OBSIDIAN",
+                "source_file": "latest.log",
+                "occurrence_idx": 0,
+            },
+            {
+                "profile_name": "Banana",
+                "utc_ts": "2026-12-18T10:15:00Z",
+                "utc_day": "2026-12-18",
+                "event_type": "kuudra_chest_open",
+                "detail": "PAID",
+                "source_file": "latest.log",
+                "occurrence_idx": 0,
+            },
+        ]
+        sb_ledger.insert_events(self.conn, events)
+        exp_cov = int(datetime.datetime(2026, 12, 18, 10, 0, 0, tzinfo=datetime.timezone.utc).timestamp() * 1000)
+        d_opens, d_cov = sb_ledger.get_dungeon_chest_opens(self.conn, "Banana")
+        k_opens, k_cov = sb_ledger.get_kuudra_chest_opens(self.conn, "Banana")
+        self.assertEqual(len(d_opens), 1)
+        self.assertEqual(d_cov, exp_cov)
+        self.assertEqual(len(k_opens), 1)
+        self.assertEqual(k_cov, exp_cov)
+
 
 class TestMcLocal(unittest.TestCase):
     GMT7 = datetime.timezone(datetime.timedelta(hours=7))
@@ -898,6 +1064,108 @@ class TestMcLocal(unittest.TestCase):
             now_ms=int(dt_now.timestamp() * 1000),
         )
         self.assertEqual(merged["croesus_unopened"], [])
+
+    def test_log_parser_version_starlyn_claim_all_and_hotf8_whispers(self):
+        self.assertEqual(mc_local.LOG_PARSER_VERSION, "3")
+        lines = [
+            # Claim All summary block without "(Daily Bonus)"
+            "[12:00:00] [Render thread/INFO]: [CHAT]   STARLYN CONTEST REWARDS CLAIMED",
+            "[12:00:00] [Render thread/INFO]: [CHAT]     §a+4,100 HOTF Exp",
+            # Explicit (Daily Bonus) followed by base reward -> must NOT double-count
+            "[12:05:00] [Render thread/INFO]: [CHAT]   STARLYN CONTEST REWARDS CLAIMED",
+            "[12:05:00] [Render thread/INFO]: [CHAT]     §7§8+§a1,200 HOTF Exp §e(Daily Bonus)",
+            "[12:05:00] [Render thread/INFO]: [CHAT]     §a+2,900 HOTF Exp",
+            # Small non-daily Claim All (< 1200) -> no daily bonus
+            "[12:10:00] [Render thread/INFO]: [CHAT]   STARLYN CONTEST REWARDS CLAIMED",
+            "[12:10:00] [Render thread/INFO]: [CHAT]     §a+600 HOTF Exp",
+            # HOTF 8 Whisper daily bonuses (explicit + inside Claim All)
+            "[12:15:00] [Render thread/INFO]: [CHAT]     §a+1,200 Forest Whispers (Daily Bonus)",
+            "[12:20:00] [Render thread/INFO]: [CHAT]   STARLYN CONTEST REWARDS CLAIMED",
+            "[12:20:00] [Render thread/INFO]: [CHAT]     §a+1,200 Desert Whispers",
+            # Normal foraging whisper outside Starlyn claim -> ignored
+            "[12:25:00] [Render thread/INFO]: [CHAT]     §a+1,200 Forest Whispers",
+        ]
+        events, _ = mc_local.parse_chat_lines(
+            lines,
+            base_local_date=datetime.date(2026, 12, 28),
+            source_file="latest.log",
+            default_profile="Banana",
+            local_tz=self.GMT7,
+        )
+        dailies = [e for e in events if e["event_type"] == "hotf_starlyn_daily"]
+        claims = [e for e in events if e["event_type"] == "hotf_starlyn_claim"]
+        self.assertEqual(len(claims), 4)
+        self.assertEqual(len(dailies), 4)
+
+    def test_kuudra_chest_open_parsing_and_separate_croesus_queues(self):
+        lines = [
+            "[13:00:00] [Render thread/INFO]: [CHAT]   FREE CHEST REWARDS",
+            "[13:05:00] [Render thread/INFO]: [CHAT]   PAID CHEST REWARDS",
+            "[13:10:00] [Render thread/INFO]: [CHAT]   KUUDRA CHEST REWARDS",
+            "[13:15:00] [Render thread/INFO]: [CHAT]   WOOD CHEST REWARDS",
+        ]
+        events, _ = mc_local.parse_chat_lines(
+            lines,
+            base_local_date=datetime.date(2026, 12, 28),
+            source_file="latest.log",
+            default_profile="Banana",
+            local_tz=self.GMT7,
+        )
+        self.assertEqual(
+            [(e["event_type"], e["detail"]) for e in events],
+            [
+                ("kuudra_chest_open", "FREE"),
+                ("kuudra_chest_open", "PAID"),
+                ("kuudra_chest_open", "KUUDRA"),
+                ("dungeon_chest_open", "WOOD"),
+            ],
+        )
+
+        t0 = 1_798_438_000_000
+        runs = [
+            {"floor": "F6", "run_time_ms": t0, "expires_in_sec": 100_000, "open_state": "UNOPENED"},
+            {"floor": "T4", "run_time_ms": t0 + 60_000, "expires_in_sec": 100_060, "open_state": "UNOPENED"},
+        ]
+        # 1 Dungeon open clears F6 ONLY; T4 stays unopened
+        rem1 = mc_local.reconcile_croesus_unopened(
+            runs, [t0 + 120_000], kuudra_open_ts_ms=[], log_coverage_start_ms=t0 - 10_000
+        )
+        self.assertEqual([r["floor"] for r in rem1], ["T4"])
+
+        # 1 Kuudra open clears T4 ONLY; F6 stays unopened
+        rem2 = mc_local.reconcile_croesus_unopened(
+            runs, [], kuudra_open_ts_ms=[t0 + 120_000], log_coverage_start_ms=t0 - 10_000
+        )
+        self.assertEqual([r["floor"] for r in rem2], ["F6"])
+
+        # End-to-end read_all_local_snapshots reconciles Kuudra via ledger
+        inst = self.tmp_path / "mc_inst_kuudra"
+        uuid_dashless = "00000000000040008000000000000088"
+        uuid_dashed = "00000000-0000-4000-8000-000000000088"
+        dt_f6 = datetime.datetime(2026, 12, 28, 12, 50, 0, tzinfo=self.GMT7)
+        dt_t4 = datetime.datetime(2026, 12, 28, 12, 55, 0, tzinfo=self.GMT7)
+        dt_now = datetime.datetime(2026, 12, 28, 13, 30, 0, tzinfo=self.GMT7)
+
+        sh_path = inst / "config" / "skyhanni" / "config.json"
+        sh_path.parent.mkdir(parents=True, exist_ok=True)
+        sh_path.write_text(
+            json.dumps({
+                "storage": {"players": {uuid_dashed: {"profiles": {"banana": {"dungeons": {"runs": [
+                    {"runTime": int(dt_f6.timestamp() * 1000), "floor": "F6", "openState": "UNOPENED"},
+                    {"runTime": int(dt_t4.timestamp() * 1000), "floor": "T4", "openState": "UNOPENED"},
+                ]}}}}}}
+            }),
+            encoding="utf-8",
+        )
+        logs_dir = inst / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        with gzip.open(logs_dir / "2026-12-28-1.log.gz", "wt", encoding="utf-8") as gz:
+            gz.write("[13:00:00] [Render thread/INFO]: [CHAT]   PAID CHEST REWARDS\n")
+        mc_local.backfill_logs(self.conn, inst, default_profile="Banana", local_tz=self.GMT7)
+        merged = mc_local.read_all_local_snapshots(
+            inst, uuid_dashless, "Banana", conn=self.conn, now_ms=int(dt_now.timestamp() * 1000)
+        )
+        self.assertEqual([r["floor"] for r in merged["croesus_unopened"]], ["F6"])
 
     def test_read_skyblocker_accessories_shapes_uuids_and_resilience(self):
         uuid_dashless = "00000000000040008000000000000011"
