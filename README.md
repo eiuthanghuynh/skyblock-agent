@@ -39,7 +39,7 @@ A lightweight, **Python stdlib-only** CLI toolkit for Hypixel SkyBlock progressi
 ```powershell
 python tools/sb_inspect.py <section> [--filter <keyword>] [--days N] [--exclude-topic <topics>] [--no-tip]
 ```
-- **API-backed sections:** `hotm` (includes Forge slots), `hotf`, `gear`, `accessories`, `museum`, `chests`, `garden`, `rift` (Secured Timecharms, Montezuma Cats, Zone Progress, and Rift Inventory/Armor/Equipment/Enderchest), `crimson`, `minions`, `collections`, `pets`
+- **API-backed sections:** `hotm` (includes Forge slots), `hotf`, `gear`, `accessories`, `museum`, `chests`, `garden`, `rift` (Secured Timecharms, Montezuma Cats, Zone Progress, and Rift Inventory/Armor/Equipment/Enderchest — automatically merges non-transferrable Rift accessories from Skyblocker `collected_accessories.json` and future API `rift.accessories` into `Rift Inventory`), `crimson`, `minions`, `collections`, `pets`
 - **Offline-live sections (no API key needed):**
   - `briefing [--exclude-topic <topics>] [--no-tip]` — Compact session check-in: incremental log backfill, today's UTC dailies & reset countdown, active Mayor/Minister (`election.json`), Cookie/GodPot timers, offline Forge slots, Croesus `<48h` unopened chests, MarketGuard pending orders/profit, and 1 off-topic tip (omitted with `--no-tip`)
   - `dailies` — Backfills logs and prints today's UTC checklist (HOTM Commissions, HOTF Starlyn, Experiments, Rift Infusions, Fetchur/Puzzler)
@@ -81,10 +81,12 @@ python tools/sb_opt.py missing-mp [--top 15] [--buy-mode instant|order] [--budge
 python tools/sb_opt.py donatable-museum [--max-value 2M] [--show-partial] [--include-equipped] [--refresh]
 python tools/sb_opt.py cheapest-minions [--top 15] [--buy-mode instant|order] [--refresh]
 python tools/sb_opt.py forge-profit [--top 15] [--buy-mode instant|order] [--sell-mode offer|instant] [--min-profit 0] [--max-hours 0] [--all-tiers] [--min-listings 1] [--refresh]
-python tools/sb_opt.py rift-checklist [--area <name>] [--show-found] [--refresh]
+python tools/sb_opt.py rift-checklist [--area <name>] [--guides] [--show-found] [--refresh]
+python tools/sb_opt.py rift-mark <done|clear> <id...> [--kind auto|guide|soul] [--refresh]
 python tools/sb_opt.py cheapest-attributes [--top 15] [--budget 10M] [--alignment Combat|Forest|Water] [--buy-mode instant|order] [--include-locked] [--refresh]
 ```
-- `rift-checklist` surfaces Secured Timecharms and NEU Rift Guide tasks alongside missing Enigma Souls with normalized `--area` zone filtering.
+- `rift-checklist` surfaces Secured Timecharms, deterministic `[x]`/`[~]`/`[ ]`/`[?]` NEU Rift Guide (`/riftguide`) evaluation, and missing Enigma Souls with normalized `--area` zone filtering, `--guides` live-cached Official Wiki 52 Enigma Soul obtain guides, `Unresolved API souls` delta reporting, and copy-ready SkyHanni `/shnav` navigation blocks.
+- `rift-mark` records or clears persistent SQLite overrides in `data/ledger.db` for `[?]` `/riftguide` tasks or pre-mod Enigma Souls (automatically superseded once API or mod data proves completion).
 - **Live pricing & local recipe cache (`tools/sb_prices.py`):** Uses Official Hypixel Bazaar (15-min TTL) + Official Live AH BIN scanner (5-min TTL, including per-level-bucket Pet BINs) with CoflNet historical reference fallback, and reads NEU / SkyHanni / Skyblocker mod repos strictly read-only.
 - **Offline graceful degradation:** `rift-checklist` and `cheapest-attributes` work from local Skyblocker / SkyBlockAPI / Bazaar caches even before `profile_detail.json` is synced; the other four subcommands require a synced `profile_detail.json` (`python tools/sb_sync.py`).
 
@@ -116,6 +118,7 @@ skyblock-agent/
 │   ├── sb_lookup.py          # Live Mayor/Bazaar/AH/Item/Pet/Wiki/History lookup CLI
 │   ├── sb_opt.py             # Progression optimizers (MP, Museum, Minions, Forge, Rift, Attributes)
 │   ├── sb_prices.py          # TTL-cached Bazaar, Official Live AH (items & pets), & NEU loaders
+│   ├── sb_rift_state.py      # Rift accessories, /riftguide evaluator, & Wiki Enigma soul guides
 │   ├── sb_sync.py            # Official Hypixel API v2 sync + Forge parser
 │   ├── sb_tip.py             # Off-topic smart tip engine (2026 catalog + live blind-spots)
 │   ├── sb_watch.py           # Background log watcher & Task Scheduler CLI
@@ -124,6 +127,7 @@ skyblock-agent/
 │   ├── test_lookup.py        # Unit tests for pet lookup, rendered wiki HTML, and patch history
 │   ├── test_opt.py           # Unit tests for optimizers
 │   ├── test_prices.py        # Unit tests for Live AH (items & pets), NBT, and crafting catalog
+│   ├── test_rift_state.py    # Unit tests for Rift accessories, /riftguide evaluator, Enigma guides, & rift-mark
 │   ├── test_sync.py          # Unit tests for NBT, Forge, API sync, state rendering
 │   └── test_tip.py           # Unit tests for tip catalog, dynamic tips, cooldown, and CLI
 ├── .gitignore
@@ -139,6 +143,7 @@ python tools/test_prices.py
 python tools/test_opt.py
 python tools/test_lookup.py
 python tools/test_tip.py
+python tools/test_rift_state.py
 ```
 
 ## License
