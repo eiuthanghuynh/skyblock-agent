@@ -1,0 +1,638 @@
+#!/usr/bin/env python3
+"""Unit tests for the off-topic smart tip engine (sb_tip.py) and curated 2026 catalog."""
+
+import contextlib
+import datetime
+import io
+import json
+import random
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+import sb_ledger  # noqa: E402
+import sb_tip  # noqa: E402
+
+CATALOG_PATH = TOOLS_DIR / "tips_catalog.json"
+
+ALLOWED_TOPICS = {
+    "dungeons",
+    "mining",
+    "rift",
+    "combat",
+    "slayer",
+    "hunting",
+    "foraging",
+    "farming",
+    "economy",
+    "museum",
+    "qol",
+    "social",
+}
+
+SUPPORTED_PREDICATE_TYPES = {
+    "skill_gte",
+    "slayer_gte",
+    "cata_gte",
+    "hotm_gte",
+    "hotf_gte",
+    "mp_gte",
+    "fairy_souls_gte",
+    "kings_gte",
+    "attribute_level_gte",
+    "garden_unlocked",
+    "museum_items_gte",
+    "rift_timecharms_gte",
+    "minions_unique_gte",
+}
+
+SAMPLE_SHARDS_CATALOG = {
+    "attribute_levelling": {
+        "COMMON": [1, 3, 5, 6, 7, 8, 10, 14, 18, 24],
+        "UNCOMMON": [1, 2, 3, 4, 5, 6, 7, 8, 12, 16],
+        "RARE": [1, 2, 3, 3, 4, 4, 5, 6, 8, 12],
+        "EPIC": [1, 1, 2, 2, 3, 3, 4, 4, 5, 7],
+        "LEGENDARY": [1, 1, 1, 2, 2, 2, 3, 3, 4, 5],
+    },
+    "unconsumable_attributes": ["SHARD_CHAMELEON"],
+    "attributes": [
+        {
+            "shardId": "C1",
+            "bazaarName": "SHARD_GROVE",
+            "displayName": "Grove",
+            "rarity": "COMMON",
+        },
+        {
+            "shardId": "E26",
+            "bazaarName": "SHARD_SHELLWISE",
+            "displayName": "Shellwise",
+            "rarity": "EPIC",
+        },
+        {
+            "shardId": "L1",
+            "bazaarName": "SHARD_CHAMELEON",
+            "displayName": "Chameleon",
+            "rarity": "LEGENDARY",
+        },
+    ],
+}
+
+
+def _sample_detail(
+    *,
+    sb_level: float = 80.0,
+    hunting: int = 10,
+    alchemy: int = 25,
+    farming: int = 25,
+    enchanting: int = 30,
+    wolf: int = 4,
+    enderman: int = 1,
+    zombie: int = 4,
+    cata: int = 20,
+    hotm_tier: int = 5,
+    hotf_tier: int = 3,
+    mp: int = 350,
+    fairy_souls: int = 150,
+    garden_enabled: bool = True,
+    museum_enabled: bool = True,
+    museum_items: int = 40,
+    timecharms: int = 2,
+    minions_unique: int = 180,
+    to_next_slot: int = 20,
+    next_slot_at: int | None = 200,
+    forge_unlocked: int = 5,
+    forge_active: int = 5,
+    forge_ready: int = 0,
+) -> dict:
+    return {
+        "leveling": {
+            "sb_level": sb_level,
+            "skills": {
+                "hunting": {"level": hunting},
+                "alchemy": {"level": alchemy},
+                "farming": {"level": farming},
+                "enchanting": {"level": enchanting},
+            },
+        },
+        "combat": {
+            "mp": mp,
+            "catacombs_level": cata,
+            "slayers": {
+                "zombie": {"level": zombie},
+                "spider": {"level": 3},
+                "wolf": {"level": wolf},
+                "enderman": {"level": enderman},
+                "blaze": {"level": 0},
+                "vampire": {"level": 1},
+            },
+        },
+        "hotm": {"tier": hotm_tier},
+        "hotf": {"tier": hotf_tier},
+        "forge": {
+            "unlocked_slots": forge_unlocked,
+            "active_count": forge_active,
+            "ready_count": forge_ready,
+            "slots": [],
+        },
+        "gear": {"talisman_bag": []},
+        "museum": {"enabled": museum_enabled, "items_count": museum_items},
+        "garden": {"enabled": garden_enabled},
+        "rift": {"timecharms": timecharms, "visits": 5, "charge_track_ts": 0},
+        "minions": {
+            "unique_crafted": minions_unique,
+            "next_slot_at": next_slot_at,
+            "to_next_slot": to_next_slot,
+        },
+        "misc": {"fairy_souls": fairy_souls},
+    }
+
+
+class TestTipsCatalog(unittest.TestCase):
+    def test_catalog_schema_and_2026_accuracy(self):
+        self.assertTrue(CATALOG_PATH.is_file(), f"Missing {CATALOG_PATH}")
+        raw_text = CATALOG_PATH.read_text(encoding="utf-8")
+        data = json.loads(raw_text)
+        self.assertIsInstance(data, list)
+        self.assertGreaterEqual(len(data), 22)
+        self.assertLessEqual(len(data), 25)
+
+        seen_ids: set[str] = set()
+        topics: set[str] = set()
+        required_keys = {
+            "id",
+            "topic",
+            "min_sb",
+            "max_sb",
+            "title",
+            "body",
+            "done_when",
+            "verified",
+            "source",
+        }
+        shellwise_tip = None
+
+        for entry in data:
+            self.assertIsInstance(entry, dict)
+            self.assertEqual(set(entry.keys()), required_keys)
+            tip_id = entry["id"]
+            self.assertIsInstance(tip_id, str)
+            self.assertTrue(tip_id.strip())
+            self.assertNotIn(tip_id, seen_ids)
+            seen_ids.add(tip_id)
+
+            topic = entry["topic"]
+            self.assertIn(topic, ALLOWED_TOPICS)
+            topics.add(topic)
+
+            self.assertIsInstance(entry["min_sb"], (int, float))
+            self.assertIsInstance(entry["max_sb"], (int, float))
+            self.assertLessEqual(entry["min_sb"], entry["max_sb"])
+
+            self.assertTrue(str(entry["title"]).strip())
+            self.assertTrue(str(entry["body"]).strip())
+            self.assertEqual(entry["verified"], "2026-12-28")
+            self.assertTrue(str(entry["source"]).startswith("https://"))
+
+            dw = entry["done_when"]
+            if dw is not None:
+                self.assertIsInstance(dw, dict)
+                self.assertIn(dw.get("type"), SUPPORTED_PREDICATE_TYPES)
+
+            combined = f"{entry['title']} {entry['body']}".lower()
+            self.assertNotIn("baby yeti", combined)
+            if dw and dw.get("type") == "attribute_level_gte" and dw.get("shard_id") == "e26":
+                shellwise_tip = entry
+
+        self.assertGreaterEqual(len(topics), 10)
+        self.assertIsNotNone(shellwise_tip, "Catalog must include Shellwise tip with shard_id 'e26'")
+        self.assertEqual(shellwise_tip["done_when"]["level"], 10)
+
+        # Ensure zero personal/machine paths
+        lowered = raw_text.lower()
+        for forbidden in ("c:\\users", "e:\\modrinth", "modrinth", "app-data"):
+            self.assertNotIn(forbidden, lowered)
+        self.assertIsNone(
+            re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", lowered)
+        )
+
+
+class TestEvaluateDoneWhen(unittest.TestCase):
+    def test_missing_context_returns_false_cleanly(self):
+        for pred in [
+            None,
+            {"type": "skill_gte", "skill": "hunting", "level": 20},
+            {"type": "slayer_gte", "slayer": "zombie", "level": 3},
+            {"type": "cata_gte", "level": 10},
+            {"type": "hotm_gte", "tier": 5},
+            {"type": "hotf_gte", "tier": 3},
+            {"type": "mp_gte", "mp": 500},
+            {"type": "fairy_souls_gte", "count": 100},
+            {"type": "kings_gte", "count": 7},
+            {"type": "attribute_level_gte", "shard_id": "e26", "level": 10},
+            {"type": "garden_unlocked"},
+            {"type": "museum_items_gte", "count": 50},
+            {"type": "rift_timecharms_gte", "count": 5},
+            {"type": "minions_unique_gte", "count": 100},
+        ]:
+            self.assertFalse(sb_tip.evaluate_done_when(pred, {}), msg=f"Failed for {pred}")
+
+    def test_all_13_predicates_threshold_behavior(self):
+        low_ctx = {
+            "detail": _sample_detail(
+                hunting=19,
+                zombie=2,
+                cata=34,
+                hotm_tier=9,
+                hotf_tier=6,
+                mp=799,
+                fairy_souls=229,
+                garden_enabled=False,
+                museum_items=49,
+                timecharms=7,
+                minions_unique=199,
+            ),
+            "local_mods": {"kings_met": 6},
+            "attributes": {"e26": {"owned": 5, "syphoned": 25, "rarity": "EPIC"}},
+            "shards_catalog": SAMPLE_SHARDS_CATALOG,
+        }
+        high_ctx = {
+            "detail": _sample_detail(
+                hunting=20,
+                zombie=3,
+                cata=35,
+                hotm_tier=10,
+                hotf_tier=7,
+                mp=800,
+                fairy_souls=230,
+                garden_enabled=True,
+                museum_items=50,
+                timecharms=8,
+                minions_unique=200,
+            ),
+            "local_mods": {"kings_met": 7},
+            "attributes": {"e26": {"owned": 0, "syphoned": 32, "rarity": "EPIC"}},
+            "shards_catalog": SAMPLE_SHARDS_CATALOG,
+        }
+
+        cases = [
+            {"type": "skill_gte", "skill": "hunting", "level": 20},
+            {"type": "slayer_gte", "slayer": "zombie", "level": 3},
+            {"type": "cata_gte", "level": 35},
+            {"type": "hotm_gte", "tier": 10},
+            {"type": "hotf_gte", "tier": 7},
+            {"type": "mp_gte", "mp": 800},
+            {"type": "fairy_souls_gte", "count": 230},
+            {"type": "kings_gte", "count": 7},
+            {"type": "attribute_level_gte", "shard_id": "e26", "level": 10},
+            {"type": "garden_unlocked"},
+            {"type": "museum_items_gte", "count": 50},
+            {"type": "rift_timecharms_gte", "count": 8},
+            {"type": "minions_unique_gte", "count": 200},
+        ]
+        for pred in cases:
+            self.assertFalse(sb_tip.evaluate_done_when(pred, low_ctx), msg=f"Expected False for {pred}")
+            self.assertTrue(sb_tip.evaluate_done_when(pred, high_ctx), msg=f"Expected True for {pred}")
+
+    def test_museum_disabled_returns_false(self):
+        ctx = {"detail": _sample_detail(museum_enabled=False, museum_items=0)}
+        self.assertFalse(sb_tip.evaluate_done_when({"type": "museum_items_gte", "count": 0}, ctx))
+
+
+class TestGenerateDynamicTips(unittest.TestCase):
+    def test_all_8_dynamic_rules_emit_and_clear(self):
+        now_utc = datetime.datetime(2026, 12, 28, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        dirty_ctx = {
+            "detail": _sample_detail(
+                sb_level=50,
+                hunting=10,
+                alchemy=15,
+                wolf=0,
+                enderman=0,
+                garden_enabled=False,
+                minions_unique=190,
+                next_slot_at=200,
+                to_next_slot=10,
+                forge_unlocked=5,
+                forge_active=3,
+                forge_ready=1,
+            ),
+            "local_mods": {
+                "croesus_unopened": [{"floor": "F6", "expires_in_sec": 3600}],
+                "local_forge": [{"slot": "1", "item_id": "REFINED_DIAMOND", "ready": True, "remaining_sec": 0}],
+            },
+            "daily_summary": {
+                "last_rift_utc": "2026-12-24T10:00:00Z",
+            },
+            "attributes": {
+                "c1": {"owned": 3, "syphoned": 1, "rarity": "COMMON"},  # Lv 1, needs 3 for Lv 2 -> FREE
+                "e26": {"owned": 5, "syphoned": 0, "rarity": "EPIC"},  # Blocked by Hunting 10 < 15
+            },
+            "shards_catalog": SAMPLE_SHARDS_CATALOG,
+            "now_utc": now_utc,
+        }
+
+        emitted = {t["id"]: t for t in sb_tip.generate_dynamic_tips(dirty_ctx)}
+        expected_ids = {
+            "dyn_croesus_unopened",
+            "dyn_forge_idle",
+            "dyn_hunting_free_syphons",
+            "dyn_rift_stale",
+            "dyn_alchemy_low",
+            "dyn_slayer_untouched",
+            "dyn_garden_locked",
+            "dyn_minions_close",
+        }
+        self.assertEqual(set(emitted.keys()), expected_ids)
+        self.assertIn("Grove", emitted["dyn_hunting_free_syphons"]["body"])
+        self.assertNotIn("Shellwise", emitted["dyn_hunting_free_syphons"]["body"])
+
+        clean_ctx = {
+            "detail": _sample_detail(
+                sb_level=50,
+                hunting=10,
+                alchemy=20,
+                wolf=3,
+                enderman=1,
+                garden_enabled=True,
+                minions_unique=180,
+                next_slot_at=200,
+                to_next_slot=20,
+                forge_unlocked=5,
+                forge_active=5,
+                forge_ready=0,
+            ),
+            "local_mods": {
+                "croesus_unopened": [],
+                "local_forge": [
+                    {"slot": str(i), "item_id": "REFINED_MITHRIL", "ready": False, "remaining_sec": 3600}
+                    for i in range(1, 6)
+                ],
+            },
+            "daily_summary": {
+                "last_rift_utc": "2026-12-27T10:00:00Z",
+            },
+            "attributes": {
+                "c1": {"owned": 2, "syphoned": 1, "rarity": "COMMON"},  # needs 3
+                "e26": {"owned": 5, "syphoned": 0, "rarity": "EPIC"},  # locked at Hunting 10
+            },
+            "shards_catalog": SAMPLE_SHARDS_CATALOG,
+            "now_utc": now_utc,
+        }
+        self.assertEqual(sb_tip.generate_dynamic_tips(clean_ctx), [])
+
+    def test_empty_context_safe(self):
+        self.assertEqual(sb_tip.generate_dynamic_tips({}), [])
+
+
+class TestPickTipsAndBriefing(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db_path = Path(self._tmp.name) / "ledger.db"
+        self.conn = sb_ledger.init_db(self.db_path)
+        self.catalog = [
+            {
+                "id": "tip_dng",
+                "topic": "dungeons",
+                "min_sb": 10,
+                "max_sb": 300,
+                "title": "Dungeon Tip",
+                "body": "Dungeon body",
+                "done_when": None,
+                "verified": "2026-12-28",
+                "source": "https://hypixelskyblock.minecraft.wiki/w/Dungeons",
+            },
+            {
+                "id": "tip_min",
+                "topic": "mining",
+                "min_sb": 10,
+                "max_sb": 300,
+                "title": "Mining Tip",
+                "body": "Mining body",
+                "done_when": {"type": "hotm_gte", "tier": 7},
+                "verified": "2026-12-28",
+                "source": "https://hypixelskyblock.minecraft.wiki/w/Mining",
+            },
+            {
+                "id": "tip_rift",
+                "topic": "rift",
+                "min_sb": 10,
+                "max_sb": 300,
+                "title": "Rift Tip",
+                "body": "Rift body",
+                "done_when": None,
+                "verified": "2026-12-28",
+                "source": "https://hypixelskyblock.minecraft.wiki/w/The_Rift",
+            },
+        ]
+
+    def tearDown(self):
+        self.conn.close()
+        self._tmp.cleanup()
+
+    def test_exclude_done_dismiss_cooldown_and_relaxation(self):
+        ctx = {"detail": _sample_detail(sb_level=50, hotm_tier=7)}  # tip_min done_when is True!
+        t0 = datetime.datetime(2026, 12, 1, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        t1 = t0 + datetime.timedelta(days=1)
+        t2 = t0 + datetime.timedelta(days=2)
+
+        # Dry run must NOT record shown_tips
+        picked_dry = sb_tip.pick_tips(
+            self.conn,
+            "TestProfile",
+            ctx,
+            self.catalog,
+            exclude_topics={"dungeons"},
+            dry_run=True,
+            now_utc=t0,
+            rng=random.Random(1),
+        )
+        self.assertEqual([t["id"] for t in picked_dry], ["tip_rift"])
+        self.assertEqual(sb_ledger.get_tip_states(self.conn, "TestProfile"), {})
+
+        # Non-dry run records tip_rift; tip_min is suppressed by done_when; tip_dng excluded
+        picked = sb_tip.pick_tips(
+            self.conn,
+            "TestProfile",
+            ctx,
+            self.catalog,
+            exclude_topics={"dungeons"},
+            dry_run=False,
+            now_utc=t0,
+            rng=random.Random(1),
+        )
+        self.assertEqual([t["id"] for t in picked], ["tip_rift"])
+        states = sb_ledger.get_tip_states(self.conn, "TestProfile")
+        self.assertEqual(states["tip_rift"]["shown_count"], 1)
+
+        # Without exclude_topics, tip_dng is fresh while tip_rift is on 21-day cooldown
+        picked2 = sb_tip.pick_tips(
+            self.conn,
+            "TestProfile",
+            ctx,
+            self.catalog,
+            dry_run=False,
+            now_utc=t1,
+            rng=random.Random(1),
+        )
+        self.assertEqual([t["id"] for t in picked2], ["tip_dng"])
+
+        # Now both tip_rift (t0) and tip_dng (t1) are on cooldown -> relax to oldest-shown (tip_rift)!
+        picked3 = sb_tip.pick_tips(
+            self.conn,
+            "TestProfile",
+            ctx,
+            self.catalog,
+            cooldown_days=21,
+            dry_run=False,
+            now_utc=t2,
+            rng=random.Random(1),
+        )
+        self.assertEqual([t["id"] for t in picked3], ["tip_rift"])
+
+        # Dismiss tip_rift -> even under cooldown relaxation, tip_rift is NEVER returned; tip_dng is oldest non-dismissed
+        sb_ledger.dismiss_tip(self.conn, "TestProfile", "tip_rift", now_utc=t2)
+        picked4 = sb_tip.pick_tips(
+            self.conn,
+            "TestProfile",
+            ctx,
+            self.catalog,
+            cooldown_days=21,
+            dry_run=True,
+            now_utc=t2,
+            rng=random.Random(1),
+        )
+        self.assertEqual([t["id"] for t in picked4], ["tip_dng"])
+
+        # Exclude dungeons too -> nothing left (done_when, dismissed, and exclude_topics are NEVER relaxed)
+        picked5 = sb_tip.pick_tips(
+            self.conn,
+            "TestProfile",
+            ctx,
+            self.catalog,
+            exclude_topics={"dungeons"},
+            cooldown_days=21,
+            dry_run=True,
+            now_utc=t2,
+        )
+        self.assertEqual(picked5, [])
+
+        # Respect only_topic and min_sb/max_sb bounds when detail is present
+        sb_ledger.reset_tip_history(self.conn, "TestProfile", include_dismissed=True)
+        low_sb_ctx = {"detail": _sample_detail(sb_level=5, hotm_tier=1)}
+        self.assertEqual(
+            sb_tip.pick_tips(
+                self.conn,
+                "TestProfile",
+                low_sb_ctx,
+                self.catalog,
+                only_topic="mining",
+                dry_run=True,
+                now_utc=t0,
+            ),
+            [],
+        )
+        picked_only = sb_tip.pick_tips(
+            self.conn,
+            "TestProfile",
+            {"detail": _sample_detail(sb_level=50, hotm_tier=1)},
+            self.catalog,
+            only_topic="mining",
+            dry_run=True,
+            now_utc=t0,
+        )
+        self.assertEqual([t["id"] for t in picked_only], ["tip_min"])
+
+    def test_format_tip_and_get_briefing_tip(self):
+        ctx = {"detail": _sample_detail(sb_level=50, hotm_tier=4)}
+        with mock.patch.object(sb_tip, "load_tips_catalog", return_value=self.catalog):
+            tip = sb_tip.get_briefing_tip(
+                self.conn,
+                "TestProfile",
+                ctx,
+                exclude_topics={"dungeons", "mining"},
+                dry_run=True,
+            )
+        self.assertIsNotNone(tip)
+        self.assertEqual(tip["id"], "tip_rift")
+        self.assertEqual(
+            sb_tip.format_tip(tip),
+            "💡 Tip [tip_rift | rift]: Rift Tip — Rift body",
+        )
+
+
+class TestCLI(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_root = Path(self._tmp.name)
+        self.db_path = self.tmp_root / "ledger.db"
+        self.cfg_path = self.tmp_root / "config.json"
+        self.detail_path = self.tmp_root / "profile_detail.json"
+        self.cfg_path.write_text(json.dumps({"profile_name": "TestProfile"}), encoding="utf-8")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _run_cli(self, argv: list[str]) -> tuple[int, str]:
+        buf = io.StringIO()
+        with (
+            mock.patch.object(sb_tip, "DB_PATH", self.db_path),
+            mock.patch.object(sb_tip, "CONFIG_PATH", self.cfg_path),
+            mock.patch.object(sb_tip, "DETAIL_PATH", self.detail_path),
+            contextlib.redirect_stdout(buf),
+        ):
+            rc = sb_tip.main(argv)
+        return rc, buf.getvalue()
+
+    def test_cli_pick_offline_and_subcommands(self):
+        # Offline degradation: profile_detail.json does NOT exist, mc_instance_dir absent
+        rc, out = self._run_cli(["--exclude-topic", "dungeons,combat", "--dry-run", "--count", "1"])
+        self.assertEqual(rc, 0)
+        self.assertIn("💡 Tip [", out)
+        self.assertNotIn("| dungeons]", out)
+        self.assertNotIn("| combat]", out)
+
+        # Pick with --topic mining (non-dry-run)
+        rc, out = self._run_cli(["--topic", "mining", "--count", "1", "--cooldown-days", "21"])
+        self.assertEqual(rc, 0)
+        self.assertIn("| mining]:", out)
+
+        # Dismiss and verify list hides by default, shows with --include-dismissed
+        rc, out = self._run_cli(["dismiss", "mining_7_kings"])
+        self.assertEqual(rc, 0)
+        self.assertIn("mining_7_kings", out)
+
+        rc, out_list = self._run_cli(["list"])
+        self.assertEqual(rc, 0)
+        self.assertNotIn("mining_7_kings", out_list)
+
+        rc, out_list_all = self._run_cli(["list", "--include-dismissed"])
+        self.assertEqual(rc, 0)
+        self.assertIn("mining_7_kings", out_list_all)
+        self.assertIn("DISMISSED", out_list_all)
+
+        # Reset without --all keeps dismissed
+        rc, _ = self._run_cli(["reset"])
+        self.assertEqual(rc, 0)
+        rc, out_list_after = self._run_cli(["list", "--include-dismissed"])
+        self.assertEqual(rc, 0)
+        self.assertIn("mining_7_kings", out_list_after)
+
+        # Reset --all clears dismissed too
+        rc, _ = self._run_cli(["reset", "--all"])
+        self.assertEqual(rc, 0)
+        rc, out_list_final = self._run_cli(["list"])
+        self.assertEqual(rc, 0)
+        self.assertIn("mining_7_kings", out_list_final)
+
+
+if __name__ == "__main__":
+    unittest.main()
