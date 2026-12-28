@@ -242,6 +242,60 @@ def mark_file_ingested(conn: sqlite3.Connection, filename: str, size: int, mtime
     conn.commit()
 
 
+def clear_ingested_files(conn: sqlite3.Connection) -> None:
+    """Clear ingested_files tracking so rotated logs can be re-parsed after a parser upgrade."""
+    conn.execute("DELETE FROM ingested_files")
+    conn.commit()
+
+
+def _parse_utc_ts_ms(utc_ts: str | None) -> int | None:
+    if not utc_ts:
+        return None
+    try:
+        dt = datetime.datetime.strptime(utc_ts, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=datetime.timezone.utc
+        )
+        return int(dt.timestamp() * 1000)
+    except ValueError:
+        return None
+
+
+def get_dungeon_chest_opens(
+    conn: sqlite3.Connection,
+    profile_name: str,
+    since_utc: str | None = None,
+) -> tuple[list[int], int | None]:
+    """Return (sorted open_ts_ms, earliest_logged_event_ms) for Croesus reconciliation."""
+    if since_utc:
+        rows = conn.execute(
+            """
+            SELECT utc_ts FROM events
+            WHERE profile_name = ? AND event_type = 'dungeon_chest_open' AND utc_ts >= ?
+            ORDER BY utc_ts ASC, occurrence_idx ASC
+            """,
+            (profile_name, since_utc),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """
+            SELECT utc_ts FROM events
+            WHERE profile_name = ? AND event_type = 'dungeon_chest_open'
+            ORDER BY utc_ts ASC, occurrence_idx ASC
+            """,
+            (profile_name,),
+        ).fetchall()
+
+    open_ts_ms: list[int] = []
+    for (ts,) in rows:
+        ms = _parse_utc_ts_ms(ts)
+        if ms is not None:
+            open_ts_ms.append(ms)
+
+    min_row = conn.execute("SELECT MIN(utc_ts) FROM events").fetchone()
+    coverage_start_ms = _parse_utc_ts_ms(min_row[0]) if (min_row and min_row[0]) else None
+    return open_ts_ms, coverage_start_ms
+
+
 def get_state(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
     """Fetch a value from watcher_state, returning default if absent."""
     row = conn.execute("SELECT value FROM watcher_state WHERE key = ?", (key,)).fetchone()

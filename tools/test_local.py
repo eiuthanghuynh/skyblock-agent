@@ -719,6 +719,136 @@ class TestMcLocal(unittest.TestCase):
         sb_snap_corrupt = mc_local.read_skyblockapi_snapshot(inst, uuid_dashless, "Banana")
         self.assertTrue(any("election.json" in err for err in sb_snap_corrupt["errors"]))
 
+    def test_reconcile_croesus_unopened_with_chat_chest_opens(self):
+        # 1. Chat parser captures all 6 Dungeon chest tiers including stacked (2)/(3)/(4)
+        lines = [
+            "[13:35:34] [Render thread/INFO]: [CHAT]   OBSIDIAN CHEST REWARDS",
+            "[13:35:37] [Render thread/INFO]: [CHAT]   WOOD CHEST REWARDS",
+            "[13:35:40] [Render thread/INFO]: [CHAT]   BEDROCK CHEST REWARDS",
+            "[13:35:42] [Render thread/INFO]: [CHAT]   WOOD CHEST REWARDS (2)",
+            "[13:35:45] [Render thread/INFO]: [CHAT]   GOLD CHEST REWARDS",
+            "[13:35:46] [Render thread/INFO]: [CHAT]   DIAMOND CHEST REWARDS",
+            "[13:35:47] [Render thread/INFO]: [CHAT]   EMERALD CHEST REWARDS",
+        ]
+        events, _ = mc_local.parse_chat_lines(
+            lines,
+            base_local_date=datetime.date(2026, 12, 28),
+            source_file="latest.log",
+            default_profile="Banana",
+            local_tz=self.GMT7,
+        )
+        chest_events = [e for e in events if e["event_type"] == "dungeon_chest_open"]
+        self.assertEqual(
+            [e["detail"] for e in chest_events],
+            ["OBSIDIAN", "WOOD", "BEDROCK", "WOOD", "GOLD", "DIAMOND", "EMERALD"],
+        )
+
+        # Helper to build synthetic SkyHanni runs (epoch ms)
+        t0 = 1_798_438_000_000
+        def _run(offset_sec: int, state: str, floor: str = "F5", ms_frac: int = 500) -> dict:
+            rt = t0 + offset_sec * 1000 + ms_frac
+            return {"floor": floor, "run_time_ms": rt, "expires_in_sec": 100_000 + offset_sec, "open_state": state}
+
+        # 2. SkyHanni stale-last-chest case: 4 runs (3 OPENED + 1 UNOPENED) + 4 opens -> 0 unopened
+        runs_4 = [_run(0, "OPENED"), _run(240, "OPENED"), _run(480, "OPENED"), _run(720, "UNOPENED")]
+        opens_4 = [t0 + 760_000, t0 + 763_000, t0 + 766_000, t0 + 768_000]
+        self.assertEqual(
+            mc_local.reconcile_croesus_unopened(runs_4, opens_4, log_coverage_start_ms=t0 - 60_000),
+            [],
+        )
+
+        # 3. Truly 1 chest still unopened: 4 runs (2 OPENED + 2 UNOPENED) + 3 opens -> 1 unopened (NOT blind -1)
+        runs_3_opened = [_run(0, "OPENED"), _run(240, "OPENED"), _run(480, "UNOPENED", "F5"), _run(720, "UNOPENED", "F6")]
+        opens_3 = [t0 + 760_000, t0 + 763_000, t0 + 766_000]
+        rem = mc_local.reconcile_croesus_unopened(runs_3_opened, opens_3, log_coverage_start_ms=t0 - 60_000)
+        self.assertEqual(len(rem), 1)
+        self.assertEqual(rem[0]["floor"], "F6")
+
+        # 4. Truly 2 unopened with 0 opens -> still 2 unopened
+        runs_0_opened = [_run(0, "UNOPENED", "F5"), _run(300, "UNOPENED", "F6")]
+        self.assertEqual(
+            len(mc_local.reconcile_croesus_unopened(runs_0_opened, [], log_coverage_start_ms=t0 - 60_000)),
+            2,
+        )
+
+        # 5. Same-second boss-room open (runTime 720.970s vs whole-second log 720.000s) -> 0 unopened
+        runs_same_sec = [_run(720, "UNOPENED", "F5", ms_frac=970)]
+        self.assertEqual(
+            mc_local.reconcile_croesus_unopened(runs_same_sec, [t0 + 720_000], log_coverage_start_ms=t0 - 60_000),
+            [],
+        )
+
+        # 6. Dungeon Chest Key (KEY_USED consumes 2 opens) does NOT erase a separate UNOPENED run
+        runs_key = [_run(0, "KEY_USED", "F5"), _run(300, "UNOPENED", "F7")]
+        opens_key = [t0 + 60_000, t0 + 65_000]
+        rem_key = mc_local.reconcile_croesus_unopened(runs_key, opens_key, log_coverage_start_ms=t0 - 60_000)
+        self.assertEqual([r["floor"] for r in rem_key], ["F7"])
+
+        # 7. Expired/pre-existing chest open never goes negative to erase a later UNOPENED run
+        runs_future = [_run(500, "UNOPENED", "F5")]
+        opens_old = [t0 + 10_000, t0 + 20_000]
+        rem_future = mc_local.reconcile_croesus_unopened(runs_future, opens_old, log_coverage_start_ms=t0 - 60_000)
+        self.assertEqual(len(rem_future), 1)
+
+    def test_end_to_end_croesus_reconciliation_with_parser_version_upgrade(self):
+        inst = self.tmp_path / "mc_inst_croesus"
+        uuid_dashless = "00000000000040008000000000000099"
+        uuid_dashed = "00000000-0000-4000-8000-000000000099"
+
+        # Simulate 2 runs on 2026-12-28 GMT+7: run 1 at 13:30:06 (OPENED), run 2 at 13:34:53 (UNOPENED stale)
+        dt_r1 = datetime.datetime(2026, 12, 28, 13, 30, 6, 490_000, tzinfo=self.GMT7)
+        dt_r2 = datetime.datetime(2026, 12, 28, 13, 34, 53, 970_000, tzinfo=self.GMT7)
+        dt_now = datetime.datetime(2026, 12, 28, 14, 0, 0, tzinfo=self.GMT7)
+
+        sh_path = inst / "config" / "skyhanni" / "config.json"
+        sh_path.parent.mkdir(parents=True, exist_ok=True)
+        sh_path.write_text(
+            json.dumps(
+                {
+                    "storage": {
+                        "players": {
+                            uuid_dashed: {
+                                "profiles": {
+                                    "banana": {
+                                        "dungeons": {
+                                            "runs": [
+                                                {"runTime": int(dt_r2.timestamp() * 1000), "floor": "F5", "openState": "UNOPENED"},
+                                                {"runTime": int(dt_r1.timestamp() * 1000), "floor": "F5", "openState": "OPENED"},
+                                            ]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        logs_dir = inst / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        gz_path = logs_dir / "2026-12-28-1.log.gz"
+        with gzip.open(gz_path, "wt", encoding="utf-8") as gz:
+            gz.write("[13:35:34] [Render thread/INFO]: [CHAT]   OBSIDIAN CHEST REWARDS\n")
+            gz.write("[13:35:37] [Render thread/INFO]: [CHAT]   WOOD CHEST REWARDS\n")
+
+        # Pretend this .log.gz was already ingested under an older parser version (before dungeon_chest_open existed)
+        st = gz_path.stat()
+        sb_ledger.mark_file_ingested(self.conn, gz_path.name, st.st_size, st.st_mtime)
+
+        bf = mc_local.backfill_logs(self.conn, inst, default_profile="Banana", local_tz=self.GMT7)
+        self.assertEqual(bf["events_added"], 2)
+
+        merged = mc_local.read_all_local_snapshots(
+            inst,
+            uuid_dashless,
+            "Banana",
+            conn=self.conn,
+            now_ms=int(dt_now.timestamp() * 1000),
+        )
+        self.assertEqual(merged["croesus_unopened"], [])
+
 
 class TestWatcher(unittest.TestCase):
     GMT7 = datetime.timezone(datetime.timedelta(hours=7))

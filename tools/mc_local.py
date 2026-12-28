@@ -7,12 +7,14 @@ import json
 import re
 import sqlite3
 import zlib
+from collections import deque
 from pathlib import Path
 
 import sb_ledger
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = ROOT / "profile" / "config.json"
+LOG_PARSER_VERSION = "2"
 
 _MC_COLOR_RE = re.compile(r"§[0-9a-fk-orA-FK-ORzZ]")
 _LOG_TIME_RE = re.compile(r"^\[(\d{2}):(\d{2}):(\d{2})\]")
@@ -34,6 +36,10 @@ _PUZZLER_DONE_RE = re.compile(
     re.IGNORECASE,
 )
 _CROESUS_WINDOW_MS = 48 * 3600 * 1000
+_DUNGEON_CHEST_OPEN_RE = re.compile(
+    r"^(WOOD|GOLD|DIAMOND|EMERALD|OBSIDIAN|BEDROCK)\s+CHEST\s+REWARDS$",
+    re.IGNORECASE,
+)
 
 
 def _now_ms() -> int:
@@ -131,8 +137,10 @@ def _match_chat_event(text: str) -> tuple[str, str] | None:
         return "king_talked", f"{m.group(1)}/7"
     if _FETCHUR_DONE_RE.match(text):
         return "fetchur_done", "Fetchur"
-    if _PUZZLER_DONE_RE.match(text):
+    if m := _PUZZLER_DONE_RE.match(text):
         return "puzzler_done", "Puzzler"
+    if m := _DUNGEON_CHEST_OPEN_RE.match(text):
+        return "dungeon_chest_open", m.group(1).upper()
     if m := _SB_LEVEL_UP_RE.match(text):
         return "sb_level_up", m.group(1)
     if m := _COLLECTION_UP_RE.match(text):
@@ -264,6 +272,10 @@ def backfill_logs(
         return result
 
     tz = _local_tzinfo(local_tz)
+    if sb_ledger.get_state(conn, "log_parser_version") != LOG_PARSER_VERSION:
+        sb_ledger.clear_ingested_files(conn)
+        sb_ledger.set_state(conn, "log_parser_version", LOG_PARSER_VERSION)
+
     gz_files = sorted(
         (p for p in logs_dir.iterdir() if p.is_file() and p.name.endswith(".log.gz")),
         key=lambda p: p.name,
@@ -345,6 +357,7 @@ def read_skyhanni_snapshot(
         "experimentation": {},
         "stats": {},
         "croesus_unopened": [],
+        "croesus_runs": [],
         "errors": [],
     }
     cfg_path = Path(instance_dir) / "config" / "skyhanni" / "config.json"
@@ -432,28 +445,105 @@ def read_skyhanni_snapshot(
     dungeons = prof.get("dungeons")
     if isinstance(dungeons, dict) and isinstance(dungeons.get("runs"), list):
         ref_ms = _now_ms() if now_ms is None else int(now_ms)
+        all_runs: list[dict] = []
         unopened: list[dict] = []
         for run in dungeons["runs"]:
             if not isinstance(run, dict):
-                continue
-            if str(run.get("openState") or "").upper() != "UNOPENED":
                 continue
             rt = run.get("runTime")
             if not isinstance(rt, (int, float)):
                 continue
             age_ms = ref_ms - int(rt)
             if 0 <= age_ms <= _CROESUS_WINDOW_MS:
-                unopened.append(
-                    {
-                        "floor": str(run.get("floor") or "?"),
-                        "run_time_ms": int(rt),
-                        "expires_in_sec": max(0, int((_CROESUS_WINDOW_MS - age_ms) / 1000)),
-                    }
-                )
+                state = str(run.get("openState") or "").upper()
+                entry = {
+                    "floor": str(run.get("floor") or "?"),
+                    "run_time_ms": int(rt),
+                    "expires_in_sec": max(0, int((_CROESUS_WINDOW_MS - age_ms) / 1000)),
+                }
+                all_runs.append({**entry, "open_state": state})
+                if state == "UNOPENED":
+                    unopened.append(entry)
         unopened.sort(key=lambda r: r["expires_in_sec"])
+        out["croesus_runs"] = all_runs
         out["croesus_unopened"] = unopened
 
     return out
+
+
+def reconcile_croesus_unopened(
+    runs: list[dict],
+    chest_open_ts_ms: list[int],
+    *,
+    log_coverage_start_ms: int | None = None,
+) -> list[dict]:
+    """Reconcile SkyHanni Croesus runs against chat '* CHEST REWARDS' opens.
+
+    SkyHanni only updates run openState to OPENED when the Croesus main menu is
+    re-opened, leaving the last claimed chest (or chests claimed inside the
+    boss room) stuck as UNOPENED. Reconciling chronologically against logged
+    chest-open events resolves stale UNOPENED states without any blind offset.
+    """
+    unopened_fallback = sorted(
+        (
+            {
+                "floor": str(r.get("floor") or "?"),
+                "run_time_ms": int(r["run_time_ms"]),
+                "expires_in_sec": int(r["expires_in_sec"]),
+            }
+            for r in runs
+            if str(r.get("open_state") or "").upper() == "UNOPENED"
+        ),
+        key=lambda r: r["expires_in_sec"],
+    )
+    if not unopened_fallback or not chest_open_ts_ms:
+        return unopened_fallback
+
+    opens_sorted = sorted(int(ts) for ts in chest_open_ts_ms)
+    coverage_start = int(log_coverage_start_ms) if log_coverage_start_ms is not None else opens_sorted[0]
+
+    # Build chronological event list: kind 0 = run completed (whole-second floor to match MC log timestamps),
+    # kind 1 = dungeon chest opened in chat.
+    timeline: list[tuple[int, int, int, dict | None]] = []
+    seq = 0
+    for r in sorted(runs, key=lambda x: int(x["run_time_ms"])):
+        state = str(r.get("open_state") or "").upper()
+        run_sec_ms = (int(r["run_time_ms"]) // 1000) * 1000
+        if state in ("OPENED", "KEY_USED") and run_sec_ms < coverage_start:
+            continue
+        timeline.append((run_sec_ms, 0, seq, r))
+        seq += 1
+
+    for ts_ms in opens_sorted:
+        timeline.append((ts_ms, 1, seq, None))
+        seq += 1
+
+    timeline.sort(key=lambda item: (item[0], item[1], item[2]))
+
+    pending_opened_slots = 0
+    pending_unopened: deque[dict] = deque()
+    for _, kind, _, payload in timeline:
+        if kind == 0 and payload is not None:
+            state = str(payload.get("open_state") or "").upper()
+            if state == "UNOPENED":
+                pending_unopened.append(
+                    {
+                        "floor": str(payload.get("floor") or "?"),
+                        "run_time_ms": int(payload["run_time_ms"]),
+                        "expires_in_sec": int(payload["expires_in_sec"]),
+                    }
+                )
+            elif state == "KEY_USED":
+                pending_opened_slots += 2
+            elif state == "OPENED":
+                pending_opened_slots += 1
+        else:
+            if pending_opened_slots > 0:
+                pending_opened_slots -= 1
+            elif pending_unopened:
+                pending_unopened.popleft()
+
+    return sorted(pending_unopened, key=lambda r: r["expires_in_sec"])
 
 
 def _read_skyblockapi_file(
@@ -781,6 +871,16 @@ def read_all_local_snapshots(
     ledger_kings = sb_ledger.get_kings_met(conn, profile_name) if conn is not None else 0
     kings_met = max(len(sh.get("kings_talked_to", [])), ledger_kings)
 
+    croesus_unopened = sh["croesus_unopened"]
+    if conn is not None and croesus_unopened:
+        open_ts_ms, coverage_start_ms = sb_ledger.get_dungeon_chest_opens(conn, profile_name)
+        if open_ts_ms:
+            croesus_unopened = reconcile_croesus_unopened(
+                sh.get("croesus_runs") or [],
+                open_ts_ms,
+                log_coverage_start_ms=coverage_start_ms,
+            )
+
     errors = [*sh.get("errors", []), *sbapi.get("errors", []), *chest_errors, *mg.get("errors", [])]
 
     return {
@@ -792,7 +892,7 @@ def read_all_local_snapshots(
         "powder_tracker": sh["powder_tracker"],
         "experimentation": sh["experimentation"],
         "stats": sh["stats"],
-        "croesus_unopened": sh["croesus_unopened"],
+        "croesus_unopened": croesus_unopened,
         "effects": sbapi["effects"],
         "personal_compactor": sbapi["personal_compactor"],
         "crystals": sbapi["crystals"],
