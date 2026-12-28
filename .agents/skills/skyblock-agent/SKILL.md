@@ -1,0 +1,92 @@
+---
+name: skyblock-agent
+description: >-
+  Long-term Hypixel SkyBlock coaching workflow using Official Hypixel API v2
+  profile sync (compact state.md + sb_inspect.py), deterministic upgrade optimizers,
+  grounded Official Wiki verification, and X -> Y -> Z progression advice.
+---
+
+# Skyblock Agent Workflow
+
+Use this skill when giving progression advice, auditing bottlenecks, planning upgrades, or wrapping up a Hypixel SkyBlock play session. Always respond in the user's language.
+
+## Step 1: Load Profile State (Low-Token)
+1. Read `profile/state.md` and `profile/goals.md` (if present).
+2. To sync fresh data from Official Hypixel API v2 (plus automatic read-only log backfill and local mod snapshots):
+   ```bash
+   python tools/sb_sync.py
+   ```
+   - If it exits with HTTP 401/403 (expired 72h Development Key), ask the user to generate a fresh key at `https://developer.hypixel.net/dashboard` and run `python tools/sb_sync.py --set-key <KEY>` in their terminal. For offline daily/mod checks without overwriting `state.md`, use `python tools/sb_sync.py --local-only`.
+3. For deep inspection, run ONLY the section needed:
+   ```bash
+   python tools/sb_inspect.py <hotm|hotf|gear|accessories|museum|chests|garden|rift|crimson|minions|collections|pets|dailies|history|local|island-chests|briefing> [--filter <kw>] [--days N] [--exclude-topic <topics>] [--no-tip]
+   ```
+   - **Quick Offline-Live Session Check-In:** `python tools/sb_inspect.py briefing [--exclude-topic <topic>] [--no-tip]` backfills logs and prints today's ET/UTC/24h dailies + reset countdowns, local Election Mayor/Minister, Cookie/GodPot timers, offline Forge slots, Croesus `<72h` (separate Dungeon & Kuudra queues), MarketGuard pending orders/profit, and 1 off-topic tip (omitted with `--no-tip`).
+   - **Offline-live sections** (`briefing`, `dailies`, `history`, `local`, `island-chests`) read `data/ledger.db` and Minecraft mod JSONs directly without requiring `profile_detail.json` or an API key.
+   - **API-backed `rift` section:** `python tools/sb_inspect.py rift [--filter <kw>]` inspects Secured Timecharms, Montezuma Cats, Zone Progress, and Rift Inventory/Armor/Equipment/Enderchest (automatically merging non-transferrable Rift accessories observed by Skyblocker `collected_accessories.json` and API `rift.accessories` into `Rift Inventory`).
+   - **Background Watcher:** `python tools/sb_watch.py <status|run|stop|install-task|uninstall-task>` manages the read-only log watcher and optional Windows Task Scheduler logon task.
+
+## Data Precedence Rules
+1. **Official Hypixel API v2** (`profile/state.md` + `tools/.cache/profile_detail.json`) is authoritative for core profile stats, Bank/Purse, Skills, Gear NBT, Museum, Forge, and Collections.
+2. **Local SQLite Ledger** (`data/ledger.db` via `sb_inspect.py dailies|history`) is authoritative for daily event counts (ET midnight reset for HOTM Commissions & Fetchur, 24h rolling charge/cooldown for Experiments & Puzzler, UTC for Starlyn/bits) and multi-day history/velocity.
+3. **Local Mod JSONs** (`sb_inspect.py local|island-chests`) fill API-absent fields read-only (placed minions, Private Island chests, Personal Compactor filters, active BZ orders, Crystal Nucleus, Cookie/GodPot timers, SkyHanni last-worn-gear stats).
+4. **Session Delta** (`## Session Delta` or explicit user updates in chat) overrides older snapshots.
+
+## Step 2: Verify Live World, Pet/Item Perks, Patch History & Run Optimizers
+- **Zero-Assumption Mechanic Gate:** NEVER assert from memory that any SkyBlock feature, bag, UI, or game mechanic *"does not exist"* or still follows a legacy pre-2026 rule — ALWAYS verify via `sb_lookup.py wiki` / `history` or web search (`2026`) before making any negative or system-level claim.
+- **2026 Patch `0.26–0.28` Quick Guardrails:** Dungeonbreaker replaced Stonk (`0.23.5`); `0.26` direct enchant removal in Hex/Table & `0.26.1` **Bookshelf Power removed** + **Healing Revamp / `Drain`→`Vitality`** (`Life Steal` + `Drain` no longer mutually exclusive since Dec 14, 2026 — only `Mana Steal` conflicts); Accessory Power renamed in `0.26.1` & `SPECIAL`/`VERY_SPECIAL` = 0 AP in `0.27.3`; skill-specific Personal Compactors moved into Sacks via `/compactor`, Magic Find capped at 500, and `Divine Gift` moved to consumable in `0.27.3`; **`Copper`→`Brass` (`0.28`)**, **`Pet Luck`→`Pet Growth` (`0.28`)**, **`Clover Helmet` disabled/split (`0.28`)**, Maddox Batphone → Zombie Slayer 3 & Mining Remastered / Sven T5 (`0.28`); **ET midnight reset for Comms/Fetchur & 24h charge/cooldown for Experiments/Puzzler**.
+- Mayor/Election: `python tools/sb_lookup.py mayor`
+- Pets (exact current NEU perks/stats with Patch `0.28` Wiki overrides/fallbacks + optional Official Live AH Lvl 1 / Max Lvl BINs):
+  `python tools/sb_lookup.py pet "<name>" [--rarity LEGENDARY] [--level 100] [--price] [--refresh]`
+- Patch Rework/Nerf Check:
+  `python tools/sb_lookup.py history "<topic>" [--limit 8]` (MANDATORY before recommending meta-sensitive pets/weapons/armor to catch 2025–2026 reworks!)
+- Bazaar / Live AH / Items / Wiki / Rift Guide / Freshness Audit:
+  - `python tools/sb_lookup.py bazaar|ah|item <query>` (pass `--refresh` on `ah` to rescan Official Hypixel Live AH API v2; never recommend buying AH items with `ActiveBINs=0`)
+  - `python tools/sb_lookup.py wiki "<query>" [--section "<name>"] [--full] [--include-dialogue] [--chars N] [--refresh]` (3-day cache; `--full` reads all content sections + prints `Linked pages` for follow-up reads)
+  - `python tools/sb_lookup.py rift-guide [--zone <zone>] [--query <text>] [--refresh]` (NEU Rift Guide objectives across all 9 Rift zones)
+  - `python tools/sb_lookup.py audit-freshness [--offline] [--refresh]` (verifies 13 `tools/sb_constants.py` wiki anchors & flags >60-day tips)
+- Deterministic Progression Optimizers (`tools/sb_opt.py`, add `--refresh` to bypass 5-min live AH / 15-min Bazaar cache TTL):
+  - Accessory Power (MP) upgrades (live AH + unlocked Bazaar craft, requirement-gated, Abicase contact-aware):
+    `python tools/sb_opt.py missing-mp [--budget 10M] [--buy-mode instant|order] [--include-locked] [--include-unavailable] [--include-soulbound]`
+  - Museum donations in storage/wardrobes/chests (live AH first, `[est]` fallback):
+    `python tools/sb_opt.py donatable-museum [--max-value 2M] [--show-partial] [--include-equipped]`
+  - Next minion slot crafts (excludes legacy Fishing Minion, includes NPC Tier XII):
+    `python tools/sb_opt.py cheapest-minions [--top 15] [--buy-mode instant|order]`
+  - Forge coins/hr (Quick Forge, tiered AH/BZ tax, & live AH liquidity-aware):
+    `python tools/sb_opt.py forge-profit [--sell-mode offer|instant] [--max-hours 0] [--all-tiers] [--min-listings 1]`
+  - Rift Timecharms, deterministic `[x]`/`[~]`/`[ ]`/`[?]` `/riftguide` progress, live-cached Official Wiki 52 Enigma Soul obtain guides, `Unresolved API souls` delta, & SkyHanni `/shnav` copy-ready blocks:
+    `python tools/sb_opt.py rift-checklist [--area <name>] [--guides] [--show-found]`
+  - Persistent SQLite override in `data/ledger.db` for `[?]` `/riftguide` tasks or pre-mod Enigma Souls (auto-superseded when API/mod proves done):
+    `python tools/sb_opt.py rift-mark <done|clear> <id...> [--kind auto|guide|soul]`
+  - Hunting Attribute Shard SB XP upgrades (ALWAYS run before recommending Attribute Shard purchases for Hunting / SB XP):
+    `python tools/sb_opt.py cheapest-attributes [--top 15] [--budget COINS] [--alignment Combat|Forest|Water] [--buy-mode instant|order] [--include-locked]`
+
+## Step 3: Build Pragmatic Meta-First Advice (`X -> Y -> Z`)
+- **Meta-First, Profile-Second (Anti-Sycophancy):** For any build/gear/pet question:
+  1. Establish the **objective current-patch community/pro-player meta** FIRST (primary: Official Wiki + recent Patch Notes + recent Pro/YouTube guides; supplementary on-demand: optional local `notes/` if present; Reddit/Forum leads ONLY after double-checking with `sb_lookup.py pet`/`item` + `history`).
+  2. Grade the player's current owned gear honestly against that standard (**Keep for now / Upgrade / Replace**) based on real performance, budget, and unlock requirements — never rationalize keeping weak gear just because it is owned.
+  3. Check `Auto Gap Flags` (including Croesus `<72h` chests), `sb_opt.py` outputs, and Museum/HOTM/HOTF status before recommending donations, MP purchases, minion crafts, Forge flips, or upgrades (never suggest donating an item already listed in `sb_inspect.py museum`).
+- Separate **[Verified]** facts from **[Strategy — X -> Y -> Z]** recommendations.
+- **Rift Pre-Entry Runbook Gate (Zero-Alt-Tab):** Before advising any Rift progression step, quest, NPC, boss, or Timecharm:
+  1. Run `python tools/sb_inspect.py rift` and `python tools/sb_lookup.py rift-guide` or `python tools/sb_opt.py rift-checklist [--area ...] [--guides]` to orient the player's current step.
+  2. Run `python tools/sb_lookup.py wiki "<target>" --full` and inspect relevant Zone/Item/Mob pages listed in `Linked pages` to verify exact how-to-obtain steps and environmental/mob traversal hazards.
+  3. If Official Wiki omits practical traversal routes, traps, or survival counterplay, verify via a targeted web walkthrough check cross-checked against Official Wiki mechanics — NEVER guess or give blind high-level pointers (*"get X -> go to Y"* without explaining *how* to get X and *what hazards* lie on the way to Y).
+  4. Output a concise, scannable **5-section Pre-Entry Runbook** (localized to the user's language):
+     1. **Required items & exact obtain steps** (cross-checked against Rift inventory/equipment/enderchest)
+     2. **Route, coordinates & hazards + safe counterplay**
+     3. **What to do at the destination** (NPC / puzzle / boss mechanics)
+     4. **Rift Time threshold & safe exit point**
+     5. **What to do next with remaining time**
+- **Rift Emergency Mode:** When the user signals they are currently inside The Rift / stuck mid-run, skip the 5-section Runbook, preamble, and off-topic tip footer — answer immediately in **3–5 crisp lines** (immediate action + hazard counterplay + copy-ready `/shnav` command).
+- **Copy-Ready In-Game Navigation Gate (SkyHanni `/shnav`):** Whenever advising ANY destination coordinates (Rift Runbooks, Emergency Mode, Enigma/Fairy Souls, multi-NPC shops, races, or zone waypoints), NEVER give bare prose `(x, y, z)` alone without a 1-click-copy fenced code block:
+  - **Single destination (1 coord):** Standalone 1-line fenced code block containing ONLY `/shnav coords <x> <y> <z>` (spaces only, no commas/parens/comments).
+  - **Multiple destinations (2+ coords on the same island):** Put the numbered step legend *outside* the block, emit a standalone fenced code block containing **ONLY pure `x:y:z` lines** (one per line, no labels/commas — required by SkyHanni `/shnavclipboard`), and specify **`/shnavclipboard ordered`** (sequence matters) or **`/shnavclipboard optimized`** (order-free sweep) right beneath it. Split blocks across different islands (all Rift zones share one island).
+- **Natural Off-Topic Tip Cadence (`tools/sb_tip.py`):**
+  - Occasionally — at session check-in (`sb_inspect.py briefing`), right after a sync, or ~once every 3–5 turns when wrapping up a topic — run `python tools/sb_tip.py --exclude-topic <current_topic>` and append a crisp 1–2 line off-topic tip footer.
+  - **NEVER** inject off-topic tips on quick 1-line factual Q&A, urgent debugging, or **Rift Emergency Mode**.
+  - If the user already knows or doesn't care about a tip, run `python tools/sb_tip.py dismiss <tip_id>`.
+
+## Step 4: Persist Lightweight Memory
+- In-session progress changes: `python tools/sb_delta.py add "<update>"`
+- Goal updates: edit `profile/goals.md` (<= 20 lines, if used).
+- Milestone wrap-up: append 1 line to `profile/journal.md` (if used).
