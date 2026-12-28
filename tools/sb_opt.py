@@ -53,7 +53,7 @@ def _parse_coins(raw: str) -> float:
 
 
 def accessory_mp(item_id: str, rarity: str, recomb: int = 0) -> int:
-    """Return official Magical Power for an accessory given rarity, recomb count, and Hegemony."""
+    """Return official Accessory Power (MP) for an accessory given rarity, recomb count, and Hegemony."""
     tier = (rarity or "COMMON").upper()
     if recomb >= 1:
         tier = RARITY_UPGRADE.get(tier, tier)
@@ -2422,7 +2422,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_mp = sub.add_parser(
         "missing-mp",
         parents=[common],
-        help="Rank missing accessories by coins per Magical Power",
+        help="Rank missing accessories by coins per Accessory Power (MP)",
     )
     p_mp.add_argument("--top", type=int, default=15, help="Max buyable rows to display (default 15)")
     p_mp.add_argument(

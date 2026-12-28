@@ -642,6 +642,7 @@ class TestPickTipsAndBriefing(unittest.TestCase):
 
     def test_format_tip_and_get_briefing_tip(self):
         ctx = {"detail": _sample_detail(sb_level=50, hotm_tier=4)}
+        now = datetime.datetime(2026, 12, 28, 12, 0, tzinfo=datetime.timezone.utc)
         with mock.patch.object(sb_tip, "load_tips_catalog", return_value=self.catalog):
             tip = sb_tip.get_briefing_tip(
                 self.conn,
@@ -649,6 +650,7 @@ class TestPickTipsAndBriefing(unittest.TestCase):
                 ctx,
                 exclude_topics={"dungeons", "mining"},
                 dry_run=True,
+                now_utc=now,
             )
         self.assertIsNotNone(tip)
         self.assertEqual(tip["id"], "tip_rift")

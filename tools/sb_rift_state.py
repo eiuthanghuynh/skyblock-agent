@@ -477,7 +477,7 @@ def load_enigma_soul_guides(
     fetcher=None,
     allow_network: bool = True,
 ) -> dict[str, dict]:
-    """Load Official Wiki 52 Enigma Soul guides via 7-day cache (safe offline fallback)."""
+    """Load Official Wiki 52 Enigma Soul guides via 3-day cache (safe offline fallback)."""
     if not allow_network:
         if refresh:
             return {}

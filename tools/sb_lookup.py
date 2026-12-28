@@ -1219,20 +1219,14 @@ def _audit_constants_freshness(
         ]
         return entries, False
 
-    def _default_loader(page: str, do_refresh: bool) -> str | None:
+    def _default_loader(page: str, do_refresh: bool) -> dict | None:
         payload, _hit = resolve_and_load_wiki_page(
             page,
             cache_dir=cache_dir,
             ttl_seconds=WIKI_CACHE_TTL_SECONDS,
             refresh=do_refresh,
         )
-        if payload is None:
-            return None
-        sections, _ = parse_wiki_sections(
-            payload["html"],
-            page_title=str(payload.get("resolved_title") or page),
-        )
-        return "\n".join(f"{sec['title']}\n{sec['text']}" for sec in sections)
+        return payload
 
     loader = wiki_loader if wiki_loader is not None else _default_loader
     page_cache: dict[str, tuple[str | None, str | None]] = {}
@@ -1313,7 +1307,7 @@ def audit_freshness(
     cache_dir = Path(wiki_cache_dir) if wiki_cache_dir is not None else WIKI_CACHE_DIR
 
     tips_report = _audit_tips_freshness(cat_path, now, int(stale_days))
-    cache_report = _audit_wiki_cache_freshness(cache_dir, time.time())
+    cache_report = _audit_wiki_cache_freshness(cache_dir, now.timestamp())
     constants_report, has_drift = _audit_constants_freshness(
         offline=bool(offline),
         refresh=bool(refresh),
@@ -1334,8 +1328,14 @@ def format_audit_freshness(report: dict) -> str:
     cache = report.get("wiki_cache") or {}
     constants = report.get("constants") or []
     has_drift = bool(report.get("has_drift"))
+    has_warn = any(entry.get("status") == "WARN" for entry in constants)
 
-    header_status = "DRIFT DETECTED" if has_drift else "OK"
+    if has_drift:
+        header_status = "DRIFT"
+    elif has_warn:
+        header_status = "WARN"
+    else:
+        header_status = "OK"
     lines = [f"[Freshness Audit | {header_status}]"]
 
     stale_list = tips.get("stale") or []

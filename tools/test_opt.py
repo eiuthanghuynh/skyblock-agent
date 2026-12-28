@@ -181,7 +181,7 @@ class TestPricesAndCatalog(unittest.TestCase):
         p_notax, _ = prices.sell_price("ENCHANTED_COAL", mode="offer", apply_tax=False)
         self.assertAlmostEqual(p_notax, 1000.0)
 
-        # AH LBIN fallback & tiered AH taxes (1% < 1M, 2% >= 1M)
+        # AH LBIN fallback & tiered BIN creation fee (1% < 10M) + 1% claim tax (> 1M)
         self.assertEqual(prices.buy_price("LOW_AH_ITEM"), (500_000.0, "ah"))
         p_low, src_low = prices.sell_price("LOW_AH_ITEM", apply_tax=True)
         self.assertEqual(src_low, "ah")
@@ -1908,7 +1908,7 @@ class TestForgeProfit(unittest.TestCase):
         self.assertAlmostEqual(rd_20["adj_hours"], 8.0 * 0.70)
         self.assertGreater(rd_20["profit_per_hour"], rd["profit_per_hour"])
 
-        # all_tiers=True includes HIGH_HOTM_DRILL with AH 2% tax
+        # all_tiers=True includes HIGH_HOTM_DRILL (2M LBIN: 1% BIN creation fee + 1% claim tax)
         res_all = sb_opt.compute_forge_profit(
             detail_qf20, catalog, prices, all_tiers=True, buy_mode="order", sell_mode="instant"
         )

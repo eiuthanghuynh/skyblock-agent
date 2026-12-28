@@ -592,7 +592,7 @@ class TestLookup(unittest.TestCase):
                 )
             self.assertIn("empty or unavailable", buf_empty.getvalue().lower())
 
-    def _write_sample_tips_and_cache(self):
+    def _write_sample_tips_and_cache(self, now_utc: datetime.datetime | None = None):
         cat_path = self.root / "tips_catalog.json"
         tips = [
             {
@@ -627,7 +627,7 @@ class TestLookup(unittest.TestCase):
 
         fresh_file = wiki_cache / "Fresh_Page_11111111.json"
         fresh_file.write_text('{"resolved_title":"Fresh Page"}', encoding="utf-8")
-        now_ts = time.time()
+        now_ts = now_utc.timestamp() if now_utc is not None else time.time()
         os.utime(fresh_file, (now_ts - 86400, now_ts - 86400))
 
         expired_file = wiki_cache / "Old_Page_22222222.json"
@@ -639,14 +639,14 @@ class TestLookup(unittest.TestCase):
         self.assertEqual(sb_lookup.WIKI_CACHE_TTL_SECONDS, 3 * 86400)
 
     def test_audit_freshness_offline_skips_network_and_detects_stale_tips_and_expired_cache(self):
-        cat_path, wiki_cache = self._write_sample_tips_and_cache()
+        now_utc = datetime.datetime(2026, 4, 1, tzinfo=datetime.timezone.utc)
+        cat_path, wiki_cache = self._write_sample_tips_and_cache(now_utc=now_utc)
         called_pages = []
 
         def fail_if_called(page: str, refresh: bool = False):
             called_pages.append(page)
             raise AssertionError("wiki_loader must not be called in offline mode")
 
-        now_utc = datetime.datetime(2026, 4, 1, tzinfo=datetime.timezone.utc)
         with mock.patch.object(sb_lookup, "resolve_and_load_wiki_page", side_effect=fail_if_called):
             report = sb_lookup.audit_freshness(
                 offline=True,
@@ -673,13 +673,26 @@ class TestLookup(unittest.TestCase):
             self.assertEqual(entry["status"], "SKIPPED")
 
         formatted = sb_lookup.format_audit_freshness(report)
+        self.assertIn("[Freshness Audit | OK]", formatted)
         self.assertIn("tip_stale", formatted)
         self.assertIn("tip_no_source", formatted)
         self.assertIn("Old_Page_22222222.json", formatted)
         self.assertIn("SKIPPED", formatted)
 
+        # Confirm now_utc governs wiki cache expiration as well as tip staleness
+        earlier_report = sb_lookup.audit_freshness(
+            offline=True,
+            stale_days=60,
+            catalog_path=cat_path,
+            wiki_cache_dir=wiki_cache,
+            now_utc=now_utc - datetime.timedelta(days=2),
+            wiki_loader=fail_if_called,
+        )
+        self.assertEqual(earlier_report["wiki_cache"]["expired"], [])
+
     def test_audit_freshness_online_ok_and_default_loader_html_parsing(self):
-        cat_path, wiki_cache = self._write_sample_tips_and_cache()
+        now_utc = datetime.datetime(2026, 4, 1, tzinfo=datetime.timezone.utc)
+        cat_path, wiki_cache = self._write_sample_tips_and_cache(now_utc=now_utc)
         ok_texts = {
             "The Garden": "Garden Level 15 cumulative XP is 60,120.",
             "Croesus": "Croesus holds chests for 72 hours before expiring.",
@@ -693,7 +706,6 @@ class TestLookup(unittest.TestCase):
         def mock_ok(page: str, refresh: bool = False) -> str:
             return ok_texts[page]
 
-        now_utc = datetime.datetime(2026, 4, 1, tzinfo=datetime.timezone.utc)
         report = sb_lookup.audit_freshness(
             offline=False,
             stale_days=60,
@@ -741,7 +753,8 @@ class TestLookup(unittest.TestCase):
         self.assertTrue(all(c["status"] == "OK" for c in default_report["constants"]))
 
     def test_audit_freshness_detects_drift_and_cli_exits_nonzero(self):
-        cat_path, wiki_cache = self._write_sample_tips_and_cache()
+        now_utc = datetime.datetime(2026, 4, 1, tzinfo=datetime.timezone.utc)
+        cat_path, wiki_cache = self._write_sample_tips_and_cache(now_utc=now_utc)
         drift_texts = {
             "The Garden": "Garden Level 15 XP was changed to 75,000.",
             "Croesus": "Croesus holds chests for 72 hours.",
@@ -755,7 +768,6 @@ class TestLookup(unittest.TestCase):
         def mock_drift(page: str, refresh: bool = False) -> str:
             return drift_texts[page]
 
-        now_utc = datetime.datetime(2026, 4, 1, tzinfo=datetime.timezone.utc)
         report = sb_lookup.audit_freshness(
             offline=False,
             stale_days=60,
@@ -775,7 +787,7 @@ class TestLookup(unittest.TestCase):
             with redirect_stdout(buf):
                 rc = sb_lookup.main(["audit-freshness", "--stale-days", "60"])
             self.assertEqual(rc, 1)
-            self.assertIn("DRIFT", buf.getvalue())
+            self.assertIn("[Freshness Audit | DRIFT]", buf.getvalue())
 
         ok_report = dict(report, has_drift=False)
         with mock.patch.object(sb_lookup, "audit_freshness", return_value=ok_report):
@@ -785,7 +797,8 @@ class TestLookup(unittest.TestCase):
             self.assertEqual(rc_ok, 0)
 
     def test_audit_freshness_network_error_marks_warn_without_crashing(self):
-        cat_path, wiki_cache = self._write_sample_tips_and_cache()
+        now_utc = datetime.datetime(2026, 4, 1, tzinfo=datetime.timezone.utc)
+        cat_path, wiki_cache = self._write_sample_tips_and_cache(now_utc=now_utc)
 
         def mock_network_error(page: str, refresh: bool = False) -> str:
             if page == "The Garden":
@@ -800,7 +813,6 @@ class TestLookup(unittest.TestCase):
                 "Heart of the Forest": "547,000",
             }[page]
 
-        now_utc = datetime.datetime(2026, 4, 1, tzinfo=datetime.timezone.utc)
         report = sb_lookup.audit_freshness(
             offline=False,
             stale_days=60,
@@ -814,6 +826,18 @@ class TestLookup(unittest.TestCase):
         self.assertEqual(by_id["garden_xp"]["status"], "WARN")
         self.assertEqual(by_id["croesus_window"]["status"], "WARN")
         self.assertEqual(by_id["maddox_batphone"]["status"], "OK")
+        formatted = sb_lookup.format_audit_freshness(report)
+        self.assertIn("[Freshness Audit | WARN]", formatted)
+
+        # Verify default now_utc=None works against current wall-clock cache mtime
+        cat_wall, wiki_wall = self._write_sample_tips_and_cache()
+        wall_report = sb_lookup.audit_freshness(
+            offline=True,
+            stale_days=60,
+            catalog_path=cat_wall,
+            wiki_cache_dir=wiki_wall,
+        )
+        self.assertEqual(wall_report["wiki_cache"]["expired"], ["Old_Page_22222222.json"])
 
 
 if __name__ == "__main__":
