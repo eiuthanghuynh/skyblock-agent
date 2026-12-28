@@ -419,15 +419,18 @@ def format_status(
     total_events = int(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
     summary = sb_ledger.get_daily_summary(conn, profile_name, now_utc=now_utc)
 
+    et_day = summary.get("et_day")
+    et_reset = summary.get("et_reset_in_str")
+    et_part = f" | ET {et_day}, reset in {et_reset}" if (et_day and et_reset) else ""
     lines = [
         proc_line,
         f"Last heartbeat (UTC): {heartbeat}",
         f"Total ledger events: {total_events}",
         (
-            f"Today (UTC {summary['utc_day']}, reset in {summary['reset_in_str']}): "
-            f"HOTM Comms {summary['hotm_commissions']}/4 | "
+            f"Today (UTC {summary['utc_day']}, reset in {summary['reset_in_str']}{et_part}): "
+            f"HOTM Comms {summary['hotm_commissions']}/4 (ET) | "
             f"HOTF Starlyn {summary['hotf_starlyn_daily']}/3 | "
-            f"Experiments {summary['experiments_superpairs']}/1 | "
+            f"Experiments (24h) {summary['experiments_superpairs']}/1 | "
             f"Rift Infusions {summary['rift_infusions']} used"
         ),
     ]

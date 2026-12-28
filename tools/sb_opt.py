@@ -972,7 +972,7 @@ def compute_donatable_museum(
     donated_keys = set(str(k) for k in (museum_info.get("items") or {}).keys())
     excluded_keys = _compute_excluded_museum_keys(donated_keys, catalog["children_of"])
 
-    containers: list[str] = ["inventory", "ender_chest", "wardrobe", "personal_vault"]
+    containers: list[str] = ["inventory", "ender_chest", "wardrobe", "equipment_wardrobe", "personal_vault"]
     if include_equipped:
         containers.extend(["armor", "equipment"])
 

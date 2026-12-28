@@ -1073,7 +1073,7 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
             "commission_milestone_reward_mining_xp_tier_1",
         ])
         self.assertEqual(detail["hotf"]["forest_whispers"], {"available": 3_000, "spent": 2_000, "total": 5_000})
-        self.assertEqual(detail["hotf"]["desert_whispers"], {"available": 800, "spent": 400, "total": 1_200})
+        self.assertEqual(detail["hotf"]["desert_whispers"], {"available": 1_200, "spent": 0, "total": 1_200})
         self.assertEqual(len(detail["gear"]["wardrobe"]), 1)
         self.assertEqual(detail["gear"]["wardrobe"][0]["id"], "SORROW_HELMET")
         self.assertEqual(detail["gear"]["wardrobe"][0]["wardrobe_slot"], 2)
@@ -1256,6 +1256,36 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
             },
         )
         self.assertIn("unopened dungeon/Kuudra chest(s)", md_mixed)
+
+    def test_hotf_whisper_pool_active_slot_no_silent_fallback_and_dict_loadout(self):
+        # Explicit dict-shaped selected_loadout {"foraging": 2}; slot "2" absent -> spent MUST be 0 (never slot "1")
+        member_dict_loadout = {
+            "skill_tree": {
+                "selected_loadout": {"mining": 1, "foraging": 2},
+                "experience": {"foraging": 15_000},
+            },
+            "foraging_core": {
+                "whispers": {
+                    "forest": {"total": 5_000, "1": {"spent": 500}},
+                    "desert": {"total": 1_200, "1": {"spent": 300}, "2": {"spent": 400}},
+                }
+            },
+        }
+        _, hotf = sb_sync.parse_skill_tree(member_dict_loadout)
+        self.assertEqual(hotf["forest_whispers"], {"available": 5_000, "spent": 0, "total": 5_000})
+        self.assertEqual(hotf["desert_whispers"], {"available": 800, "spent": 400, "total": 1_200})
+
+        # When active_slot is None, fallback to slot "1" still works
+        member_no_loadout = {
+            "skill_tree": {"experience": {"foraging": 15_000}},
+            "foraging_core": {
+                "whispers": {
+                    "forest": {"total": 5_000, "1": {"spent": 500}},
+                }
+            },
+        }
+        _, hotf_fallback = sb_sync.parse_skill_tree(member_no_loadout)
+        self.assertEqual(hotf_fallback["forest_whispers"], {"available": 4_500, "spent": 500, "total": 5_000})
 
 
 if __name__ == "__main__":

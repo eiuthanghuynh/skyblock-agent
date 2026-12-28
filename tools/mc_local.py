@@ -50,6 +50,7 @@ _PUZZLER_DONE_RE = re.compile(
     re.IGNORECASE,
 )
 _CROESUS_WINDOW_MS = CROESUS_WINDOW_MS
+_KUUDRA_PAIR_WINDOW_MS = 120_000
 _DUNGEON_CHEST_OPEN_RE = re.compile(
     r"^(WOOD|GOLD|DIAMOND|EMERALD|OBSIDIAN|BEDROCK)\s+CHEST\s+REWARDS$",
     re.IGNORECASE,
@@ -592,11 +593,44 @@ def _reconcile_croesus_queue(
     return sorted(pending_unopened, key=lambda r: r["expires_in_sec"])
 
 
+def _coalesce_kuudra_opens(opens: list[int | tuple[int, str]]) -> list[int]:
+    """Pair opposite-type FREE+PAID Kuudra chest opens within 120s into single run claims."""
+    if not opens:
+        return []
+    norm: list[tuple[int, str]] = []
+    for entry in opens:
+        if isinstance(entry, (tuple, list)) and len(entry) >= 2:
+            norm.append((int(entry[0]), str(entry[1] or "").strip().upper()))
+        else:
+            norm.append((int(entry), ""))
+    norm.sort(key=lambda item: item[0])
+
+    coalesced: list[int] = []
+    used = [False] * len(norm)
+    for i, (ts_a, det_a) in enumerate(norm):
+        if used[i]:
+            continue
+        used[i] = True
+        coalesced.append(ts_a)
+        if det_a in ("FREE", "PAID"):
+            partner = "PAID" if det_a == "FREE" else "FREE"
+            for j in range(i + 1, len(norm)):
+                if used[j]:
+                    continue
+                ts_b, det_b = norm[j]
+                if ts_b - ts_a > _KUUDRA_PAIR_WINDOW_MS:
+                    break
+                if det_b == partner:
+                    used[j] = True
+                    break
+    return coalesced
+
+
 def reconcile_croesus_unopened(
     runs: list[dict],
     chest_open_ts_ms: list[int],
     *,
-    kuudra_open_ts_ms: list[int] | None = None,
+    kuudra_open_ts_ms: list[int | tuple[int, str]] | None = None,
     log_coverage_start_ms: int | None = None,
 ) -> list[dict]:
     """Reconcile SkyHanni Croesus runs against Dungeon and Kuudra chat chest-open FIFO queues.
@@ -605,17 +639,18 @@ def reconcile_croesus_unopened(
     re-opened, leaving the last claimed chest (or chests claimed inside the
     boss room) stuck as UNOPENED. Dungeon (non-T*) and Kuudra (T1-T5) runs are
     reconciled in independent FIFO queues so Dungeon opens never clear Kuudra runs
-    and vice versa.
+    and vice versa. Paired FREE+PAID Kuudra opens within 120s coalesce to 1 claim.
     """
     dungeon_runs = [r for r in runs if not str(r.get("floor") or "").strip().upper().startswith("T")]
     kuudra_runs = [r for r in runs if str(r.get("floor") or "").strip().upper().startswith("T")]
+    kuudra_claims = _coalesce_kuudra_opens(list(kuudra_open_ts_ms or []))
     rem = _reconcile_croesus_queue(
         dungeon_runs,
         list(chest_open_ts_ms or []),
         log_coverage_start_ms=log_coverage_start_ms,
     ) + _reconcile_croesus_queue(
         kuudra_runs,
-        list(kuudra_open_ts_ms or []),
+        kuudra_claims,
         log_coverage_start_ms=log_coverage_start_ms,
     )
     return sorted(rem, key=lambda r: r["expires_in_sec"])
@@ -988,7 +1023,7 @@ def read_all_local_snapshots(
     croesus_unopened = sh["croesus_unopened"]
     if conn is not None and croesus_unopened:
         open_ts_ms, d_cov = sb_ledger.get_dungeon_chest_opens(conn, profile_name)
-        kuudra_open_ts_ms, k_cov = sb_ledger.get_kuudra_chest_opens(conn, profile_name)
+        kuudra_open_ts_ms, k_cov = sb_ledger.get_kuudra_chest_open_details(conn, profile_name)
         coverage_start_ms = d_cov if d_cov is not None else k_cov
         if open_ts_ms or kuudra_open_ts_ms:
             croesus_unopened = reconcile_croesus_unopened(

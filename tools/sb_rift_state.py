@@ -30,6 +30,7 @@ _OVERWORLD_GEAR_KEYS = (
     "armor",
     "equipment",
     "wardrobe",
+    "equipment_wardrobe",
     "personal_vault",
     "potion_bag",
     "quiver",
@@ -589,6 +590,17 @@ def _has_collection(collections: dict, coll_id: str) -> bool:
     return False
 
 
+def _is_progress_flag_done(val: object) -> bool:
+    """Return True if a zone_progress entry indicates completion (bool, positive number, or completed/done dict)."""
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return val > 0
+    if isinstance(val, dict):
+        return bool(val.get("completed") or val.get("done"))
+    return False
+
+
 def _evaluate_single_task(
     task_id: str,
     zone_key: str,
@@ -809,25 +821,34 @@ def _evaluate_single_task(
             return "done", "api", ""
     if task_id == "rift_shania":
         df = zone_progress.get("dreadfarm") if isinstance(zone_progress.get("dreadfarm"), dict) else {}
-        if df.get("shania") or df.get("completed_shania"):
+        if _is_progress_flag_done(df.get("shania")) or _is_progress_flag_done(df.get("completed_shania")):
             return "done", "api", ""
         return "unknown", "", ""
     if task_id == "rift_seymour":
-        if vp.get("seymour") or vp.get("fancy_sneakers"):
+        if _is_progress_flag_done(vp.get("seymour")) or _is_progress_flag_done(vp.get("fancy_sneakers")):
             return "done", "api", ""
         return "unknown", "", ""
     if task_id == "rift_west_parkour":
         wv = zone_progress.get("west_village") if isinstance(zone_progress.get("west_village"), dict) else {}
-        if wv.get("gunther_race") or wv.get("west_parkour") or wv.get("race_completed"):
+        if (
+            _is_progress_flag_done(wv.get("gunther_race"))
+            or _is_progress_flag_done(wv.get("west_parkour"))
+            or _is_progress_flag_done(wv.get("race_completed"))
+        ):
             return "done", "api", ""
         return "unknown", "", ""
     if task_id == "rift_find_shen":
         shen_zp = zone_progress.get("shen") if isinstance(zone_progress.get("shen"), dict) else {}
         mt_shen = mt.get("shen")
-        if mt.get("found_shen") or mt.get("shen_completed") or mt_shen is True or shen_zp:
+        if (
+            _is_progress_flag_done(mt.get("found_shen"))
+            or _is_progress_flag_done(mt.get("shen_completed"))
+            or _is_progress_flag_done(mt_shen)
+            or _is_progress_flag_done(shen_zp)
+        ):
             return "done", "api", ""
-        if isinstance(mt_shen, dict) and mt_shen:
-            return ("done" if mt_shen.get("completed") else "in_progress"), "api", ""
+        if (isinstance(mt_shen, dict) and mt_shen) or shen_zp:
+            return "in_progress", "api", ""
         return "unknown", "", ""
     if task_id == "rift_reverse_murder_part_three":
         if "mountain" in secured_trophies or "RIFT_TROPHY_MOUNTAIN" in all_owned_ids:

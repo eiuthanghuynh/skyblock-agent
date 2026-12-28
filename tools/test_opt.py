@@ -1541,6 +1541,31 @@ class TestDonatableMuseum(unittest.TestCase):
         self.assertFalse(daed["value_is_estimated"])
         self.assertNotIn("[est]", sb_opt.format_donatable_museum(res))
 
+    def test_compute_donatable_museum_scans_equipment_wardrobe(self):
+        items = _sample_items_for_museum()
+        items["RIFT_NECKLACE"] = {
+            "id": "RIFT_NECKLACE",
+            "name": "Rift Necklace",
+            "category": "NECKLACE",
+            "museum_data": {"type": "ITEMS", "donation_xp": 5},
+        }
+        prices = sb_prices.MarketPrices()
+        detail = {
+            "museum": {"enabled": True, "items": {}},
+            "gear": {
+                "inventory": [],
+                "ender_chest": [],
+                "wardrobe": [],
+                "equipment_wardrobe": [{"id": "RIFT_NECKLACE", "wardrobe_slot": 1}],
+                "personal_vault": [],
+                "backpacks": {},
+            },
+        }
+        res = sb_opt.compute_donatable_museum(detail, items, prices)
+        by_id = {e["id"]: e for e in res["items"]}
+        self.assertIn("RIFT_NECKLACE", by_id)
+        self.assertIn("equipment_wardrobe", by_id["RIFT_NECKLACE"]["locations"])
+
 
 class TestCheapestMinions(unittest.TestCase):
     def _sample_minion_catalog(self) -> dict:

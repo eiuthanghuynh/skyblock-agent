@@ -204,8 +204,10 @@ def _parse_whisper_pool(
     if has_loadout_dict:
         total = int(wh_obj.get("total", 0) or 0)
         spent = 0
-        if active_slot and isinstance(wh_obj.get(active_slot), dict) and "spent" in wh_obj[active_slot]:
-            spent = int(wh_obj[active_slot].get("spent", 0) or 0)
+        if active_slot is not None:
+            slot_obj = wh_obj.get(active_slot)
+            if isinstance(slot_obj, dict):
+                spent = int(slot_obj.get("spent", 0) or 0)
         elif isinstance(wh_obj.get("1"), dict) and "spent" in wh_obj["1"]:
             spent = int(wh_obj["1"].get("spent", 0) or 0)
         else:
@@ -289,9 +291,13 @@ def parse_skill_tree(member: dict) -> tuple[dict, dict]:
 
     wh = fc.get("whispers") or {}
     raw_loadout = st.get("selected_loadout")
+    if isinstance(raw_loadout, dict):
+        raw_loadout = raw_loadout.get("foraging")
     if raw_loadout is None:
         raw_loadout = fc.get("active_loadout") if fc.get("active_loadout") is not None else fc.get("selected_loadout")
-    active_loadout = str(raw_loadout) if raw_loadout is not None else None
+        if isinstance(raw_loadout, dict):
+            raw_loadout = raw_loadout.get("foraging")
+    active_loadout = str(raw_loadout).strip() if raw_loadout is not None and str(raw_loadout).strip() else None
     forest_whispers = _parse_whisper_pool(
         wh.get("forest") or {},
         fc,

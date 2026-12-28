@@ -349,11 +349,13 @@ def _get_chest_opens(
     profile_name: str,
     event_type: str,
     since_utc: str | None = None,
-) -> tuple[list[int], int | None]:
+    *,
+    include_detail: bool = False,
+) -> tuple[list, int | None]:
     if since_utc:
         rows = conn.execute(
             """
-            SELECT utc_ts FROM events
+            SELECT utc_ts, detail FROM events
             WHERE profile_name = ? AND event_type = ? AND utc_ts >= ?
             ORDER BY utc_ts ASC, occurrence_idx ASC
             """,
@@ -362,25 +364,25 @@ def _get_chest_opens(
     else:
         rows = conn.execute(
             """
-            SELECT utc_ts FROM events
+            SELECT utc_ts, detail FROM events
             WHERE profile_name = ? AND event_type = ?
             ORDER BY utc_ts ASC, occurrence_idx ASC
             """,
             (profile_name, event_type),
         ).fetchall()
 
-    open_ts_ms: list[int] = []
-    for (ts,) in rows:
+    opens: list = []
+    for ts, detail in rows:
         ms = _parse_utc_ts_ms(ts)
         if ms is not None:
-            open_ts_ms.append(ms)
+            opens.append((ms, str(detail or "").upper()) if include_detail else ms)
 
     min_row = conn.execute(
         "SELECT MIN(utc_ts) FROM events WHERE profile_name = ?",
         (profile_name,),
     ).fetchone()
     coverage_start_ms = _parse_utc_ts_ms(min_row[0]) if (min_row and min_row[0]) else None
-    return open_ts_ms, coverage_start_ms
+    return opens, coverage_start_ms
 
 
 def get_dungeon_chest_opens(
@@ -399,6 +401,15 @@ def get_kuudra_chest_opens(
 ) -> tuple[list[int], int | None]:
     """Return (sorted open_ts_ms, earliest_logged_event_ms) for Kuudra Croesus reconciliation."""
     return _get_chest_opens(conn, profile_name, "kuudra_chest_open", since_utc=since_utc)
+
+
+def get_kuudra_chest_open_details(
+    conn: sqlite3.Connection,
+    profile_name: str,
+    since_utc: str | None = None,
+) -> tuple[list[tuple[int, str]], int | None]:
+    """Return (sorted (open_ts_ms, chest_type), earliest_logged_event_ms) for Kuudra Croesus reconciliation."""
+    return _get_chest_opens(conn, profile_name, "kuudra_chest_open", since_utc=since_utc, include_detail=True)
 
 
 def get_state(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:

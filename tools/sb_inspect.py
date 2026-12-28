@@ -363,10 +363,13 @@ def show_dailies(_d, flt):
     finally:
         conn.close()
 
-    print(f"=== Dailies ({profile_name} | UTC {summary['utc_day']} | reset in {summary['reset_in_str']}) ===")
-    print(f"HOTM Comms: {summary['hotm_commissions']}/4")
+    et_day = summary.get("et_day")
+    et_reset = summary.get("et_reset_in_str")
+    et_part = f" | ET {et_day}, reset in {et_reset}" if (et_day and et_reset) else ""
+    print(f"=== Dailies ({profile_name} | UTC {summary['utc_day']} | reset in {summary['reset_in_str']}{et_part}) ===")
+    print(f"HOTM Comms: {summary['hotm_commissions']}/4 (ET)")
     print(f"HOTF Starlyn: {summary['hotf_starlyn_daily']}/3 (claims: {summary['hotf_starlyn_claims']})")
-    print(f"Experiments: Superpairs {summary['experiments_superpairs']}/1 | Addons: {summary['experiments_addon']}")
+    print(f"Experiments (24h): Superpairs {summary['experiments_superpairs']}/1 | Addons: {summary['experiments_addon']}")
     rift_extra = (
         f" (last: {summary['last_rift_ago_str']} at {summary['last_rift_utc']})"
         if summary.get("last_rift_ago_str")
@@ -375,7 +378,7 @@ def show_dailies(_d, flt):
     print(f"Rift Infusions: {summary['rift_infusions']} used today{rift_extra}")
     fetchur = "DONE" if summary["fetchur_done"] else "Not done"
     puzzler = "DONE" if summary["puzzler_done"] else "Not done"
-    print(f"Fetchur: {fetchur} | Puzzler: {puzzler}")
+    print(f"Fetchur: {fetchur} (ET) | Puzzler: {puzzler} (24h)")
     if bf.get("errors"):
         print(f"Backfill warnings: {'; '.join(bf['errors'])}")
 
@@ -751,17 +754,20 @@ def show_briefing(_d, flt, *, exclude_topic: str | None = None, no_tip: bool = F
     finally:
         conn.close()
 
-    print(f"=== Session Briefing ({profile_name} | UTC {summary['utc_day']} | reset in {summary['reset_in_str']}) ===")
+    et_day = summary.get("et_day")
+    et_reset = summary.get("et_reset_in_str")
+    et_part = f" | ET {et_day}, reset in {et_reset}" if (et_day and et_reset) else ""
+    print(f"=== Session Briefing ({profile_name} | UTC {summary['utc_day']} | reset in {summary['reset_in_str']}{et_part}) ===")
     print(f"Watcher: {watcher_status} | Heartbeat: {heartbeat} | Backfill: +{bf.get('events_added', 0)} event(s)")
     print(
-        f"Dailies: HOTM Comms {summary['hotm_commissions']}/4 | "
+        f"Dailies: HOTM Comms {summary['hotm_commissions']}/4 (ET) | "
         f"HOTF Starlyn {summary['hotf_starlyn_daily']}/3 | "
-        f"Exp {summary['experiments_superpairs']}/1 (+{summary['experiments_addon']} addon)"
+        f"Exp (24h) {summary['experiments_superpairs']}/1 (+{summary['experiments_addon']} addon)"
     )
     rift_note = f"last {summary['last_rift_ago_str']}" if summary.get("last_rift_ago_str") else "none recorded"
     print(
-        f"NPCs & Rift: Fetchur {'DONE' if summary['fetchur_done'] else 'Todo'} | "
-        f"Puzzler {'DONE' if summary['puzzler_done'] else 'Todo'} | "
+        f"NPCs & Rift: Fetchur {'DONE' if summary['fetchur_done'] else 'Todo'} (ET) | "
+        f"Puzzler {'DONE' if summary['puzzler_done'] else 'Todo'} (24h) | "
         f"Rift Infusions {summary['rift_infusions']} ({rift_note})"
     )
 

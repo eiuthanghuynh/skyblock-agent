@@ -171,9 +171,16 @@ def _has_king_talisman(detail: dict | None) -> bool:
     gear = detail.get("gear")
     if not isinstance(gear, dict):
         return False
-    for it in gear.get("talisman_bag") or []:
-        if isinstance(it, dict) and str(it.get("id") or "").upper() == "KING_TALISMAN":
-            return True
+    for key in ("talisman_bag", "inventory", "ender_chest", "personal_vault", "wardrobe", "equipment_wardrobe"):
+        for it in gear.get(key) or []:
+            if isinstance(it, dict) and str(it.get("id") or "").upper() == "KING_TALISMAN":
+                return True
+    backpacks = gear.get("backpacks")
+    if isinstance(backpacks, dict):
+        for bp_items in backpacks.values():
+            for it in bp_items or []:
+                if isinstance(it, dict) and str(it.get("id") or "").upper() == "KING_TALISMAN":
+                    return True
     return False
 
 
@@ -340,6 +347,20 @@ def _gen_croesus(local_mods: dict | None) -> dict | None:
     unopened = local_mods.get("croesus_unopened")
     if not isinstance(unopened, list) or not unopened:
         return None
+    has_kuudra = any(
+        isinstance(r, dict) and str(r.get("floor") or "").strip().upper().startswith("T")
+        for r in unopened
+    )
+    has_dungeon = any(
+        isinstance(r, dict) and not str(r.get("floor") or "").strip().upper().startswith("T")
+        for r in unopened
+    )
+    if has_kuudra and has_dungeon:
+        chest_label = "Dungeon/Kuudra"
+    elif has_kuudra:
+        chest_label = "Kuudra"
+    else:
+        chest_label = "Dungeon"
     floors = ", ".join(str(r.get("floor") or "?") for r in unopened[:4] if isinstance(r, dict))
     soonest = min(
         (int(r.get("expires_in_sec", 0) or 0) for r in unopened if isinstance(r, dict)),
@@ -348,7 +369,7 @@ def _gen_croesus(local_mods: dict | None) -> dict | None:
     return _dyn_tip(
         "dyn_croesus_unopened",
         "dungeons",
-        f"Croesus có {len(unopened)} rương Dungeon chưa mở",
+        f"Croesus có {len(unopened)} rương {chest_label} chưa mở",
         f"Floor: {floors} (còn ~{_fmt_duration(soonest)} trước khi hết hạn {CROESUS_WINDOW_HOURS}h) — Croesus chỉ giữ tối đa {CROESUS_WINDOW_HOURS}h, hãy dùng /dhub và gặp NPC Croesus (-27.5 119 35.5) để kiểm tra.",
     )
 

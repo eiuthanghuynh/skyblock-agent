@@ -303,6 +303,11 @@ class TestExtractRiftAccessories(unittest.TestCase):
         self.assertEqual(sorted(ids), ["CRUX_TALISMAN_2", "WARDING_TRINKET"])
         self.assertTrue(all(x["source"] == "skyblocker_bag" for x in out))
 
+        # If WARDING_TRINKET is stored in equipment_wardrobe, it is treated as Overworld and excluded
+        detail_ew = {"gear": {"equipment_wardrobe": [{"id": "WARDING_TRINKET"}]}, "rift": {}}
+        out_ew = sb_rift_state.extract_rift_accessories(detail_ew, skyblocker, items)
+        self.assertEqual([x["id"] for x in out_ew], ["CRUX_TALISMAN_2"])
+
 
 class TestEnigmaSoulsWikiParserAndLoader(unittest.TestCase):
     def test_parses_6_column_and_7_column_rows_and_strips_glyphs(self):
@@ -827,6 +832,25 @@ class TestEvaluateRiftGuide(unittest.TestCase):
             "rift_west_parkour",
         ):
             self.assertNotEqual(tasks_empty[tid]["status"], "done", msg=tid)
+
+        # Dict-valued zone_progress with completed=False must NOT falsely mark as done
+        zones_false_dicts = sb_rift_state.evaluate_rift_guide(
+            {
+                "rift": {
+                    "zone_progress": {
+                        "dreadfarm": {"shania": {"completed": False}},
+                        "village_plaza": {"seymour": {"completed": False}},
+                        "west_village": {"gunther_race": {"completed": False}},
+                        "mountaintop": {"found_shen": {"completed": False}},
+                        "shen": {"completed": False},
+                    }
+                }
+            },
+            guide,
+        )
+        tasks_false = {t["id"]: t for z in zones_false_dicts for t in z["tasks"]}
+        for tid in ("rift_shania", "rift_seymour", "rift_west_parkour", "rift_find_shen"):
+            self.assertNotEqual(tasks_false[tid]["status"], "done", msg=tid)
 
 
 if __name__ == "__main__":

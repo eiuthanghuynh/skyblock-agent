@@ -602,6 +602,35 @@ class TestGenerateDynamicTips(unittest.TestCase):
     def test_empty_context_safe(self):
         self.assertEqual(sb_tip.generate_dynamic_tips({}), [])
 
+    def test_king_talisman_detected_across_owned_containers_and_croesus_kuudra_labels(self):
+        for container_kw in (
+            {"ender_chest": [{"id": "KING_TALISMAN"}]},
+            {"personal_vault": [{"id": "KING_TALISMAN"}]},
+            {"equipment_wardrobe": [{"id": "KING_TALISMAN"}]},
+            {"backpacks": {"1": [{"id": "KING_TALISMAN"}]}},
+        ):
+            ctx = {
+                "detail": {"gear": container_kw},
+                "local_mods": {"kings_met": 2},
+            }
+            self.assertTrue(
+                sb_tip.evaluate_done_when({"type": "kings_gte", "count": 7}, ctx),
+                msg=f"Expected KING_TALISMAN detected in {container_kw}",
+            )
+
+        kuudra_tip = sb_tip._gen_croesus({"croesus_unopened": [{"floor": "T4", "expires_in_sec": 3600}]})
+        self.assertIsNotNone(kuudra_tip)
+        self.assertIn("rương Kuudra", kuudra_tip["title"])
+
+        mixed_tip = sb_tip._gen_croesus({
+            "croesus_unopened": [
+                {"floor": "F6", "expires_in_sec": 3600},
+                {"floor": "T4", "expires_in_sec": 7200},
+            ]
+        })
+        self.assertIsNotNone(mixed_tip)
+        self.assertIn("rương Dungeon/Kuudra", mixed_tip["title"])
+
     def test_forge_empty_local_list_vs_none_fallback(self):
         # API reports all 5 slots full, but local SkyBlockAPI file explicitly shows 0 active ([])
         detail_full = _sample_detail(forge_unlocked=5, forge_active=5, forge_ready=0)

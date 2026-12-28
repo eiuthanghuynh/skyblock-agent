@@ -1167,6 +1167,64 @@ class TestMcLocal(unittest.TestCase):
         )
         self.assertEqual([r["floor"] for r in merged["croesus_unopened"]], ["F6"])
 
+    def test_kuudra_free_plus_paid_pair_coalesces_without_double_pop(self):
+        t0 = 1_798_438_000_000
+        runs = [
+            {"floor": "T4", "run_time_ms": t0, "expires_in_sec": 100_000, "open_state": "UNOPENED"},
+            {"floor": "T5", "run_time_ms": t0 + 120_000, "expires_in_sec": 100_120, "open_state": "UNOPENED"},
+        ]
+        # Single Kuudra run claiming BOTH Free + Paid chests 5s apart -> pops ONLY 1 run (T5 stays unopened)
+        rem_pair = mc_local.reconcile_croesus_unopened(
+            runs,
+            [],
+            kuudra_open_ts_ms=[(t0 + 180_000, "FREE"), (t0 + 185_000, "PAID")],
+            log_coverage_start_ms=t0 - 10_000,
+        )
+        self.assertEqual([r["floor"] for r in rem_pair], ["T5"])
+
+        # Two Kuudra runs claimed rapidly with PAID + PAID 5s apart -> pops BOTH runs
+        rem_two_paid = mc_local.reconcile_croesus_unopened(
+            runs,
+            [],
+            kuudra_open_ts_ms=[(t0 + 180_000, "PAID"), (t0 + 185_000, "PAID")],
+            log_coverage_start_ms=t0 - 10_000,
+        )
+        self.assertEqual(rem_two_paid, [])
+
+        # End-to-end read_all_local_snapshots via ledger FREE + PAID chat lines
+        inst = self.tmp_path / "mc_inst_kuudra_pair"
+        uuid_dashless = "00000000000040008000000000000089"
+        uuid_dashed = "00000000-0000-4000-8000-000000000089"
+        dt_r1 = datetime.datetime(2026, 12, 28, 12, 50, 0, tzinfo=self.GMT7)
+        dt_r2 = datetime.datetime(2026, 12, 28, 12, 55, 0, tzinfo=self.GMT7)
+        dt_now = datetime.datetime(2026, 12, 28, 13, 30, 0, tzinfo=self.GMT7)
+
+        sh_path = inst / "config" / "skyhanni" / "config.json"
+        sh_path.parent.mkdir(parents=True, exist_ok=True)
+        sh_path.write_text(
+            json.dumps({
+                "storage": {"players": {uuid_dashed: {"profiles": {"banana": {"dungeons": {"runs": [
+                    {"runTime": int(dt_r1.timestamp() * 1000), "floor": "T4", "openState": "UNOPENED"},
+                    {"runTime": int(dt_r2.timestamp() * 1000), "floor": "T5", "openState": "UNOPENED"},
+                ]}}}}}}
+            }),
+            encoding="utf-8",
+        )
+        logs_dir = inst / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        with gzip.open(logs_dir / "2026-12-28-1.log.gz", "wt", encoding="utf-8") as gz:
+            gz.write("[13:00:00] [Render thread/INFO]: [CHAT]   FREE CHEST REWARDS\n")
+            gz.write("[13:00:05] [Render thread/INFO]: [CHAT]   PAID CHEST REWARDS\n")
+        conn_pair = sb_ledger.init_db(self.tmp_path / "data" / "ledger_pair.db")
+        try:
+            mc_local.backfill_logs(conn_pair, inst, default_profile="Banana", local_tz=self.GMT7)
+            merged_pair = mc_local.read_all_local_snapshots(
+                inst, uuid_dashless, "Banana", conn=conn_pair, now_ms=int(dt_now.timestamp() * 1000)
+            )
+        finally:
+            conn_pair.close()
+        self.assertEqual([r["floor"] for r in merged_pair["croesus_unopened"]], ["T5"])
+
     def test_read_skyblocker_accessories_shapes_uuids_and_resilience(self):
         uuid_dashless = "00000000000040008000000000000011"
         uuid_dashed = "00000000-0000-4000-8000-000000000011"
@@ -1440,6 +1498,8 @@ class TestWatcher(unittest.TestCase):
         )
         self.assertIn("Stopped", status_text)
         self.assertIn("2026-12-18", status_text)
+        self.assertIn("ET ", status_text)
+        self.assertIn("(24h)", status_text)
         self.assertIn("HOTM Comms 0/4", status_text)
 
     def test_stop_watcher_cleans_stale_and_stops_process(self):
@@ -1748,6 +1808,8 @@ class TestInspectOffline(unittest.TestCase):
         self.assertIn("Fetchur: DONE", dailies_out)
         self.assertIn("Puzzler: DONE", dailies_out)
         self.assertIn("reset in", dailies_out)
+        self.assertIn("ET ", dailies_out)
+        self.assertIn("(24h)", dailies_out)
         self.assertIn("TITANIUM MINER", dailies_out)
 
         # 2. history --days 7
@@ -2078,6 +2140,8 @@ class TestInspectOffline(unittest.TestCase):
 
         self.assertNotIn("💡 Tip", out_no_tip)
         self.assertIn("reset in", out_no_tip)
+        self.assertIn("ET ", out_no_tip)
+        self.assertIn("(24h)", out_no_tip)
         self.assertIn("1/4", out_no_tip)
         self.assertIn("Cole", out_no_tip)
         self.assertIn("Paul", out_no_tip)
