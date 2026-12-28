@@ -15,6 +15,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import mc_local  # noqa: E402
+from sb_constants import CROESUS_WINDOW_HOURS  # noqa: E402
 import sb_ledger  # noqa: E402
 import sb_prices  # noqa: E402
 import sb_rift_state  # noqa: E402
@@ -567,10 +568,10 @@ def show_local(_d, flt):
             st = "READY" if s.get("ready") else f"{_fmt_duration(s.get('remaining_sec', 0))} left"
             print(f"  - Slot {s.get('slot')}: {s.get('item_id')} ({st})")
 
-    # Croesus Unopened (<48h)
+    # Croesus Unopened (<72h)
     croesus = snap.get("croesus_unopened") or []
     if croesus:
-        print(f"Croesus Unopened (<48h): {len(croesus)} chest(s) waiting!")
+        print(f"Croesus Unopened (<{CROESUS_WINDOW_HOURS}h): {len(croesus)} chest(s) waiting!")
         for r in croesus:
             print(f"  - {r.get('floor')}: expires in ~{_fmt_duration(r.get('expires_in_sec', 0))}")
 
@@ -796,9 +797,9 @@ def show_briefing(_d, flt, *, exclude_topic: str | None = None, no_tip: bool = F
             f"{r.get('floor')} (~{_fmt_duration(r.get('expires_in_sec', 0))})"
             for r in croesus[:4]
         )
-        print(f"Croesus (<48h): {len(croesus)} unopened — {floors_preview}")
+        print(f"Croesus (<{CROESUS_WINDOW_HOURS}h): {len(croesus)} unopened — {floors_preview}")
     else:
-        print("Croesus (<48h): 0 unopened")
+        print(f"Croesus (<{CROESUS_WINDOW_HOURS}h): 0 unopened")
 
     mg = snap.get("marketguard") or {}
     mg_bz = mg.get("pending_bazaar_orders") or []

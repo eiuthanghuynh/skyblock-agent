@@ -18,6 +18,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import mc_local  # noqa: E402
+from sb_constants import HUNTING_REQ_BY_RARITY, MP_BY_RARITY  # noqa: E402
 import sb_ledger  # noqa: E402
 import sb_lookup  # noqa: E402
 import sb_prices  # noqa: E402
@@ -26,25 +27,6 @@ import sb_rift_state  # noqa: E402
 import sb_sync  # noqa: E402
 
 DB_PATH = sb_ledger.DEFAULT_DB_PATH
-
-HUNTING_REQ_BY_RARITY: dict[str, int] = {
-    "COMMON": 0,
-    "UNCOMMON": 5,
-    "RARE": 10,
-    "EPIC": 15,
-    "LEGENDARY": 20,
-}
-
-MP_BY_RARITY: dict[str, int] = {
-    "COMMON": 3,
-    "UNCOMMON": 5,
-    "RARE": 8,
-    "EPIC": 12,
-    "LEGENDARY": 16,
-    "MYTHIC": 22,
-    "SPECIAL": 3,
-    "VERY_SPECIAL": 5,
-}
 
 RARITY_UPGRADE: dict[str, str] = {
     "COMMON": "UNCOMMON",
@@ -594,7 +576,7 @@ def compute_missing_mp(
         tier = str(item.get("tier") or "COMMON").upper()
         target_mp = accessory_mp(item_id, tier, recomb=0)
         delta_mp = target_mp - owned_mp
-        if delta_mp <= 0:
+        if target_mp <= 0 or delta_mp <= 0:
             continue
 
         sb_flag = item.get("soulbound")
@@ -772,7 +754,7 @@ def _format_mp_source(cand: dict) -> str:
 def format_missing_mp(result: dict, top: int = 15) -> str:
     """Format compute_missing_mp output as a concise CLI report."""
     lines = [
-        f"Missing Magical Power (owned accessories: {result['owned_count']}, base MP from gear: {result['current_mp']})"
+        f"Missing Accessory Power (MP) (owned accessories: {result['owned_count']}, base MP from gear: {result['current_mp']})"
     ]
     if result.get("collections_enabled") is False:
         lines.append(

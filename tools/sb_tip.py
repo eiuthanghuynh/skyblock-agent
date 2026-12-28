@@ -18,6 +18,12 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import mc_local  # noqa: E402
+from sb_constants import (  # noqa: E402
+    CROESUS_WINDOW_HOURS,
+    DEFAULT_ATTRIBUTE_LEVELLING,
+    FORGE_SLOTS_BY_HOTM,
+    HUNTING_REQ_BY_RARITY,
+)
 import sb_ledger  # noqa: E402
 import sb_prices  # noqa: E402
 
@@ -26,23 +32,6 @@ CONFIG_PATH = ROOT / "profile" / "config.json"
 DETAIL_PATH = TOOLS_DIR / ".cache" / "profile_detail.json"
 DB_PATH = sb_ledger.DEFAULT_DB_PATH
 
-HUNTING_REQ_BY_RARITY: dict[str, int] = {
-    "COMMON": 0,
-    "UNCOMMON": 5,
-    "RARE": 10,
-    "EPIC": 15,
-    "LEGENDARY": 20,
-}
-
-DEFAULT_ATTRIBUTE_LEVELLING: dict[str, list[int]] = {
-    "COMMON": [1, 3, 5, 6, 7, 8, 10, 14, 18, 24],
-    "UNCOMMON": [1, 2, 3, 4, 5, 6, 7, 8, 12, 16],
-    "RARE": [1, 2, 3, 3, 4, 4, 5, 6, 8, 12],
-    "EPIC": [1, 1, 2, 2, 3, 3, 4, 4, 5, 7],
-    "LEGENDARY": [1, 1, 1, 2, 2, 2, 3, 3, 4, 5],
-}
-
-FORGE_SLOTS_BY_HOTM: dict[int, int] = {0: 0, 1: 0, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7}
 DEFAULT_COOLDOWN_DAYS = 21
 
 
@@ -313,7 +302,7 @@ def _gen_croesus(local_mods: dict | None) -> dict | None:
         "dyn_croesus_unopened",
         "dungeons",
         f"Croesus có {len(unopened)} rương Dungeon chưa mở",
-        f"Floor: {floors} (rương Dungeon chưa mở trong cửa sổ cảnh báo 48h gần đây, còn ~{_fmt_duration(soonest)} trong cửa sổ cảnh báo) — Croesus chỉ giữ tối đa 72h, hãy ghé Dungeon Hub hoặc gõ /croesus để kiểm tra.",
+        f"Floor: {floors} (còn ~{_fmt_duration(soonest)} trước khi hết hạn {CROESUS_WINDOW_HOURS}h) — Croesus chỉ giữ tối đa {CROESUS_WINDOW_HOURS}h, hãy dùng /dhub và gặp NPC Croesus (-27.5 119 35.5) để kiểm tra.",
     )
 
 

@@ -260,7 +260,7 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
         self.assertEqual(detail["combat"]["catacombs_level"], 4)
         self.assertTrue(detail["museum"]["enabled"])
         self.assertEqual(detail["museum"]["items_count"], 1)
-        self.assertEqual(detail["garden"]["level"], 5)
+        self.assertEqual(detail["garden"]["level"], 6)
         self.assertEqual(detail["rift"]["timecharms"], 1)
         self.assertEqual(detail["crimson"]["faction"], "MAGES")
         self.assertEqual(detail["minions"]["unique_crafted"], 5)
@@ -899,6 +899,41 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
                 with contextlib.redirect_stdout(buf_noinst):
                     sb_inspect.show_rift(detail, None)
                 self.assertIn("=== Rift Inventory (1) ===", buf_noinst.getvalue())
+
+    def test_patch_028_garden_xp_minions_and_croesus_72h(self):
+        cases = [(0, 1), (69, 1), (70, 2), (1_500, 6), (60_120, 15), (99_999, 15)]
+        for xp, expected_lvl in cases:
+            g = sb_sync.parse_garden({"garden": {"garden_experience": xp}}, {})
+            self.assertEqual(g["level"], expected_lvl, msg=f"xp={xp}")
+
+        crafted = [f"TYPE_{i // 11}_{(i % 11) + 1}" for i in range(660)]
+        mns = sb_sync.parse_minions(crafted)
+        self.assertEqual(mns["unique_crafted"], 660)
+        self.assertEqual(mns["next_slot_at"], 700)
+        self.assertEqual(mns["to_next_slot"], 40)
+
+        now = datetime.datetime(2026, 12, 28, 12, 0, tzinfo=datetime.timezone.utc)
+        uuid = "00000000000040008000000000000001"
+        profile_obj = {
+            "profile_id": "11111111111141118111111111111111",
+            "cute_name": "Banana",
+            "members": {uuid: {"currencies": {"coin_purse": 100.0}, "leveling": {"experience": 1000}}},
+        }
+        detail = sb_sync.build_profile_detail("TestPlayer", uuid, profile_obj, None, None, {}, {}, now_dt=now)
+        md = sb_sync.render_state_md(
+            detail,
+            now_dt=now,
+            local_mods={
+                "placed_minions": [],
+                "kings_met": 7,
+                "bazaar_orders": {"buy_count": 0, "sell_count": 0},
+                "croesus_unopened": [{"floor": "F6", "run_time_ms": 1, "expires_in_sec": 3600}],
+                "island_chests_total_items": 0,
+                "effects": {},
+            },
+        )
+        self.assertIn("72h", md)
+        self.assertNotIn("48h", md)
 
 
 if __name__ == "__main__":

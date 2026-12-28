@@ -64,7 +64,6 @@ _WYLD_ARMOR_SLOTS: dict[str, frozenset[str]] = {
             "NOT_DEADGEHOG_MASK",
             "AGARICUS_CAP_CAP",
             "ANTI_BITE_SCARF",
-            "VAMPIRE_WITCH_MASK",
             "DETRANSFIGURED_MASK",
         }
     ),
@@ -73,6 +72,7 @@ _WYLD_ARMOR_SLOTS: dict[str, frozenset[str]] = {
             "WYLD_CHESTPLATE",
             "ETALPTSEHC_NORI",
             "LIVELY_SEPULTURE_CHESTPLATE",
+            "ORANGE_CHESTPLATE",
         }
     ),
     "leggings": frozenset(

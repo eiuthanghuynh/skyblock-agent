@@ -6,11 +6,17 @@ import gzip
 import json
 import re
 import sqlite3
+import sys
 import zlib
 from collections import deque
 from pathlib import Path
 
-import sb_ledger
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from sb_constants import CROESUS_WINDOW_MS  # noqa: E402
+import sb_ledger  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = ROOT / "profile" / "config.json"
@@ -35,7 +41,7 @@ _PUZZLER_DONE_RE = re.compile(
     r"^(?:Puzzler gave you [\d,]+ Mithril Powder for solving the puzzle!|\[NPC\]\s*Puzzler:.*\bsolved\b)",
     re.IGNORECASE,
 )
-_CROESUS_WINDOW_MS = 48 * 3600 * 1000
+_CROESUS_WINDOW_MS = CROESUS_WINDOW_MS
 _DUNGEON_CHEST_OPEN_RE = re.compile(
     r"^(WOOD|GOLD|DIAMOND|EMERALD|OBSIDIAN|BEDROCK)\s+CHEST\s+REWARDS$",
     re.IGNORECASE,

@@ -1615,7 +1615,7 @@ class TestInspectOffline(unittest.TestCase):
             self.assertFalse(sb_snap["local_forge"][1]["ready"])
             self.assertEqual(sb_snap["local_forge"][1]["remaining_sec"], 3600)
 
-            # 4. SkyHanni Croesus unopened <48h filtering
+            # 4. SkyHanni Croesus unopened <72h filtering
             sh_p = inst / "config" / "skyhanni" / "config.json"
             sh_p.parent.mkdir(parents=True, exist_ok=True)
             sh_p.write_text(
@@ -1629,7 +1629,8 @@ class TestInspectOffline(unittest.TestCase):
                                             "dungeons": {
                                                 "runs": [
                                                     {"runTime": now_ms - 10 * 3600_000, "floor": "F6", "openState": "UNOPENED"},
-                                                    {"runTime": now_ms - 50 * 3600_000, "floor": "F5", "openState": "UNOPENED"},
+                                                    {"runTime": now_ms - 60 * 3600_000, "floor": "F5", "openState": "UNOPENED"},
+                                                    {"runTime": now_ms - 73 * 3600_000, "floor": "F7", "openState": "UNOPENED"},
                                                     {"runTime": now_ms - 1 * 3600_000, "floor": "F5", "openState": "OPENED"},
                                                     {"runTime": now_ms + 3600_000, "floor": "F4", "openState": "UNOPENED"},
                                                 ]
@@ -1644,9 +1645,11 @@ class TestInspectOffline(unittest.TestCase):
                 encoding="utf-8",
             )
             sh_snap = mc_local.read_skyhanni_snapshot(inst, uuid_dashless, "Banana", now_ms=now_ms)
-            self.assertEqual(len(sh_snap["croesus_unopened"]), 1)
-            self.assertEqual(sh_snap["croesus_unopened"][0]["floor"], "F6")
-            self.assertEqual(sh_snap["croesus_unopened"][0]["expires_in_sec"], 38 * 3600)
+            self.assertEqual(len(sh_snap["croesus_unopened"]), 2)
+            self.assertEqual(sh_snap["croesus_unopened"][0]["floor"], "F5")
+            self.assertEqual(sh_snap["croesus_unopened"][0]["expires_in_sec"], 12 * 3600)
+            self.assertEqual(sh_snap["croesus_unopened"][1]["floor"], "F6")
+            self.assertEqual(sh_snap["croesus_unopened"][1]["expires_in_sec"], 62 * 3600)
 
             # 5. MarketGuard profit_tracker.json
             mg_p = inst / "config" / "scamscreener_marketguard" / "profit_tracker.json"
@@ -1682,7 +1685,7 @@ class TestInspectOffline(unittest.TestCase):
             self.assertEqual(merged["island_chests_count"], 1)
             self.assertEqual(merged["island_chests_total_items"], 16)
             self.assertEqual(len(merged["local_forge"]), 2)
-            self.assertEqual(len(merged["croesus_unopened"]), 1)
+            self.assertEqual(len(merged["croesus_unopened"]), 2)
             self.assertEqual(len(merged["marketguard"]["pending_bazaar_orders"]), 1)
 
             cfg_p = inst / "config.json"
@@ -1711,7 +1714,7 @@ class TestInspectOffline(unittest.TestCase):
             self.assertIn("Local Forge (SkyBlockAPI)", out)
             self.assertIn("REFINED_DIAMOND", out)
             self.assertIn("READY", out)
-            self.assertIn("Croesus Unopened (<48h)", out)
+            self.assertIn("Croesus Unopened (<72h)", out)
             self.assertIn("F6", out)
             self.assertIn("MarketGuard", out)
             self.assertIn("Hot Potato Book", out)
@@ -1762,13 +1765,13 @@ class TestInspectOffline(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # Add Croesus unopened chest (<48h) to existing SkyHanni config
+        # Add Croesus unopened chest (<72h) to existing SkyHanni config
         sh_path = self.inst_dir / "config" / "skyhanni" / "config.json"
         sh_data = json.loads(sh_path.read_text(encoding="utf-8"))
         sh_data["storage"]["players"][self.uuid_dashed]["profiles"]["banana"]["dungeons"] = {
             "runs": [
                 {"runTime": now_ms - 10 * 3600_000, "floor": "F6", "openState": "UNOPENED"},
-                {"runTime": now_ms - 60 * 3600_000, "floor": "F5", "openState": "UNOPENED"},
+                {"runTime": now_ms - 80 * 3600_000, "floor": "F5", "openState": "UNOPENED"},
             ]
         }
         sh_path.write_text(json.dumps(sh_data), encoding="utf-8")

@@ -395,7 +395,10 @@ class TestGenerateDynamicTips(unittest.TestCase):
         self.assertIn("/huntingbox", emitted["dyn_hunting_free_syphons"]["body"])
         self.assertIn("/hb", emitted["dyn_hunting_free_syphons"]["body"])
         self.assertIn("72h", emitted["dyn_croesus_unopened"]["body"])
-        self.assertIn("/croesus", emitted["dyn_croesus_unopened"]["body"])
+        self.assertIn("/dhub", emitted["dyn_croesus_unopened"]["body"])
+        self.assertIn("-27.5 119 35.5", emitted["dyn_croesus_unopened"]["body"])
+        self.assertNotIn("48h", emitted["dyn_croesus_unopened"]["body"])
+        self.assertNotIn("/croesus", emitted["dyn_croesus_unopened"]["body"])
 
         clean_ctx = {
             "detail": _sample_detail(

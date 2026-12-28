@@ -20,7 +20,13 @@ if sys.stdout is not None and hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parent.parent
-CACHE_DIR = Path(__file__).resolve().parent / ".cache"
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
+
+from sb_constants import BAZAAR_BASE_TAX, ah_bin_net_proceeds  # noqa: E402
+
+CACHE_DIR = TOOLS_DIR / ".cache"
 UA = "SkyblockAgent/2.0 (official public API CLI)"
 
 BAZAAR_URL = "https://api.hypixel.net/v2/skyblock/bazaar"
@@ -573,7 +579,7 @@ class MarketPrices:
         *,
         allow_est: bool = False,
     ) -> tuple[float | None, str]:
-        """Return (unit_sell_price, source) after Bazaar (1.25%) or AH (1%/2%) tax."""
+        """Return (unit_sell_price, source) after Bazaar (1.25%) or AH BIN tiered fees & claim tax."""
         if mode not in ("offer", "instant"):
             raise ValueError(f"Unsupported sell mode: {mode}")
 
@@ -585,14 +591,14 @@ class MarketPrices:
             if raw is not None and float(raw) > 0:
                 val = float(raw)
                 if apply_tax:
-                    val *= 0.9875
+                    val *= 1.0 - BAZAAR_BASE_TAX
                 return (val, "bazaar")
 
         live = self.ah_stats(item_id)
         if live is not None:
             val = live["lowest"]
             if apply_tax:
-                val *= 0.99 if val < 1_000_000 else 0.98
+                val = ah_bin_net_proceeds(val)
             return (val, "ah")
 
         if allow_est:
@@ -600,7 +606,7 @@ class MarketPrices:
             if est_val is not None and float(est_val) > 0:
                 val = float(est_val)
                 if apply_tax:
-                    val *= 0.99 if val < 1_000_000 else 0.98
+                    val = ah_bin_net_proceeds(val)
                 return (val, "ah_est")
 
         return (None, "missing")

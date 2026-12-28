@@ -669,6 +669,29 @@ class TestLiveAhAndCatalog(unittest.TestCase):
         self.assertEqual(loaded_cached["wyld_woods"][0]["id"], "SYNTH_REMOTE_1")
         self.assertEqual(len(fetch_calls), 1)
 
+    def test_sell_price_bazaar_and_ah_bin_tiered_taxes(self):
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "ENCHANTED_COAL": {
+                    "quick_status": {"buyPrice": 1000.0, "sellPrice": 800.0}
+                }
+            },
+            ah_live={
+                "ITEM_500K": {"lowest": 500_000.0, "second_lowest": 510_000.0, "count": 2},
+                "ITEM_1005K": {"lowest": 1_005_000.0, "second_lowest": 1_010_000.0, "count": 2},
+                "ITEM_5M": {"lowest": 5_000_000.0, "second_lowest": 5_100_000.0, "count": 2},
+                "ITEM_50M": {"lowest": 50_000_000.0, "second_lowest": 51_000_000.0, "count": 2},
+                "ITEM_200M": {"lowest": 200_000_000.0, "second_lowest": 205_000_000.0, "count": 2},
+            },
+        )
+        self.assertAlmostEqual(prices.sell_price("ENCHANTED_COAL", mode="offer")[0], 1000.0 * 0.9875)
+        self.assertAlmostEqual(prices.sell_price("ENCHANTED_COAL", mode="instant")[0], 800.0 * 0.9875)
+        self.assertAlmostEqual(prices.sell_price("ITEM_500K")[0], 495_000.0)
+        self.assertAlmostEqual(prices.sell_price("ITEM_1005K")[0], 989_950.0)
+        self.assertAlmostEqual(prices.sell_price("ITEM_5M")[0], 4_900_000.0)
+        self.assertAlmostEqual(prices.sell_price("ITEM_50M")[0], 48_500_000.0)
+        self.assertAlmostEqual(prices.sell_price("ITEM_200M")[0], 193_000_000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

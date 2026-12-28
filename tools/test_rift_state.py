@@ -661,6 +661,18 @@ class TestEvaluateRiftGuide(unittest.TestCase):
             eval_trafficker(["WYLD_HELMET", "NOT_DEADGEHOG_MASK"]),
             ("in_progress", "api", "1/4 pieces"),
         )
+        self.assertEqual(
+            eval_trafficker(["VAMPIRE_WITCH_MASK"]),
+            ("unknown", "", ""),
+        )
+        self.assertEqual(
+            eval_trafficker(["ORANGE_CHESTPLATE"]),
+            ("in_progress", "api", "1/4 pieces"),
+        )
+        self.assertEqual(
+            eval_trafficker(["WYLD_HELMET", "ORANGE_CHESTPLATE", "WYLD_LEGGINGS", "WYLD_BOOTS"]),
+            ("done", "api", "4/4 pieces"),
+        )
 
     def test_porhtal_barry_jacquelle_and_manual_enigma_souls_evidence(self):
         guide = _make_full_9_zone_guide()

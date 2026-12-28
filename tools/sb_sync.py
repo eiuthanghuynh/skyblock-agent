@@ -21,6 +21,18 @@ if str(TOOLS_DIR) not in sys.path:
 
 from nbt_parser import decode_inventory_b64, format_item_brief, strip_mc  # noqa: E402
 import mc_local  # noqa: E402
+from sb_constants import (  # noqa: E402
+    CATA_XP,
+    COSMETIC_SKILLS,
+    CROESUS_WINDOW_HOURS,
+    FORGE_SLOTS_BY_HOTM,
+    GARDEN_XP,
+    HOTF_XP,
+    HOTM_XP,
+    MINION_SLOT_THRESHOLDS,
+    SLAYER_XP_DEFAULT,
+    SLAYER_XP_MAP,
+)
 import sb_ledger  # noqa: E402
 
 CONFIG_PATH = ROOT / "profile" / "config.json"
@@ -30,34 +42,6 @@ CACHE_DIR = TOOLS_DIR / ".cache"
 DETAIL_PATH = CACHE_DIR / "profile_detail.json"
 DB_PATH = sb_ledger.DEFAULT_DB_PATH
 UA = "SkyblockAgent/2.0 (official Hypixel API v2 CLI)"
-
-FORGE_SLOTS_BY_HOTM: dict[int, int] = {0: 0, 1: 0, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 7, 9: 7, 10: 7}
-
-# Official verified cumulative XP tables
-HOTM_XP = [0, 3_000, 12_000, 37_000, 97_000, 197_000, 347_000, 557_000, 847_000, 1_247_000]
-HOTF_XP = [0, 3_000, 12_000, 37_000, 97_000, 197_000, 347_000, 547_000]
-SLAYER_XP_DEFAULT = [5, 15, 200, 1_000, 5_000, 20_000, 100_000, 400_000, 1_000_000]
-SLAYER_XP_MAP = {
-    "zombie": [5, 15, 200, 1_000, 5_000, 20_000, 100_000, 400_000, 1_000_000],
-    "spider": [5, 25, 200, 1_000, 5_000, 20_000, 100_000, 400_000, 1_000_000],
-    "wolf": [10, 30, 250, 1_500, 5_000, 20_000, 100_000, 400_000, 1_000_000],
-    "enderman": [10, 30, 250, 1_500, 5_000, 20_000, 100_000, 400_000, 1_000_000],
-    "blaze": [10, 30, 250, 1_500, 5_000, 20_000, 100_000, 400_000, 1_000_000],
-    "vampire": [20, 75, 240, 840, 2_400],
-}
-CATA_XP = [
-    50, 125, 235, 395, 625, 955, 1_425, 2_095, 3_045, 4_385,
-    6_275, 8_940, 12_700, 17_960, 25_340, 35_640, 50_040, 70_040, 97_640, 135_640,
-    188_140, 259_640, 356_640, 488_640, 668_640, 911_640, 1_239_640, 1_684_640, 2_284_640, 3_084_640,
-    4_149_640, 5_559_640, 7_459_640, 9_959_640, 13_259_640, 17_559_640, 23_159_640, 30_359_640, 39_559_640, 51_559_640,
-    66_559_640, 85_559_640, 109_559_640, 139_559_640, 177_559_640, 225_559_640, 285_559_640, 360_559_640, 453_559_640, 569_809_640,
-]
-GARDEN_XP = [
-    70, 170, 320, 570, 1_070, 2_070, 4_070, 8_070, 15_070, 25_070,
-    35_070, 45_070, 55_070, 65_070, 75_070,
-]
-MINION_SLOT_THRESHOLDS = [5, 15, 30, 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300, 350, 400, 450, 500, 550, 600, 650]
-COSMETIC_SKILLS = {"runecrafting", "social"}
 
 
 def fetch_json(url: str, headers: dict | None = None, timeout: int = 20):
@@ -415,7 +399,7 @@ def parse_garden(garden_resp: dict | None, member: dict) -> dict:
     if not g:
         return {"enabled": False, "level": 0, "xp": 0, "copper": int(g_mem.get("copper", 0) or 0)}
     xp = float(g.get("garden_experience", 0) or 0)
-    lvl = xp_to_level(xp, GARDEN_XP, base_level=0)
+    lvl = xp_to_level(xp, GARDEN_XP, base_level=1)
     comp_data = g.get("commission_data") or {}
     return {
         "enabled": True,
@@ -913,7 +897,7 @@ def render_state_md(
             floors = ", ".join(str(r.get("floor") or "?") for r in croesus_unopened[:5])
             gaps.append(
                 f"**Croesus ({len(croesus_unopened)} unopened dungeon chest(s): {floors}):** "
-                f"Claim in Dungeon Hub before 48h expiry!"
+                f"Claim in Dungeon Hub before {CROESUS_WINDOW_HOURS}h expiry!"
             )
 
     delta_block = "\n".join(deltas) if deltas else "_None_"

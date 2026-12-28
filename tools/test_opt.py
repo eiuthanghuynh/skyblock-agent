@@ -607,8 +607,9 @@ class TestMissingMp(unittest.TestCase):
             "EPIC": 12,
             "LEGENDARY": 16,
             "MYTHIC": 22,
-            "SPECIAL": 3,
-            "VERY_SPECIAL": 5,
+            "DIVINE": 28,
+            "SPECIAL": 0,
+            "VERY_SPECIAL": 0,
         }
         self.assertEqual(sb_opt.MP_BY_RARITY, expected)
         for rarity, mp in expected.items():
@@ -618,7 +619,7 @@ class TestMissingMp(unittest.TestCase):
         self.assertEqual(sb_opt.accessory_mp("ZOMBIE_TALISMAN", "COMMON", recomb=1), 5)
         self.assertEqual(sb_opt.accessory_mp("ZOMBIE_TALISMAN", "LEGENDARY", recomb=1), 22)
         self.assertEqual(sb_opt.accessory_mp("ZOMBIE_TALISMAN", "MYTHIC", recomb=1), 22)
-        self.assertEqual(sb_opt.accessory_mp("DANTE_RING", "SPECIAL", recomb=1), 5)
+        self.assertEqual(sb_opt.accessory_mp("DANTE_RING", "SPECIAL", recomb=1), 0)
         self.assertEqual(sb_opt.accessory_mp("HEGEMONY_ARTIFACT", "LEGENDARY", recomb=0), 32)
         self.assertEqual(sb_opt.accessory_mp("HEGEMONY_ARTIFACT", "LEGENDARY", recomb=1), 44)
 
@@ -1085,6 +1086,54 @@ class TestMissingMp(unittest.TestCase):
         # Only ONE tier from Fish Affinity family may appear in buyable
         fish_picks = [c for c in res["buyable"] if c["id"].startswith("FISH_AFFINITY_")]
         self.assertEqual(len(fish_picks), 1)
+
+    def test_special_accessory_zero_ap_excluded_and_header_updated(self):
+        items = {
+            "DANTE_RING": {
+                "id": "DANTE_RING",
+                "name": "Dante Ring",
+                "category": "ACCESSORY",
+                "tier": "SPECIAL",
+            },
+            "ADMIN_RELIC": {
+                "id": "ADMIN_RELIC",
+                "name": "Admin Relic",
+                "category": "ACCESSORY",
+                "tier": "VERY_SPECIAL",
+            },
+            "ZOMBIE_TALISMAN": {
+                "id": "ZOMBIE_TALISMAN",
+                "name": "Zombie Talisman",
+                "category": "ACCESSORY",
+                "tier": "COMMON",
+            },
+        }
+        prices = sb_prices.MarketPrices(
+            ah_lbin={
+                "DANTE_RING": 100_000.0,
+                "ADMIN_RELIC": 200_000.0,
+                "ZOMBIE_TALISMAN": 15_000.0,
+            }
+        )
+        res = sb_opt.compute_missing_mp(
+            {"gear": {}},
+            items,
+            {},
+            prices,
+            include_soulbound=True,
+            include_locked=True,
+            include_unavailable=True,
+        )
+        all_ids = {
+            c["id"]
+            for key in ("buyable", "locked", "unavailable", "soulbound")
+            for c in res[key]
+        }
+        self.assertEqual(all_ids, {"ZOMBIE_TALISMAN"})
+        self.assertNotIn("DANTE_RING", all_ids)
+        self.assertNotIn("ADMIN_RELIC", all_ids)
+        rendered = sb_opt.format_missing_mp(res)
+        self.assertIn("Accessory Power (MP)", rendered)
 
 
 def _sample_items_for_museum() -> dict[str, dict]:
