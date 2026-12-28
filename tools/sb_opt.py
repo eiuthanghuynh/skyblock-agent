@@ -1861,9 +1861,23 @@ def format_rift_checklist(result: dict, show_found: bool = False) -> str:
                     f"({hidden_found} found souls hidden; pass --show-found to show)"
                 )
 
+    has_area_filter = bool(str(result.get("area_filter") or "").strip())
+    if has_area_filter and areas:
+        missing_coords = [
+            pos
+            for area_entry in areas
+            for soul in area_entry.get("missing_souls") or []
+            if (pos := _normalize_enigma_coord(soul.get("position"))) is not None
+        ]
+        if len(missing_coords) == 1:
+            x, y, z = missing_coords[0].split(":")
+            lines.append(f"SkyHanni /shnav: /shnav coords {x} {y} {z}")
+        elif len(missing_coords) > 1:
+            lines.append("SkyHanni /shnavclipboard optimized (copy lines below):")
+            lines.extend(missing_coords)
+
     guide_zones = result.get("guide_zones") or []
     if guide_zones:
-        has_area_filter = bool(str(result.get("area_filter") or "").strip())
         total_guide_tasks = sum(len(z.get("tasks") or []) for z in guide_zones)
         lines.append(
             f"Rift Guide Tasks ({total_guide_tasks} across {len(guide_zones)} "

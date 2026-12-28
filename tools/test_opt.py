@@ -2281,6 +2281,30 @@ class TestRiftChecklist(unittest.TestCase):
         self.assertEqual(res_none["secured_trophies"], [])
         self.assertEqual(res_none["guide_zones"], [])
 
+    def test_format_rift_checklist_emits_copy_ready_skyhanni_nav_for_filtered_area(self):
+        catalog = {
+            "areas": {
+                "Black Lagoon": [
+                    {"name": "Lagoon Cave", "position": "43:91:56"},
+                    {"name": "Mushroom Guy", "position": "-168:81:12"},
+                ],
+                "Wyld Woods": [
+                    {"name": "Tough Bark", "position": "-15:91:94"},
+                ],
+            }
+        }
+        # Multi-coord missing souls in filtered area -> /shnavclipboard optimized block with pure x:y:z lines
+        res_multi = sb_opt.compute_rift_checklist(None, catalog, set(), area="Black Lagoon")
+        txt_multi = sb_opt.format_rift_checklist(res_multi)
+        self.assertIn("SkyHanni /shnavclipboard optimized", txt_multi)
+        self.assertIn("\n43:91:56\n-168:81:12", txt_multi)
+
+        # Single missing soul in filtered area -> 1-line /shnav coords x y z command
+        res_single = sb_opt.compute_rift_checklist(None, catalog, set(), area="Wyld Woods")
+        txt_single = sb_opt.format_rift_checklist(res_single)
+        self.assertIn("/shnav coords -15 91 94", txt_single)
+        self.assertNotIn("SkyHanni /shnavclipboard", txt_single)
+
 
 class TestOptCli(unittest.TestCase):
     def test_rift_checklist_cli_end_to_end_with_and_without_detail(self):
