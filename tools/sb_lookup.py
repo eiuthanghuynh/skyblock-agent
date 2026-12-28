@@ -24,11 +24,13 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import mc_local  # noqa: E402
+import sb_constants  # noqa: E402
 import sb_prices  # noqa: E402
+import sb_tip  # noqa: E402
 
 CACHE_DIR = ROOT / "tools" / ".cache"
 WIKI_CACHE_DIR = CACHE_DIR / "wiki"
-WIKI_CACHE_TTL_SECONDS = 7 * 86400
+WIKI_CACHE_TTL_SECONDS = 3 * 86400
 WIKI_SKIP_SECTIONS = frozenset(
     {
         "history",
@@ -829,7 +831,7 @@ def resolve_and_load_wiki_page(
     refresh: bool = False,
     fetcher=None,
 ) -> tuple[dict | None, bool]:
-    """Resolve and load a rendered SkyBlock Wiki page using a 7-day local cache."""
+    """Resolve and load a rendered SkyBlock Wiki page using a 3-day local cache."""
     q = str(query or "").strip()
     if not q:
         return None, False
@@ -1130,7 +1132,252 @@ def cmd_history(args):
         print(f"  - {patch}: {desc}{mark}")
 
 
-def main():
+_HTML_HINT_RE = re.compile(r"<(?:html|div|table|p|h[1-6]|ul|ol|span)\b", re.IGNORECASE)
+
+
+def _normalize_wiki_text(raw, page_title: str) -> str | None:
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        if isinstance(raw.get("html"), str):
+            sections, _ = parse_wiki_sections(
+                raw["html"],
+                page_title=str(raw.get("resolved_title") or page_title),
+            )
+            return "\n".join(f"{sec['title']}\n{sec['text']}" for sec in sections)
+        if isinstance(raw.get("text"), str):
+            return raw["text"]
+        return json.dumps(raw)
+    if isinstance(raw, str):
+        if _HTML_HINT_RE.search(raw):
+            sections, _ = parse_wiki_sections(raw, page_title=page_title)
+            return "\n".join(f"{sec['title']}\n{sec['text']}" for sec in sections)
+        return raw
+    return str(raw)
+
+
+def _audit_tips_freshness(
+    catalog_path: Path,
+    now_utc: datetime.datetime,
+    stale_days: int,
+) -> dict:
+    tips = sb_tip.load_tips_catalog(catalog_path)
+    stale: list[dict] = []
+    missing_source: list[str] = []
+    for tip in tips:
+        tid = str(tip.get("id"))
+        if sb_tip.is_tip_stale(tip, now_utc=now_utc, max_age_days=stale_days):
+            stale.append(
+                {
+                    "id": tid,
+                    "verified": tip.get("verified"),
+                    "age_days": sb_tip.tip_age_days(tip, now_utc=now_utc),
+                    "title": tip.get("title"),
+                }
+            )
+        src = tip.get("source")
+        if not isinstance(src, str) or not src.strip():
+            missing_source.append(tid)
+    return {"total": len(tips), "stale": stale, "missing_source": missing_source}
+
+
+def _audit_wiki_cache_freshness(wiki_cache_dir: Path, now_ts: float) -> dict:
+    ttl_days = max(1, int(WIKI_CACHE_TTL_SECONDS // 86400))
+    if not wiki_cache_dir.is_dir():
+        return {"total": 0, "expired": [], "ttl_days": ttl_days}
+    page_files = sorted(
+        (p for p in wiki_cache_dir.glob("*.json") if p.name != "index.json"),
+        key=lambda p: p.name,
+    )
+    expired: list[str] = []
+    for page_file in page_files:
+        try:
+            age = now_ts - page_file.stat().st_mtime
+        except OSError:
+            age = WIKI_CACHE_TTL_SECONDS + 1
+        if age >= WIKI_CACHE_TTL_SECONDS:
+            expired.append(page_file.name)
+    return {"total": len(page_files), "expired": expired, "ttl_days": ttl_days}
+
+
+def _audit_constants_freshness(
+    *,
+    offline: bool,
+    refresh: bool,
+    cache_dir: Path,
+    wiki_loader,
+) -> tuple[list[dict], bool]:
+    if offline:
+        entries = [
+            {
+                "id": meta["id"],
+                "wiki_page": meta["wiki_page"],
+                "status": "SKIPPED",
+                "detail": "offline mode",
+            }
+            for meta in sb_constants.CONSTANTS_METADATA
+        ]
+        return entries, False
+
+    def _default_loader(page: str, do_refresh: bool) -> str | None:
+        payload, _hit = resolve_and_load_wiki_page(
+            page,
+            cache_dir=cache_dir,
+            ttl_seconds=WIKI_CACHE_TTL_SECONDS,
+            refresh=do_refresh,
+        )
+        if payload is None:
+            return None
+        sections, _ = parse_wiki_sections(
+            payload["html"],
+            page_title=str(payload.get("resolved_title") or page),
+        )
+        return "\n".join(f"{sec['title']}\n{sec['text']}" for sec in sections)
+
+    loader = wiki_loader if wiki_loader is not None else _default_loader
+    page_cache: dict[str, tuple[str | None, str | None]] = {}
+    entries: list[dict] = []
+    has_drift = False
+
+    for meta in sb_constants.CONSTANTS_METADATA:
+        cid = meta["id"]
+        page = meta["wiki_page"]
+        anchors = meta.get("anchors") or []
+
+        if page not in page_cache:
+            try:
+                raw = loader(page, refresh)
+                page_cache[page] = (_normalize_wiki_text(raw, page), None)
+            except (urllib.error.URLError, OSError, TimeoutError, ValueError, json.JSONDecodeError) as exc:
+                page_cache[page] = (None, str(exc))
+
+        text, err = page_cache[page]
+        if err is not None:
+            entries.append(
+                {
+                    "id": cid,
+                    "wiki_page": page,
+                    "status": "WARN",
+                    "detail": f"fetch error: {err}",
+                }
+            )
+            continue
+        if text is None:
+            entries.append(
+                {
+                    "id": cid,
+                    "wiki_page": page,
+                    "status": "WARN",
+                    "detail": "wiki page not found",
+                }
+            )
+            continue
+
+        missing = [pat for pat in anchors if not re.search(pat, text, flags=re.IGNORECASE)]
+        if missing:
+            has_drift = True
+            entries.append(
+                {
+                    "id": cid,
+                    "wiki_page": page,
+                    "status": "DRIFT",
+                    "detail": f"missing anchor(s): {', '.join(missing)}",
+                }
+            )
+        else:
+            entries.append(
+                {
+                    "id": cid,
+                    "wiki_page": page,
+                    "status": "OK",
+                    "detail": f"matched {len(anchors)} anchor(s) (verified {meta.get('verified', 'unknown')})",
+                }
+            )
+
+    return entries, has_drift
+
+
+def audit_freshness(
+    *,
+    offline: bool = False,
+    refresh: bool = False,
+    stale_days: int = sb_tip.TIP_STALE_DAYS,
+    catalog_path: Path | None = None,
+    wiki_cache_dir: Path | None = None,
+    now_utc: datetime.datetime | None = None,
+    wiki_loader=None,
+) -> dict:
+    """Audit tips catalog freshness, wiki cache TTL expirations, and Patch 0.28 constant anchors."""
+    now = sb_tip._normalize_utc(now_utc)
+    cat_path = Path(catalog_path) if catalog_path is not None else sb_tip.CATALOG_PATH
+    cache_dir = Path(wiki_cache_dir) if wiki_cache_dir is not None else WIKI_CACHE_DIR
+
+    tips_report = _audit_tips_freshness(cat_path, now, int(stale_days))
+    cache_report = _audit_wiki_cache_freshness(cache_dir, time.time())
+    constants_report, has_drift = _audit_constants_freshness(
+        offline=bool(offline),
+        refresh=bool(refresh),
+        cache_dir=cache_dir,
+        wiki_loader=wiki_loader,
+    )
+    return {
+        "tips": tips_report,
+        "wiki_cache": cache_report,
+        "constants": constants_report,
+        "has_drift": has_drift,
+    }
+
+
+def format_audit_freshness(report: dict) -> str:
+    """Format an audit_freshness() report into a concise multi-line CLI summary."""
+    tips = report.get("tips") or {}
+    cache = report.get("wiki_cache") or {}
+    constants = report.get("constants") or []
+    has_drift = bool(report.get("has_drift"))
+
+    header_status = "DRIFT DETECTED" if has_drift else "OK"
+    lines = [f"[Freshness Audit | {header_status}]"]
+
+    stale_list = tips.get("stale") or []
+    missing_src = tips.get("missing_source") or []
+    lines.append(
+        f"Tips Catalog: total={tips.get('total', 0)} | "
+        f"stale={len(stale_list)} | missing_source={len(missing_src)}"
+    )
+    for item in stale_list:
+        age_str = f"{item['age_days']}d" if item.get("age_days") is not None else "unverified"
+        lines.append(f"  - [STALE] {item.get('id')} ({age_str}, verified={item.get('verified')})")
+    for tid in missing_src:
+        lines.append(f"  - [MISSING_SOURCE] {tid}")
+
+    expired_list = cache.get("expired") or []
+    lines.append(
+        f"Wiki Cache (TTL={cache.get('ttl_days', 3)}d): "
+        f"total={cache.get('total', 0)} | expired={len(expired_list)}"
+    )
+    for fname in expired_list:
+        lines.append(f"  - [EXPIRED] {fname}")
+
+    lines.append(f"Constants ({len(constants)}):")
+    for entry in constants:
+        lines.append(
+            f"  - [{entry.get('status')}] {entry.get('id')} ({entry.get('wiki_page')}): {entry.get('detail')}"
+        )
+
+    return "\n".join(lines)
+
+
+def cmd_audit_freshness(args) -> int:
+    report = audit_freshness(
+        offline=bool(getattr(args, "offline", False)),
+        refresh=bool(getattr(args, "refresh", False)),
+        stale_days=int(getattr(args, "stale_days", sb_tip.TIP_STALE_DAYS)),
+    )
+    print(format_audit_freshness(report))
+    return 1 if report.get("has_drift") else 0
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Grounded SkyBlock Lookup CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -1160,7 +1407,7 @@ def main():
     p_wk.add_argument("--full", action="store_true", help="Read all content sections (skipping boilerplate)")
     p_wk.add_argument("--include-dialogue", action="store_true", help="Include Dialogue sections when using --full")
     p_wk.add_argument("--chars", type=int, default=None, help="Max output chars (default 6000 for --full, 1600 otherwise)")
-    p_wk.add_argument("--refresh", action="store_true", help="Bypass 7-day local wiki cache")
+    p_wk.add_argument("--refresh", action="store_true", help="Bypass 3-day local wiki cache")
 
     p_rg = sub.add_parser("rift-guide", help="NEU Rift Guide objectives by zone or keyword")
     p_rg.add_argument("--zone", help="Filter by Rift zone (e.g. 'Black Lagoon', 'black_lagoon', 'lagoon')")
@@ -1171,8 +1418,18 @@ def main():
     p_hist.add_argument("query", nargs="+")
     p_hist.add_argument("--limit", type=int, default=8, help="Number of most recent entries to show (default 8)")
 
-    args = parser.parse_args()
-    {
+    p_af = sub.add_parser("audit-freshness", help="Audit tip staleness, 3-day wiki cache TTL, and Patch 0.28 constant anchors")
+    p_af.add_argument("--offline", action="store_true", help="Skip live wiki checks and audit local tips & wiki cache only")
+    p_af.add_argument("--refresh", action="store_true", help="Bypass 3-day wiki cache when verifying constant anchors")
+    p_af.add_argument(
+        "--stale-days",
+        type=int,
+        default=sb_tip.TIP_STALE_DAYS,
+        help=f"Tip age threshold in days (default: {sb_tip.TIP_STALE_DAYS})",
+    )
+
+    args = parser.parse_args(argv)
+    rc = {
         "mayor": cmd_mayor,
         "bazaar": cmd_bazaar,
         "ah": cmd_ah,
@@ -1181,8 +1438,10 @@ def main():
         "wiki": cmd_wiki,
         "rift-guide": cmd_rift_guide,
         "history": cmd_history,
+        "audit-freshness": cmd_audit_freshness,
     }[args.cmd](args)
+    return int(rc or 0)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

@@ -2,11 +2,15 @@
 """Unit tests for sb_lookup.py (pet lookup, rendered wiki HTML, patch history, item pet-skin guard)."""
 
 import argparse
+import datetime
 import io
 import json
+import os
 import sys
 import tempfile
+import time
 import unittest
+import urllib.error
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -18,6 +22,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import sb_constants  # noqa: E402
 import sb_lookup  # noqa: E402
 import sb_prices  # noqa: E402
 
@@ -586,6 +591,229 @@ class TestLookup(unittest.TestCase):
                     argparse.Namespace(zone=None, query=None, refresh=False)
                 )
             self.assertIn("empty or unavailable", buf_empty.getvalue().lower())
+
+    def _write_sample_tips_and_cache(self):
+        cat_path = self.root / "tips_catalog.json"
+        tips = [
+            {
+                "id": "tip_fresh",
+                "topic": "mining",
+                "title": "Fresh tip",
+                "body": "Fresh body",
+                "verified": "2026-03-15",
+                "source": "https://hypixelskyblock.minecraft.wiki/w/Mining",
+            },
+            {
+                "id": "tip_stale",
+                "topic": "farming",
+                "title": "Old tip",
+                "body": "Old body",
+                "verified": "2025-12-01",
+                "source": "https://hypixelskyblock.minecraft.wiki/w/Farming",
+            },
+            {
+                "id": "tip_no_source",
+                "topic": "qol",
+                "title": "No source tip",
+                "body": "Missing source",
+                "verified": "2026-03-20",
+            },
+        ]
+        cat_path.write_text(json.dumps(tips), encoding="utf-8")
+
+        wiki_cache = self.cache / "wiki"
+        wiki_cache.mkdir(parents=True, exist_ok=True)
+        (wiki_cache / "index.json").write_text("{}", encoding="utf-8")
+
+        fresh_file = wiki_cache / "Fresh_Page_11111111.json"
+        fresh_file.write_text('{"resolved_title":"Fresh Page"}', encoding="utf-8")
+        now_ts = time.time()
+        os.utime(fresh_file, (now_ts - 86400, now_ts - 86400))
+
+        expired_file = wiki_cache / "Old_Page_22222222.json"
+        expired_file.write_text('{"resolved_title":"Old Page"}', encoding="utf-8")
+        os.utime(expired_file, (now_ts - 4 * 86400, now_ts - 4 * 86400))
+        return cat_path, wiki_cache
+
+    def test_wiki_cache_ttl_is_three_days(self):
+        self.assertEqual(sb_lookup.WIKI_CACHE_TTL_SECONDS, 3 * 86400)
+
+    def test_audit_freshness_offline_skips_network_and_detects_stale_tips_and_expired_cache(self):
+        cat_path, wiki_cache = self._write_sample_tips_and_cache()
+        called_pages = []
+
+        def fail_if_called(page: str, refresh: bool = False):
+            called_pages.append(page)
+            raise AssertionError("wiki_loader must not be called in offline mode")
+
+        now_utc = datetime.datetime(2026, 4, 1, tzinfo=datetime.timezone.utc)
+        with mock.patch.object(sb_lookup, "resolve_and_load_wiki_page", side_effect=fail_if_called):
+            report = sb_lookup.audit_freshness(
+                offline=True,
+                stale_days=60,
+                catalog_path=cat_path,
+                wiki_cache_dir=wiki_cache,
+                now_utc=now_utc,
+                wiki_loader=fail_if_called,
+            )
+
+        self.assertEqual(called_pages, [])
+        self.assertFalse(report["has_drift"])
+        self.assertEqual(report["tips"]["total"], 3)
+        stale_ids = [t["id"] for t in report["tips"]["stale"]]
+        self.assertEqual(stale_ids, ["tip_stale"])
+        self.assertEqual(report["tips"]["missing_source"], ["tip_no_source"])
+
+        self.assertEqual(report["wiki_cache"]["total"], 2)
+        self.assertEqual(report["wiki_cache"]["ttl_days"], 3)
+        self.assertEqual(report["wiki_cache"]["expired"], ["Old_Page_22222222.json"])
+
+        self.assertEqual(len(report["constants"]), len(sb_constants.CONSTANTS_METADATA))
+        for entry in report["constants"]:
+            self.assertEqual(entry["status"], "SKIPPED")
+
+        formatted = sb_lookup.format_audit_freshness(report)
+        self.assertIn("tip_stale", formatted)
+        self.assertIn("tip_no_source", formatted)
+        self.assertIn("Old_Page_22222222.json", formatted)
+        self.assertIn("SKIPPED", formatted)
+
+    def test_audit_freshness_online_ok_and_default_loader_html_parsing(self):
+        cat_path, wiki_cache = self._write_sample_tips_and_cache()
+        ok_texts = {
+            "The Garden": "Garden Level 15 cumulative XP is 60,120.",
+            "Croesus": "Croesus holds chests for 72 hours before expiring.",
+            "Maddox Batphone": "Requires Zombie Slayer III to unlock.",
+            "Minions": "Max crafted minion slot threshold is 700 unique minions.",
+            "Accessory Power": "SPECIAL | 0\nVERY SPECIAL | 0",
+            "Heart of the Mountain": "Tier 10 needs 1,247,000 HOTM XP.",
+            "Heart of the Forest": "Tier 8 needs 547,000 HOTF XP.",
+        }
+
+        def mock_ok(page: str, refresh: bool = False) -> str:
+            return ok_texts[page]
+
+        now_utc = datetime.datetime(2026, 4, 1, tzinfo=datetime.timezone.utc)
+        report = sb_lookup.audit_freshness(
+            offline=False,
+            stale_days=60,
+            catalog_path=cat_path,
+            wiki_cache_dir=wiki_cache,
+            now_utc=now_utc,
+            wiki_loader=mock_ok,
+        )
+        self.assertFalse(report["has_drift"])
+        self.assertTrue(all(c["status"] == "OK" for c in report["constants"]))
+
+        # Verify default loader extracts parsed section headings & texts via resolve_and_load_wiki_page
+        html_pages = {
+            "The Garden": "<h2>Leveling</h2><p>Level 15 needs 60,120 XP.</p>",
+            "Croesus": "<p>Holds chests for 72 hours.</p>",
+            "Maddox Batphone": "<p>Requires zombie slayer iii.</p>",
+            "Minions": "<p>Up to 700 unique minions.</p>",
+            "Accessory Power": "<table><tr><th>Rarity</th><th>MP</th></tr><tr><td>SPECIAL</td><td>0</td></tr></table>",
+            "Heart of the Mountain": "<p>Tier 10: 1,247,000 XP.</p>",
+            "Heart of the Forest": "<p>Tier 8: 547,000 XP.</p>",
+        }
+
+        def fake_resolve(page: str, **kwargs):
+            return (
+                {
+                    "title": page,
+                    "resolved_title": page,
+                    "page_url": f"https://hypixelskyblock.minecraft.wiki/w/{page}",
+                    "sections_meta": [],
+                    "html": html_pages[page],
+                    "fetched_at": 1766500000.0,
+                },
+                True,
+            )
+
+        with mock.patch.object(sb_lookup, "resolve_and_load_wiki_page", side_effect=fake_resolve):
+            default_report = sb_lookup.audit_freshness(
+                offline=False,
+                stale_days=60,
+                catalog_path=cat_path,
+                wiki_cache_dir=wiki_cache,
+                now_utc=now_utc,
+            )
+        self.assertFalse(default_report["has_drift"])
+        self.assertTrue(all(c["status"] == "OK" for c in default_report["constants"]))
+
+    def test_audit_freshness_detects_drift_and_cli_exits_nonzero(self):
+        cat_path, wiki_cache = self._write_sample_tips_and_cache()
+        drift_texts = {
+            "The Garden": "Garden Level 15 XP was changed to 75,000.",
+            "Croesus": "Croesus holds chests for 72 hours.",
+            "Maddox Batphone": "Requires Zombie Slayer III.",
+            "Minions": "Max 700 unique minions.",
+            "Accessory Power": "SPECIAL | 0",
+            "Heart of the Mountain": "1,247,000 XP.",
+            "Heart of the Forest": "547,000 XP.",
+        }
+
+        def mock_drift(page: str, refresh: bool = False) -> str:
+            return drift_texts[page]
+
+        now_utc = datetime.datetime(2026, 4, 1, tzinfo=datetime.timezone.utc)
+        report = sb_lookup.audit_freshness(
+            offline=False,
+            stale_days=60,
+            catalog_path=cat_path,
+            wiki_cache_dir=wiki_cache,
+            now_utc=now_utc,
+            wiki_loader=mock_drift,
+        )
+        self.assertTrue(report["has_drift"])
+        by_id = {c["id"]: c for c in report["constants"]}
+        self.assertEqual(by_id["garden_xp"]["status"], "DRIFT")
+        self.assertEqual(by_id["croesus_window"]["status"], "OK")
+
+        # Verify CLI main(["audit-freshness", ...]) exits/returns code 1 on drift, 0 offline
+        with mock.patch.object(sb_lookup, "audit_freshness", return_value=report):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = sb_lookup.main(["audit-freshness", "--stale-days", "60"])
+            self.assertEqual(rc, 1)
+            self.assertIn("DRIFT", buf.getvalue())
+
+        ok_report = dict(report, has_drift=False)
+        with mock.patch.object(sb_lookup, "audit_freshness", return_value=ok_report):
+            buf_ok = io.StringIO()
+            with redirect_stdout(buf_ok):
+                rc_ok = sb_lookup.main(["audit-freshness", "--offline"])
+            self.assertEqual(rc_ok, 0)
+
+    def test_audit_freshness_network_error_marks_warn_without_crashing(self):
+        cat_path, wiki_cache = self._write_sample_tips_and_cache()
+
+        def mock_network_error(page: str, refresh: bool = False) -> str:
+            if page == "The Garden":
+                raise urllib.error.URLError("offline or timeout")
+            if page == "Croesus":
+                raise OSError("connection reset")
+            return {
+                "Maddox Batphone": "Zombie Slayer III",
+                "Minions": "700",
+                "Accessory Power": "SPECIAL | 0",
+                "Heart of the Mountain": "1,247,000",
+                "Heart of the Forest": "547,000",
+            }[page]
+
+        now_utc = datetime.datetime(2026, 4, 1, tzinfo=datetime.timezone.utc)
+        report = sb_lookup.audit_freshness(
+            offline=False,
+            stale_days=60,
+            catalog_path=cat_path,
+            wiki_cache_dir=wiki_cache,
+            now_utc=now_utc,
+            wiki_loader=mock_network_error,
+        )
+        self.assertFalse(report["has_drift"])
+        by_id = {c["id"]: c for c in report["constants"]}
+        self.assertEqual(by_id["garden_xp"]["status"], "WARN")
+        self.assertEqual(by_id["croesus_window"]["status"], "WARN")
+        self.assertEqual(by_id["maddox_batphone"]["status"], "OK")
 
 
 if __name__ == "__main__":
