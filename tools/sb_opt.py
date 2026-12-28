@@ -1565,6 +1565,23 @@ def _strip_accents(text: str) -> str:
     return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
 
 
+def _normalize_zone_key(text: str) -> str:
+    cleaned = _strip_accents(str(text or "").strip().lower())
+    return re.sub(r"[^a-z0-9]+", " ", cleaned).strip()
+
+
+def _zone_matches(area_needle: str | None, candidate: str) -> bool:
+    if not area_needle:
+        return True
+    norm_needle = _normalize_zone_key(area_needle)
+    if not norm_needle:
+        return True
+    norm_cand = _normalize_zone_key(candidate)
+    if norm_needle in norm_cand:
+        return True
+    return norm_needle.replace(" ", "") in norm_cand.replace(" ", "")
+
+
 def _normalize_soul_slug(text: str) -> str:
     cleaned = _strip_accents(str(text or "").strip()).replace("'", "")
     return re.sub(r"[^A-Za-z0-9]+", "_", cleaned).strip("_").upper()
@@ -1610,10 +1627,22 @@ def compute_rift_checklist(
     skyblocker_coords: set[str],
     *,
     area: str | None = None,
+    rift_guide: dict | None = None,
 ) -> dict:
-    """Merge Hypixel API Rift state and Skyblocker Enigma Soul coords against SkyHanni catalog."""
+    """Merge Hypixel API Rift state, Enigma Soul coords, and NEU Rift Guide tasks."""
     api_loaded = isinstance(detail, dict) and isinstance(detail.get("rift"), dict)
     rift = (detail.get("rift") if api_loaded else {}) or {}
+
+    secured_trophies: list[str] = []
+    for entry in rift.get("secured_trophies") or []:
+        if isinstance(entry, dict):
+            trophy_type = str(entry.get("type") or "").strip()
+        elif isinstance(entry, str):
+            trophy_type = entry.strip()
+        else:
+            trophy_type = str(entry or "").strip()
+        if trophy_type:
+            secured_trophies.append(trophy_type)
 
     found_souls_api = [str(s) for s in (rift.get("found_souls") or []) if s]
     api_slugs = {
@@ -1635,7 +1664,7 @@ def compute_rift_checklist(
     }
 
     areas_raw = (enigma_catalog or {}).get("areas") or {}
-    area_needle = str(area).strip().lower() if area and str(area).strip() else None
+    area_needle = str(area).strip() if area and str(area).strip() else None
 
     total_souls = 0
     total_found = 0
@@ -1686,7 +1715,7 @@ def compute_rift_checklist(
             else:
                 missing_list.append(soul_rec)
 
-        if area_needle is None or area_needle in area_str.lower():
+        if _zone_matches(area_needle, area_str):
             filtered_souls += len(souls)
             filtered_found += len(found_list)
             areas_out.append(
@@ -1701,10 +1730,47 @@ def compute_rift_checklist(
                 }
             )
 
+    guide_zones: list[dict] = []
+    if isinstance(rift_guide, dict):
+        for raw_zone, raw_tasks in rift_guide.items():
+            zone_key = str(raw_zone or "").strip()
+            if not zone_key or not isinstance(raw_tasks, list):
+                continue
+            display_zone = zone_key.replace("_", " ").strip().title()
+            if not _zone_matches(area_needle, zone_key) and not _zone_matches(
+                area_needle, display_zone
+            ):
+                continue
+            tasks_out: list[dict] = []
+            for task in raw_tasks:
+                if not isinstance(task, dict):
+                    continue
+                task_id = str(task.get("id") or "").strip()
+                task_name = str(task.get("name") or "").strip()
+                if not task_id and not task_name:
+                    continue
+                tasks_out.append(
+                    {
+                        "id": task_id,
+                        "name": task_name,
+                        "description": str(task.get("description") or "").strip(),
+                        "wiki": str(task.get("wiki") or "").strip(),
+                    }
+                )
+            if tasks_out:
+                guide_zones.append(
+                    {
+                        "zone": zone_key,
+                        "display_zone": display_zone,
+                        "tasks": tasks_out,
+                    }
+                )
+
     unmatched_api_souls = [s for s in found_souls_api if s not in matched_api_raw]
     return {
         "api_loaded": api_loaded,
         "timecharms": int(rift.get("timecharms") or 0),
+        "secured_trophies": secured_trophies,
         "api_enigma_souls": int(rift.get("enigma_souls") or len(found_souls_api)),
         "bought_cloak": bool(rift.get("bought_cloak", False)),
         "motes": int(rift.get("motes") or 0),
@@ -1720,6 +1786,7 @@ def compute_rift_checklist(
         "filtered_missing": filtered_souls - filtered_found,
         "area_filter": area,
         "areas": areas_out,
+        "guide_zones": guide_zones,
         "unmatched_api_souls": unmatched_api_souls,
         "catalog_empty": not bool(areas_raw),
     }
@@ -1755,6 +1822,12 @@ def format_rift_checklist(result: dict, show_found: bool = False) -> str:
             f"Visits: {result.get('visits', 0)}"
         )
 
+    secured_trophies = result.get("secured_trophies") or []
+    if secured_trophies:
+        lines.append(
+            f"Secured Timecharms: {', '.join(str(t) for t in secured_trophies)}"
+        )
+
     unmatched = result.get("unmatched_api_souls") or []
     if unmatched:
         lines.append(f"Unmapped API soul IDs: {', '.join(unmatched)}")
@@ -1762,33 +1835,59 @@ def format_rift_checklist(result: dict, show_found: bool = False) -> str:
     areas = result.get("areas") or []
     if result.get("catalog_empty"):
         lines.append("No Enigma Souls catalog loaded.")
-        return "\n".join(lines)
-    if not areas:
+    elif not areas:
         lines.append(f"No Rift areas matched filter '{result.get('area_filter')}'.")
-        return "\n".join(lines)
-
-    for area_entry in areas:
-        status = (
-            " [COMPLETE]"
-            if area_entry["missing_count"] == 0
-            else f" ({area_entry['missing_count']} missing)"
-        )
-        lines.append(
-            f"  {area_entry['area']} ({area_entry['found_count']}/{area_entry['total']}){status}:"
-        )
-        for soul in area_entry["missing_souls"]:
-            lines.append(f"    [ ] {soul['name']} @ {soul['position']}")
-        if show_found:
-            for soul in area_entry["found_souls"]:
-                src_str = ", ".join(soul["sources"])
-                lines.append(f"    [x] {soul['name']} @ {soul['position']} ({src_str})")
-
-    if not show_found:
-        hidden_found = sum(a["found_count"] for a in areas)
-        if hidden_found > 0:
-            lines.append(
-                f"({hidden_found} found souls hidden; pass --show-found to show)"
+    else:
+        for area_entry in areas:
+            status = (
+                " [COMPLETE]"
+                if area_entry["missing_count"] == 0
+                else f" ({area_entry['missing_count']} missing)"
             )
+            lines.append(
+                f"  {area_entry['area']} ({area_entry['found_count']}/{area_entry['total']}){status}:"
+            )
+            for soul in area_entry["missing_souls"]:
+                lines.append(f"    [ ] {soul['name']} @ {soul['position']}")
+            if show_found:
+                for soul in area_entry["found_souls"]:
+                    src_str = ", ".join(soul["sources"])
+                    lines.append(f"    [x] {soul['name']} @ {soul['position']} ({src_str})")
+
+        if not show_found:
+            hidden_found = sum(a["found_count"] for a in areas)
+            if hidden_found > 0:
+                lines.append(
+                    f"({hidden_found} found souls hidden; pass --show-found to show)"
+                )
+
+    guide_zones = result.get("guide_zones") or []
+    if guide_zones:
+        has_area_filter = bool(str(result.get("area_filter") or "").strip())
+        total_guide_tasks = sum(len(z.get("tasks") or []) for z in guide_zones)
+        lines.append(
+            f"Rift Guide Tasks ({total_guide_tasks} across {len(guide_zones)} "
+            f"{'zone' if len(guide_zones) == 1 else 'zones'}):"
+        )
+        for z in guide_zones:
+            tasks = z.get("tasks") or []
+            display_zone = z.get("display_zone") or z.get("zone") or ""
+            zone_key = z.get("zone") or ""
+            task_word = "task" if len(tasks) == 1 else "tasks"
+            if has_area_filter:
+                lines.append(f"  {display_zone} [{zone_key}] ({len(tasks)} {task_word}):")
+                for task in tasks:
+                    tid = task.get("id") or ""
+                    tname = task.get("name") or ""
+                    if tid and tname:
+                        lines.append(f"    [{tid}] {tname}")
+                    elif tid:
+                        lines.append(f"    [{tid}]")
+                    else:
+                        lines.append(f"    {tname}")
+            else:
+                lines.append(f"  {display_zone} [{zone_key}]: {len(tasks)} {task_word}")
+
     return "\n".join(lines)
 
 
@@ -2458,6 +2557,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "rift-checklist":
         enigma_catalog = sb_prices.load_enigma_souls(instance_dir, refresh=refresh)
+        try:
+            rift_guide = sb_prices.load_rift_guide(
+                instance_dir=instance_dir,
+                cache_dir=sb_prices.CACHE_DIR,
+                refresh=refresh,
+            )
+        except Exception:
+            rift_guide = {}
+        if not isinstance(rift_guide, dict):
+            rift_guide = {}
         _, profile_name = _extract_identity(detail, cfg)
         skyblocker_coords = read_skyblocker_enigma_souls(instance_dir, profile_name)
         res = compute_rift_checklist(
@@ -2465,6 +2574,7 @@ def main(argv: list[str] | None = None) -> int:
             enigma_catalog,
             skyblocker_coords,
             area=args.area,
+            rift_guide=rift_guide,
         )
         print(format_rift_checklist(res, show_found=args.show_found))
         return 0

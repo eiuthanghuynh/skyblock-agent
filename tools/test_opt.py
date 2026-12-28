@@ -2162,6 +2162,125 @@ class TestRiftChecklist(unittest.TestCase):
         self.assertIn("not loaded", rendered.lower())
         self.assertIn("Tough Bark", rendered)
 
+    def test_compute_rift_checklist_with_rift_guide_and_secured_trophies(self):
+        catalog = self._sample_enigma_catalog()
+        detail = {
+            "rift": {
+                "timecharms": 2,
+                "secured_trophies": [
+                    {"type": "TIMECHARM_ALPHA", "timestamp": 1700000000, "visits": 2},
+                    "TIMECHARM_BETA",
+                    {"type": ""},
+                ],
+                "enigma_souls": 1,
+                "found_souls": ["WOODS_FLOWER_POT"],
+                "bought_cloak": False,
+                "motes": 1000,
+                "lifetime_motes": 5000,
+                "visits": 3,
+                "montezuma_cats": 1,
+                "montezuma_unlocked": False,
+            }
+        }
+        rift_guide = {
+            "wyld_woods": [
+                {
+                    "id": "guide_woods_1",
+                    "name": "Explore Canopy",
+                    "description": "Find the first landmark.",
+                    "wiki": "https://wiki.example/Wyld_Woods",
+                },
+                {
+                    "id": "guide_woods_2",
+                    "name": "Gather Berries",
+                    "description": "Collect local quest items.",
+                    "wiki": "",
+                },
+            ],
+            "black_lagoon": [
+                {
+                    "id": "guide_lagoon_1",
+                    "name": "Cross the Dock",
+                    "description": "Reach the far shore.",
+                    "wiki": "",
+                },
+                {
+                    "id": "guide_lagoon_2",
+                    "name": "Inspect the Cave",
+                    "description": "Check the cavern entrance.",
+                    "wiki": "",
+                },
+            ],
+        }
+
+        res = sb_opt.compute_rift_checklist(
+            detail, catalog, set(), rift_guide=rift_guide
+        )
+        self.assertEqual(res["secured_trophies"], ["TIMECHARM_ALPHA", "TIMECHARM_BETA"])
+        self.assertEqual(
+            [z["zone"] for z in res["guide_zones"]],
+            ["wyld_woods", "black_lagoon"],
+        )
+        self.assertEqual(
+            [z["display_zone"] for z in res["guide_zones"]],
+            ["Wyld Woods", "Black Lagoon"],
+        )
+        self.assertEqual(len(res["guide_zones"][0]["tasks"]), 2)
+
+        unfiltered = sb_opt.format_rift_checklist(res)
+        self.assertIn("Secured Timecharms: TIMECHARM_ALPHA, TIMECHARM_BETA", unfiltered)
+        self.assertIn("Rift Guide Tasks", unfiltered)
+        self.assertIn("Wyld Woods [wyld_woods]: 2 tasks", unfiltered)
+        self.assertIn("Black Lagoon [black_lagoon]: 2 tasks", unfiltered)
+        self.assertNotIn("[guide_lagoon_1]", unfiltered)
+        self.assertNotIn("[guide_woods_1]", unfiltered)
+
+        for area_query in ("Black Lagoon", "black_lagoon", "lagoon"):
+            filtered_res = sb_opt.compute_rift_checklist(
+                detail, catalog, set(), area=area_query, rift_guide=rift_guide
+            )
+            self.assertEqual(
+                [a["area"] for a in filtered_res["areas"]],
+                ["Black Lagoon"],
+                msg=f"area={area_query!r} should match Black Lagoon in enigma catalog",
+            )
+            self.assertEqual(
+                [z["zone"] for z in filtered_res["guide_zones"]],
+                ["black_lagoon"],
+                msg=f"area={area_query!r} should match black_lagoon in rift_guide",
+            )
+            filtered_text = sb_opt.format_rift_checklist(filtered_res)
+            self.assertIn("Rift Guide Tasks", filtered_text)
+            self.assertIn("[guide_lagoon_1] Cross the Dock", filtered_text)
+            self.assertIn("[guide_lagoon_2] Inspect the Cave", filtered_text)
+            self.assertNotIn("[guide_woods_1]", filtered_text)
+
+    def test_compute_rift_checklist_backward_compat_without_guide_or_secured_trophies(self):
+        catalog = self._sample_enigma_catalog()
+        legacy_detail = {
+            "rift": {
+                "timecharms": 1,
+                "enigma_souls": 1,
+                "found_souls": ["WOODS_FLOWER_POT"],
+                "bought_cloak": False,
+                "motes": 500,
+                "lifetime_motes": 1000,
+                "visits": 1,
+                "montezuma_cats": 0,
+                "montezuma_unlocked": False,
+            }
+        }
+        res = sb_opt.compute_rift_checklist(legacy_detail, catalog, set())
+        self.assertEqual(res["secured_trophies"], [])
+        self.assertEqual(res["guide_zones"], [])
+        rendered = sb_opt.format_rift_checklist(res)
+        self.assertNotIn("Secured Timecharms", rendered)
+        self.assertNotIn("Rift Guide Tasks", rendered)
+
+        res_none = sb_opt.compute_rift_checklist(None, catalog, set(), rift_guide=None)
+        self.assertEqual(res_none["secured_trophies"], [])
+        self.assertEqual(res_none["guide_zones"], [])
+
 
 class TestOptCli(unittest.TestCase):
     def test_rift_checklist_cli_end_to_end_with_and_without_detail(self):
@@ -2266,6 +2385,124 @@ class TestOptCli(unittest.TestCase):
                 self.assertIn("not loaded", out_noapi.lower())
                 self.assertIn("1/4", out_noapi)
                 self.assertIn("Tough Bark", out_noapi)
+
+    def test_rift_checklist_cli_loads_rift_guide_and_secured_trophies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "mc_instance"
+            cache_dir = root / "cache"
+            cfg_path = root / "config.json"
+            detail_path = root / "profile_detail.json"
+
+            sh_enigma = inst / "skyhanni" / "shrepo" / "constants" / "EnigmaSouls.json"
+            sh_enigma.parent.mkdir(parents=True, exist_ok=True)
+            sh_enigma.write_text(
+                json.dumps(
+                    {
+                        "areas": {
+                            "Wyld Woods": [
+                                {"name": "Tough Bark", "position": "-15:91:94"},
+                            ],
+                            "Black Lagoon": [
+                                {"name": "Tel Kar", "position": "-115:69:61"},
+                            ],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            neu_guide = inst / "skyhanni" / "neurepo" / "constants" / "rift_guide.json"
+            neu_guide.parent.mkdir(parents=True, exist_ok=True)
+            neu_guide.write_text(
+                json.dumps(
+                    {
+                        "wyld_woods": [
+                            {"id": "w_task_1", "name": "Woods Task One", "description": "", "wiki": ""},
+                        ],
+                        "black_lagoon": [
+                            {"id": "b_task_1", "name": "Lagoon Task One", "description": "", "wiki": ""},
+                            {"id": "b_task_2", "name": "Lagoon Task Two", "description": "", "wiki": ""},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "ign": "TestPlayer",
+                        "uuid": "00000000000040008000000000000001",
+                        "profile_name": "Banana",
+                        "mc_instance_dir": str(inst),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            detail_path.write_text(
+                json.dumps(
+                    {
+                        "meta": {
+                            "uuid": "00000000000040008000000000000001",
+                            "profile_name": "Banana",
+                        },
+                        "rift": {
+                            "timecharms": 1,
+                            "secured_trophies": [
+                                {"type": "TIMECHARM_ALPHA", "timestamp": 1700000000, "visits": 2}
+                            ],
+                            "enigma_souls": 0,
+                            "found_souls": [],
+                            "bought_cloak": False,
+                            "motes": 100,
+                            "lifetime_motes": 200,
+                            "visits": 2,
+                            "montezuma_cats": 0,
+                            "montezuma_unlocked": False,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path), \
+                 mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path), \
+                 mock.patch.object(sb_opt.sb_prices, "CACHE_DIR", cache_dir), \
+                 mock.patch("urllib.request.urlopen", side_effect=AssertionError("network call not allowed")):
+                buf_area = io.StringIO()
+                with contextlib.redirect_stdout(buf_area):
+                    rc_area = sb_opt.main(["rift-checklist", "--area", "Black Lagoon"])
+                self.assertEqual(rc_area, 0)
+                out_area = buf_area.getvalue()
+                self.assertIn("Secured Timecharms: TIMECHARM_ALPHA", out_area)
+                self.assertIn("Rift Guide Tasks", out_area)
+                self.assertIn("[b_task_1] Lagoon Task One", out_area)
+                self.assertIn("[b_task_2] Lagoon Task Two", out_area)
+                self.assertNotIn("[w_task_1]", out_area)
+                self.assertIn("Tel Kar", out_area)
+                self.assertNotIn("Tough Bark", out_area)
+
+                buf_all = io.StringIO()
+                with contextlib.redirect_stdout(buf_all):
+                    rc_all = sb_opt.main(["rift-checklist"])
+                self.assertEqual(rc_all, 0)
+                out_all = buf_all.getvalue()
+                self.assertIn("Rift Guide Tasks", out_all)
+                self.assertIn("Wyld Woods [wyld_woods]: 1 task", out_all)
+                self.assertIn("Black Lagoon [black_lagoon]: 2 tasks", out_all)
+                self.assertNotIn("[b_task_1]", out_all)
+
+                # Degrades gracefully to {} when rift_guide.json is absent/unavailable
+                neu_guide.unlink()
+                buf_noguide = io.StringIO()
+                with contextlib.redirect_stdout(buf_noguide):
+                    rc_noguide = sb_opt.main(["rift-checklist"])
+                self.assertEqual(rc_noguide, 0)
+                out_noguide = buf_noguide.getvalue()
+                self.assertIn("Secured Timecharms: TIMECHARM_ALPHA", out_noguide)
+                self.assertNotIn("Rift Guide Tasks", out_noguide)
+                self.assertIn("Tel Kar", out_noguide)
 
     def test_api_dependent_subcommands_fail_cleanly_when_detail_missing(self):
         with tempfile.TemporaryDirectory() as tmp:
