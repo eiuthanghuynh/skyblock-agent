@@ -217,14 +217,35 @@ class TestTipsCatalog(unittest.TestCase):
         self.assertEqual(shellwise_tip["done_when"]["level"], 10)
 
         by_id = {entry["id"]: entry for entry in data}
-        self.assertNotIn("slayer_zombie3_batphone", by_id)
-        batphone_tip = by_id.get("slayer_wolf3_batphone")
-        self.assertIsNotNone(batphone_tip, "Catalog must include slayer_wolf3_batphone")
+        self.assertNotIn("slayer_wolf3_batphone", by_id)
+        batphone_tip = by_id.get("slayer_zombie3_batphone")
+        self.assertIsNotNone(batphone_tip, "Catalog must include slayer_zombie3_batphone")
         self.assertEqual(
             batphone_tip["done_when"],
-            {"type": "slayer_gte", "slayer": "wolf", "level": 3},
+            {"type": "slayer_gte", "slayer": "zombie", "level": 3},
         )
-        self.assertIn("wolf slayer", f"{batphone_tip['title']} {batphone_tip['body']}".lower())
+        self.assertIn("zombie slayer 3", f"{batphone_tip['title']} {batphone_tip['body']}".lower())
+
+        secret_tip = by_id.get("dungeons_secret_items")
+        self.assertIsNotNone(secret_tip)
+        secret_text = f"{secret_tip['title']} {secret_tip['body']}"
+        self.assertIn("Dungeonbreaker", secret_text)
+        self.assertIn("500 Wither Essence", secret_text)
+        self.assertNotIn("Stonk", secret_text)
+
+        compactor_tip = by_id.get("qol_personal_compactor_accessory_bag")
+        self.assertIsNotNone(compactor_tip)
+        compactor_text = f"{compactor_tip['title']} {compactor_tip['body']}"
+        self.assertIn("Sacks", compactor_text)
+        self.assertIn("/compactor", compactor_text)
+        self.assertNotIn("Personal_Compactor_4000", compactor_tip["source"])
+
+        mp_tip = by_id.get("combat_magical_power_tuning")
+        self.assertIsNotNone(mp_tip)
+        self.assertIn("Accessory Power", f"{mp_tip['title']} {mp_tip['body']}")
+
+        for entry in data:
+            self.assertNotIn("/croesus", f"{entry['title']} {entry['body']}".lower())
 
         enigma_tip = by_id.get("rift_enigma_souls_cloak")
         self.assertIsNotNone(enigma_tip)
@@ -252,6 +273,7 @@ class TestTipsCatalog(unittest.TestCase):
         croesus_text = f"{croesus_tip['title']} {croesus_tip['body']}"
         self.assertIn("72", croesus_text)
         self.assertIn("60", croesus_text)
+        self.assertIn("/dhub", croesus_text)
         self.assertNotIn("48", croesus_text)
 
         # Ensure zero personal/machine paths
@@ -634,6 +656,118 @@ class TestPickTipsAndBriefing(unittest.TestCase):
             sb_tip.format_tip(tip),
             "💡 Tip [tip_rift | rift]: Rift Tip — Rift body",
         )
+
+    def test_stale_tip_age_and_is_tip_stale(self):
+        self.assertEqual(sb_tip.TIP_STALE_DAYS, 60)
+        now = datetime.datetime(2026, 12, 28, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        fresh_exact = {"id": "t1", "verified": "2026-10-29"}  # 60 days
+        stale_one = {"id": "t2", "verified": "2026-10-28"}  # 61 days
+        iso_ts = {"id": "t3", "verified": "2026-12-28T06:00:00Z"}
+        missing = {"id": "t4"}
+        malformed = {"id": "t5", "verified": "not-a-date"}
+        non_str = {"id": "t6", "verified": 20261228}
+        dynamic_tip = {"id": "dyn_1", "verified": "2020-01-01", "source": "dynamic"}
+        local_tel_tip = {"id": "dyn_2", "verified": "2020-01-01", "dynamic": True, "source": "local_telemetry"}
+
+        self.assertEqual(sb_tip.tip_age_days(fresh_exact, now_utc=now), 60)
+        self.assertEqual(sb_tip.tip_age_days(stale_one, now_utc=now), 61)
+        self.assertEqual(sb_tip.tip_age_days(iso_ts, now_utc=now), 0)
+        self.assertIsNone(sb_tip.tip_age_days(missing, now_utc=now))
+        self.assertIsNone(sb_tip.tip_age_days(malformed, now_utc=now))
+        self.assertIsNone(sb_tip.tip_age_days(non_str, now_utc=now))
+
+        self.assertFalse(sb_tip.is_tip_stale(fresh_exact, now_utc=now))
+        self.assertTrue(sb_tip.is_tip_stale(stale_one, now_utc=now))
+        self.assertFalse(sb_tip.is_tip_stale(iso_ts, now_utc=now))
+        self.assertTrue(sb_tip.is_tip_stale(missing, now_utc=now))
+        self.assertTrue(sb_tip.is_tip_stale(malformed, now_utc=now))
+        self.assertFalse(sb_tip.is_tip_stale(dynamic_tip, now_utc=now))
+        self.assertFalse(sb_tip.is_tip_stale(local_tel_tip, now_utc=now))
+
+    def test_select_tip_prefers_fresh_and_falls_back_to_stale(self):
+        now = datetime.datetime(2026, 12, 28, 12, 0, 0, tzinfo=datetime.timezone.utc)
+        stale_tip = {
+            "id": "tip_stale",
+            "topic": "qol",
+            "min_sb": 0,
+            "max_sb": 500,
+            "title": "Stale Tip",
+            "body": "Old body",
+            "done_when": None,
+            "verified": "2026-01-01",
+            "source": "https://hypixelskyblock.minecraft.wiki/w/Sacks",
+        }
+        fresh_tip = {
+            "id": "tip_fresh",
+            "topic": "qol",
+            "min_sb": 0,
+            "max_sb": 500,
+            "title": "Fresh Tip",
+            "body": "New body",
+            "done_when": None,
+            "verified": "2026-12-28",
+            "source": "https://hypixelskyblock.minecraft.wiki/w/Sacks",
+        }
+
+        for seed in range(10):
+            chosen = sb_tip.select_tip(
+                self.conn,
+                "TestProfile",
+                {"detail": _sample_detail(sb_level=50)},
+                [stale_tip, fresh_tip],
+                dry_run=True,
+                now_utc=now,
+                rng=random.Random(seed),
+            )
+            self.assertIsNotNone(chosen)
+            self.assertEqual(chosen["id"], "tip_fresh")
+            self.assertFalse(chosen["stale"])
+            self.assertEqual(chosen["verified"], "2026-12-28")
+
+        only_stale_chosen = sb_tip.select_tip(
+            self.conn,
+            "TestProfile",
+            {"detail": _sample_detail(sb_level=50)},
+            [stale_tip],
+            dry_run=True,
+            now_utc=now,
+            rng=random.Random(1),
+        )
+        self.assertIsNotNone(only_stale_chosen)
+        self.assertEqual(only_stale_chosen["id"], "tip_stale")
+        self.assertTrue(only_stale_chosen["stale"])
+        self.assertEqual(only_stale_chosen["verified"], "2026-01-01")
+
+    def test_format_tip_footer_stale_labels(self):
+        stale_verified = {
+            "id": "tip_stale",
+            "topic": "qol",
+            "title": "Stale Tip",
+            "body": "Body",
+            "verified": "2026-01-01",
+            "stale": True,
+        }
+        stale_missing_date = {
+            "id": "tip_missing",
+            "topic": "qol",
+            "title": "Missing Date",
+            "body": "Body",
+            "verified": None,
+            "stale": True,
+        }
+        fresh_tip = {
+            "id": "tip_fresh",
+            "topic": "qol",
+            "title": "Fresh Tip",
+            "body": "Body",
+            "verified": "2026-12-28",
+            "stale": False,
+        }
+        self.assertIn("[cần kiểm chứng — verified 2026-01-01]", sb_tip.format_tip_footer(stale_verified))
+        self.assertIn("[cần kiểm chứng — thiếu ngày verify]", sb_tip.format_tip_footer(stale_missing_date))
+        fresh_rendered = sb_tip.format_tip_footer(fresh_tip)
+        self.assertNotIn("cần kiểm chứng", fresh_rendered)
+        self.assertEqual(fresh_rendered, sb_tip.format_tip(fresh_tip))
 
 
 class TestCLI(unittest.TestCase):

@@ -35,7 +35,7 @@
     "min_sb": 20,
     "max_sb": 500,
     "title": "Croesus giữ chest tối đa 72 giờ (3 ngày)",
-    "body": "Quên mở chest cuối run hoặc thiếu coin trong ví? Nói chuyện với NPC Croesus tại Dungeon Hub (hoặc gõ /croesus) — Croesus lưu tối đa 60 run Dungeon & Kuudra trong vòng 72 giờ (3 ngày) trước khi hết hạn.",
+    "body": "Quên mở chest cuối run hoặc thiếu coin trong ví? Gõ /dhub và gặp NPC Croesus (-27.5 119 35.5) tại Dungeon Hub — Croesus lưu tối đa 60 run Dungeon & Kuudra trong vòng 72 giờ (3 ngày) trước khi hết hạn.",
     "done_when": null,
     "verified": "2026-12-28",
     "source": "https://hypixelskyblock.minecraft.wiki/w/Croesus"
@@ -45,14 +45,14 @@
     "topic": "dungeons",
     "min_sb": 15,
     "max_sb": 350,
-    "title": "Stonk / Eff 10 + Ender Pearl rút ngắn Clear",
-    "body": "Đem theo Stonk (hoặc Pickaxe Efficiency X), Ender Pearl và Spirit Leap giúp lấy Secret và di chuyển giữa các phòng nhanh hơn nhiều mà không cần gear đắt tiền.",
+    "title": "Dungeonbreaker + Ender Pearl rút ngắn Secret Clear",
+    "body": "Mua Dungeonbreaker tại Ophelia (500 Wither Essence sau khi clear F3) kèm Ender Pearl và Spirit Leap để phá block tạm thời lấy Secret nhanh hơn nhiều mà không cần gear đắt tiền.",
     "done_when": {
       "type": "cata_gte",
       "level": 35
     },
     "verified": "2026-12-28",
-    "source": "https://hypixelskyblock.minecraft.wiki/w/Dungeons"
+    "source": "https://hypixelskyblock.minecraft.wiki/w/Dungeonbreaker"
   },
   {
     "id": "mining_7_kings",
@@ -112,14 +112,14 @@
     "topic": "combat",
     "min_sb": 10,
     "max_sb": 500,
-    "title": "Maxwell Tuning Points miễn phí mỗi 10 MP",
-    "body": "Mỗi 10 Magical Power cho 1 Tuning Point tại Maxwell (Hub) — bạn có thể đổi miễn phí sang Speed, Attack Speed, Crit Chance hoặc Strength tùy nội dung đang chơi.",
+    "title": "Maxwell Tuning Points miễn phí mỗi 10 Accessory Power",
+    "body": "Mỗi 10 Accessory Power (MP) cho 1 Tuning Point tại Maxwell (Hub) — bạn có thể đổi miễn phí sang Speed, Attack Speed, Crit Chance hoặc Strength tùy nội dung đang chơi.",
     "done_when": {
       "type": "mp_gte",
       "mp": 800
     },
     "verified": "2026-12-28",
-    "source": "https://hypixelskyblock.minecraft.wiki/w/Thaumaturgy"
+    "source": "https://hypixelskyblock.minecraft.wiki/w/Accessory_Power"
   },
   {
     "id": "combat_fairy_souls_xp",
@@ -136,15 +136,15 @@
     "source": "https://hypixelskyblock.minecraft.wiki/w/Fairy_Souls"
   },
   {
-    "id": "slayer_wolf3_batphone",
+    "id": "slayer_zombie3_batphone",
     "topic": "slayer",
     "min_sb": 10,
     "max_sb": 300,
-    "title": "Wolf Slayer 3 mở khóa Maddox Batphone",
-    "body": "Đạt Wolf Slayer Lv 3 để nhận/craft Maddox Batphone — gọi Maddox bắt đầu và nhận thưởng quest Slayer từ bất kỳ đâu thay vì phải chạy về Hub.",
+    "title": "Zombie Slayer 3 mở khóa Maddox Batphone",
+    "body": "Đạt Zombie Slayer 3 (từ Patch 0.28) để nhận/craft Maddox Batphone — gọi Maddox bắt đầu và nhận thưởng quest Slayer từ bất kỳ đâu thay vì phải chạy về Hub.",
     "done_when": {
       "type": "slayer_gte",
-      "slayer": "wolf",
+      "slayer": "zombie",
       "level": 3
     },
     "verified": "2026-12-28",
@@ -279,11 +279,11 @@
     "topic": "qol",
     "min_sb": 10,
     "max_sb": 500,
-    "title": "Personal Compactor/Deletor chạy ngay trong Accessory Bag",
-    "body": "Personal Compactor và Personal Deletor vẫn tự động nén/xóa item khi đặt trong Accessory Bag — vừa tiết kiệm slot inventory vừa cộng Magical Power.",
+    "title": "Compactor & Deletor hoạt động trực tiếp trên Sacks",
+    "body": "Từ Patch 0.27.3, Personal Compactor/Deletor cũ đã thành Legacy Item (/reclaim); các Compactor theo skill mới tự động nén và xóa item trực tiếp trong Sacks qua /compactor và /deleter.",
     "done_when": null,
     "verified": "2026-12-28",
-    "source": "https://hypixelskyblock.minecraft.wiki/w/Personal_Compactor_4000"
+    "source": "https://hypixelskyblock.minecraft.wiki/w/Sacks"
   },
   {
     "id": "qol_experimentation_superpairs",

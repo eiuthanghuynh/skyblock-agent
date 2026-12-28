@@ -33,6 +33,7 @@ DETAIL_PATH = TOOLS_DIR / ".cache" / "profile_detail.json"
 DB_PATH = sb_ledger.DEFAULT_DB_PATH
 
 DEFAULT_COOLDOWN_DAYS = 21
+TIP_STALE_DAYS: int = 60
 
 
 def _read_json_safe(path: Path):
@@ -84,6 +85,44 @@ def load_tips_catalog(catalog_path: Path = CATALOG_PATH) -> list[dict]:
     if not isinstance(data, list):
         return []
     return [dict(item) for item in data if isinstance(item, dict) and item.get("id")]
+
+
+def tip_age_days(tip: dict, now_utc: datetime.datetime | None = None) -> int | None:
+    """Return tip age in whole UTC days since `verified`, or None if missing/malformed."""
+    if not isinstance(tip, dict):
+        return None
+    raw_verified = tip.get("verified")
+    if not isinstance(raw_verified, str):
+        return None
+    verified_dt = _parse_utc_iso(raw_verified)
+    if verified_dt is None:
+        return None
+    now = _normalize_utc(now_utc)
+    return max(0, (now - verified_dt).days)
+
+
+def is_tip_stale(
+    tip: dict,
+    now_utc: datetime.datetime | None = None,
+    max_age_days: int = TIP_STALE_DAYS,
+) -> bool:
+    """Return True if a curated tip is older than max_age_days or lacks a valid verified date."""
+    if not isinstance(tip, dict):
+        return True
+    if bool(tip.get("dynamic")) or tip.get("source") in {"dynamic", "local_telemetry"}:
+        return False
+    age = tip_age_days(tip, now_utc=now_utc)
+    if age is None:
+        return True
+    return age > int(max_age_days)
+
+
+def _annotate_tip_freshness(tip: dict, now_utc: datetime.datetime) -> dict:
+    out = dict(tip)
+    out["stale"] = is_tip_stale(out, now_utc=now_utc)
+    raw_verified = out.get("verified")
+    out["verified"] = str(raw_verified).strip() if isinstance(raw_verified, str) and raw_verified.strip() else None
+    return out
 
 
 def _attribute_meta_map(shards_catalog: dict | None) -> tuple[dict[str, dict], dict[str, list[int]], set[str]]:
@@ -662,11 +701,18 @@ def pick_tips(
         else:
             fresh.append(tip)
 
-    chosen = _pick_from_fresh(fresh, tip_states, target_count, prng)
+    fresh_non_stale = [t for t in fresh if not is_tip_stale(t, now_utc=now)]
+    fresh_stale = [t for t in fresh if is_tip_stale(t, now_utc=now)]
+
+    chosen = _pick_from_fresh(fresh_non_stale, tip_states, target_count, prng)
+    if len(chosen) < target_count and fresh_stale:
+        chosen.extend(_pick_from_fresh(fresh_stale, tip_states, target_count - len(chosen), prng))
     if len(chosen) < target_count and on_cooldown:
-        on_cooldown.sort(key=lambda pair: (pair[0], str(pair[1]["id"])))
+        on_cooldown.sort(key=lambda pair: (is_tip_stale(pair[1], now_utc=now), pair[0], str(pair[1]["id"])))
         needed = target_count - len(chosen)
         chosen.extend(tip for _, tip in on_cooldown[:needed])
+
+    chosen = [_annotate_tip_freshness(tip, now) for tip in chosen]
 
     if not dry_run and conn is not None:
         for tip in chosen:
@@ -675,9 +721,55 @@ def pick_tips(
     return chosen
 
 
+def select_tip(
+    conn: sqlite3.Connection | None,
+    profile_name: str,
+    ctx: dict | None,
+    catalog: list[dict],
+    *,
+    exclude_topics: set[str] | None = None,
+    only_topic: str | None = None,
+    cooldown_days: int = DEFAULT_COOLDOWN_DAYS,
+    dry_run: bool = False,
+    now_utc: datetime.datetime | None = None,
+    rng=None,
+) -> dict | None:
+    """Select a single eligible tip, prioritizing fresh tips over stale ones."""
+    picked = pick_tips(
+        conn,
+        profile_name,
+        ctx,
+        catalog,
+        exclude_topics=exclude_topics,
+        only_topic=only_topic,
+        cooldown_days=cooldown_days,
+        count=1,
+        dry_run=dry_run,
+        now_utc=now_utc,
+        rng=rng,
+    )
+    return picked[0] if picked else None
+
+
+def _stale_suffix(tip: dict) -> str:
+    if not tip.get("stale"):
+        return ""
+    raw_verified = tip.get("verified")
+    if isinstance(raw_verified, str) and raw_verified.strip():
+        parsed = _parse_utc_iso(raw_verified)
+        if parsed is not None:
+            return f" [cần kiểm chứng — verified {parsed.date().isoformat()}]"
+    return " [cần kiểm chứng — thiếu ngày verify]"
+
+
 def format_tip(tip: dict) -> str:
     """Format a single tip concisely for terminal or briefing output."""
-    return f"💡 Tip [{tip['id']} | {tip['topic']}]: {tip['title']} — {tip['body']}"
+    return f"💡 Tip [{tip['id']} | {tip['topic']}]: {tip['title']} — {tip['body']}{_stale_suffix(tip)}"
+
+
+def format_tip_footer(tip: dict) -> str:
+    """Format a tip for briefing footer output, including stale-verification warning when stale."""
+    return format_tip(tip)
 
 
 def build_tip_context(
@@ -741,6 +833,7 @@ def get_briefing_tip(
     *,
     exclude_topics: set[str] | None = None,
     dry_run: bool = False,
+    now_utc: datetime.datetime | None = None,
 ) -> dict | None:
     """Pick 1 off-topic tip for session briefing, returning None if none eligible."""
     catalog = load_tips_catalog(CATALOG_PATH)
@@ -752,6 +845,7 @@ def get_briefing_tip(
         exclude_topics=exclude_topics,
         count=1,
         dry_run=dry_run,
+        now_utc=now_utc,
     )
     return picked[0] if picked else None
 
