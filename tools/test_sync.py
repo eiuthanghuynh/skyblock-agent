@@ -653,6 +653,30 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
         self.assertEqual(rift["armor"][0]["id"], "WYLD_BOOTS")
         self.assertEqual(rift["equipment"][0]["id"], "RIFT_NECKLACE")
         self.assertEqual(rift["ender_chest"][0]["id"], "BERBERIS_FUEL_INJECTOR")
+        self.assertEqual(rift["accessories"], [])
+
+    def test_parse_rift_and_crimson_future_proof_accessory_bag(self):
+        rift_bag_b64 = encode_inv_b64([
+            make_item_nbt_compound("§5Blood Donor Artifact", "BLOOD_DONOR_ARTIFACT"),
+        ])
+        member = {
+            "rift": {
+                "inventory": {
+                    "bag_contents": {
+                        "talisman_bag": {"data": rift_bag_b64},
+                    }
+                }
+            }
+        }
+        rift, _crimson = sb_sync.parse_rift_and_crimson(member)
+        self.assertEqual(len(rift["accessories"]), 1)
+        self.assertEqual(rift["accessories"][0]["id"], "BLOOD_DONOR_ARTIFACT")
+
+        # Fallback keys: inventory.talisman_bag and inventory.accessory_bag
+        rift2, _ = sb_sync.parse_rift_and_crimson({"rift": {"inventory": {"talisman_bag": {"data": rift_bag_b64}}}})
+        self.assertEqual(rift2["accessories"][0]["id"], "BLOOD_DONOR_ARTIFACT")
+        rift3, _ = sb_sync.parse_rift_and_crimson({"rift": {"inventory": {"accessory_bag": {"data": rift_bag_b64}}}})
+        self.assertEqual(rift3["accessories"][0]["id"], "BLOOD_DONOR_ARTIFACT")
 
     def test_show_rift_displays_expanded_sections_filter_and_legacy_compat(self):
         detail = {

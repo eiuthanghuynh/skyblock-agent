@@ -152,6 +152,15 @@ def init_db(db_path: Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
             dismissed INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (profile_name, tip_id)
         );
+
+        CREATE TABLE IF NOT EXISTS rift_overrides (
+            profile_name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            item_id TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'done',
+            updated_utc TEXT NOT NULL,
+            PRIMARY KEY (profile_name, kind, item_id)
+        );
         """
     )
     conn.commit()
@@ -688,3 +697,63 @@ def reset_tip_history(
         )
     conn.commit()
     return conn.total_changes - before
+
+
+def set_rift_override(
+    conn: sqlite3.Connection,
+    profile_name: str,
+    kind: str,
+    item_id: str,
+    status: str = "done",
+    now_utc: datetime.datetime | None = None,
+) -> None:
+    """Upsert a manual Rift guide/soul override for profile_name."""
+    utc_ts = _normalize_utc(now_utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    conn.execute(
+        """
+        INSERT INTO rift_overrides (profile_name, kind, item_id, status, updated_utc)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(profile_name, kind, item_id) DO UPDATE SET
+            status = excluded.status,
+            updated_utc = excluded.updated_utc
+        """,
+        (str(profile_name), str(kind), str(item_id), str(status), utc_ts),
+    )
+    conn.commit()
+
+
+def clear_rift_override(
+    conn: sqlite3.Connection,
+    profile_name: str,
+    kind: str,
+    item_id: str,
+) -> bool:
+    """Delete a manual Rift override row and return True if a row was removed."""
+    before = conn.total_changes
+    conn.execute(
+        "DELETE FROM rift_overrides WHERE profile_name = ? AND kind = ? AND item_id = ?",
+        (str(profile_name), str(kind), str(item_id)),
+    )
+    conn.commit()
+    return (conn.total_changes - before) > 0
+
+
+def get_rift_overrides(
+    conn: sqlite3.Connection,
+    profile_name: str,
+    kind: str | None = None,
+) -> dict[tuple[str, str], dict]:
+    """Return {(kind, item_id): {status, updated_utc}} for profile_name, optionally filtered by kind."""
+    sql = "SELECT kind, item_id, status, updated_utc FROM rift_overrides WHERE profile_name = ?"
+    params: tuple[str, ...] = (str(profile_name),)
+    if kind is not None:
+        sql += " AND kind = ?"
+        params = (str(profile_name), str(kind))
+    rows = conn.execute(sql, params).fetchall()
+    return {
+        (str(r_kind), str(item_id)): {
+            "status": str(status),
+            "updated_utc": str(updated_utc),
+        }
+        for r_kind, item_id, status, updated_utc in rows
+    }

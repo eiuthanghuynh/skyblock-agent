@@ -331,6 +331,56 @@ class TestLedger(unittest.TestCase):
         self.assertEqual(sb_ledger.get_tip_states(self.conn, "Banana"), {})
         self.assertIn("tip_active", sb_ledger.get_tip_states(self.conn, "Bingo"))
 
+    def test_rift_overrides_crud_and_isolation(self):
+        tables = {
+            row[0]
+            for row in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        self.assertIn("rift_overrides", tables)
+
+        t1 = datetime.datetime(2026, 12, 28, 10, 0, 0, tzinfo=datetime.timezone.utc)
+        t2 = datetime.datetime(2026, 12, 28, 11, 30, 0, tzinfo=datetime.timezone.utc)
+
+        self.assertEqual(sb_ledger.get_rift_overrides(self.conn, "Banana"), {})
+
+        # Upsert guide & soul overrides on Banana, plus one on Bingo for isolation
+        sb_ledger.set_rift_override(self.conn, "Banana", "guide", "rift_wyld_sirius", status="done", now_utc=t1)
+        sb_ledger.set_rift_override(self.conn, "Banana", "soul", "wyld_1", now_utc=t1)
+        sb_ledger.set_rift_override(self.conn, "Bingo", "guide", "rift_wyld_sirius", status="done", now_utc=t1)
+
+        all_banana = sb_ledger.get_rift_overrides(self.conn, "Banana")
+        self.assertEqual(
+            all_banana,
+            {
+                ("guide", "rift_wyld_sirius"): {"status": "done", "updated_utc": "2026-12-28T10:00:00Z"},
+                ("soul", "wyld_1"): {"status": "done", "updated_utc": "2026-12-28T10:00:00Z"},
+            },
+        )
+
+        # Upsert updates status and updated_utc
+        sb_ledger.set_rift_override(self.conn, "Banana", "guide", "rift_wyld_sirius", status="in_progress", now_utc=t2)
+        guide_only = sb_ledger.get_rift_overrides(self.conn, "Banana", kind="guide")
+        self.assertEqual(
+            guide_only,
+            {("guide", "rift_wyld_sirius"): {"status": "in_progress", "updated_utc": "2026-12-28T11:30:00Z"}},
+        )
+        soul_only = sb_ledger.get_rift_overrides(self.conn, "Banana", kind="soul")
+        self.assertEqual(
+            soul_only,
+            {("soul", "wyld_1"): {"status": "done", "updated_utc": "2026-12-28T10:00:00Z"}},
+        )
+
+        # clear_rift_override returns True when deleted, False when absent, and isolates profiles
+        self.assertTrue(sb_ledger.clear_rift_override(self.conn, "Banana", "guide", "rift_wyld_sirius"))
+        self.assertFalse(sb_ledger.clear_rift_override(self.conn, "Banana", "guide", "rift_wyld_sirius"))
+        self.assertEqual(
+            sb_ledger.get_rift_overrides(self.conn, "Banana"),
+            {("soul", "wyld_1"): {"status": "done", "updated_utc": "2026-12-28T10:00:00Z"}},
+        )
+        self.assertIn(("guide", "rift_wyld_sirius"), sb_ledger.get_rift_overrides(self.conn, "Bingo"))
+
 
 class TestMcLocal(unittest.TestCase):
     GMT7 = datetime.timezone(datetime.timedelta(hours=7))
@@ -848,6 +898,88 @@ class TestMcLocal(unittest.TestCase):
             now_ms=int(dt_now.timestamp() * 1000),
         )
         self.assertEqual(merged["croesus_unopened"], [])
+
+    def test_read_skyblocker_accessories_shapes_uuids_and_resilience(self):
+        uuid_dashless = "00000000000040008000000000000011"
+        uuid_dashed = "00000000-0000-4000-8000-000000000011"
+        prof_dashless = "11111111222243338444555555555555"
+        prof_dashed = "11111111-2222-4333-8444-555555555555"
+
+        # Missing file / None instance_dir
+        self.assertEqual(
+            mc_local.read_skyblocker_accessories(None, uuid_dashless, prof_dashless),
+            {"accessories": [], "recombobulated": [], "errors": []},
+        )
+        inst_missing = self.tmp_path / "mc_acc_missing"
+        self.assertEqual(
+            mc_local.read_skyblocker_accessories(inst_missing, uuid_dashless, prof_dashless),
+            {"accessories": [], "recombobulated": [], "errors": []},
+        )
+
+        # List shape [accessories, None] with dashed UUID in file, dashless lookup
+        inst1 = self.tmp_path / "mc_acc_1"
+        acc_path1 = inst1 / "config" / "skyblocker" / "collected_accessories.json"
+        acc_path1.parent.mkdir(parents=True, exist_ok=True)
+        acc_path1.write_text(
+            json.dumps({uuid_dashed: {prof_dashed: [["WOLF_TALISMAN", "VAMPIRE_DENTIST_RELIC"], None]}}),
+            encoding="utf-8",
+        )
+        res1 = mc_local.read_skyblocker_accessories(inst1, uuid_dashless, prof_dashless)
+        self.assertEqual(
+            res1,
+            {
+                "accessories": ["WOLF_TALISMAN", "VAMPIRE_DENTIST_RELIC"],
+                "recombobulated": [],
+                "errors": [],
+            },
+        )
+
+        # List shape [accessories, recomb_list] with dashless UUID in file, dashed lookup
+        acc_path1.write_text(
+            json.dumps({uuid_dashless: {prof_dashless: [["WOLF_RING", "BLOOD_DONOR_ARTIFACT"], ["BLOOD_DONOR_ARTIFACT"]]}}),
+            encoding="utf-8",
+        )
+        res2 = mc_local.read_skyblocker_accessories(inst1, uuid_dashed, prof_dashed)
+        self.assertEqual(
+            res2,
+            {
+                "accessories": ["WOLF_RING", "BLOOD_DONOR_ARTIFACT"],
+                "recombobulated": ["BLOOD_DONOR_ARTIFACT"],
+                "errors": [],
+            },
+        )
+
+        # Dict shape fallback
+        acc_path1.write_text(
+            json.dumps(
+                {
+                    uuid_dashed: {
+                        prof_dashless: {
+                            "accessories": ["AGARIMOON_RING"],
+                            "recombobulatedAccessories": ["AGARIMOON_RING"],
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        res3 = mc_local.read_skyblocker_accessories(inst1, uuid_dashless, prof_dashed)
+        self.assertEqual(
+            res3,
+            {
+                "accessories": ["AGARIMOON_RING"],
+                "recombobulated": ["AGARIMOON_RING"],
+                "errors": [],
+            },
+        )
+
+        # Corrupt JSON returns empty lists + error entry
+        acc_path1.write_text("{bad json", encoding="utf-8")
+        res4 = mc_local.read_skyblocker_accessories(inst1, uuid_dashless, prof_dashless)
+        self.assertEqual(res4["accessories"], [])
+        self.assertEqual(res4["recombobulated"], [])
+        self.assertEqual(len(res4["errors"]), 1)
+        self.assertIn("collected_accessories.json", res4["errors"][0])
 
 
 class TestWatcher(unittest.TestCase):

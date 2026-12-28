@@ -853,6 +853,45 @@ def read_marketguard_snapshot(instance_dir: Path, profile_id: str) -> dict:
     return out
 
 
+def _normalize_id_list(raw: object) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    return [str(x).strip() for x in raw if x is not None and str(x).strip()]
+
+
+def read_skyblocker_accessories(instance_dir: Path | None, uuid: str, profile_id: str) -> dict:
+    """Read Skyblocker config/skyblocker/collected_accessories.json read-only."""
+    out: dict = {"accessories": [], "recombobulated": [], "errors": []}
+    if instance_dir is None or not str(uuid or "").strip() or not str(profile_id or "").strip():
+        return out
+    acc_path = Path(instance_dir) / "config" / "skyblocker" / "collected_accessories.json"
+    data, err = _read_json_readonly(acc_path)
+    if err:
+        out["errors"].append(f"skyblocker/{err}")
+        return out
+    if not isinstance(data, dict):
+        return out
+    player_entry = _lookup_uuid_key(data, uuid)
+    if not isinstance(player_entry, dict):
+        return out
+    prof_entry = _lookup_uuid_key(player_entry, profile_id)
+    if isinstance(prof_entry, list):
+        acc_raw = prof_entry[0] if len(prof_entry) >= 1 else None
+        recomb_raw = prof_entry[1] if len(prof_entry) >= 2 else None
+    elif isinstance(prof_entry, dict):
+        acc_raw = prof_entry.get("accessories")
+        recomb_raw = (
+            prof_entry.get("recombobulatedAccessories")
+            if prof_entry.get("recombobulatedAccessories") is not None
+            else prof_entry.get("recombobulated")
+        )
+    else:
+        return out
+    out["accessories"] = _normalize_id_list(acc_raw)
+    out["recombobulated"] = _normalize_id_list(recomb_raw)
+    return out
+
+
 def read_all_local_snapshots(
     instance_dir: Path,
     uuid: str,

@@ -448,6 +448,13 @@ def parse_rift_and_crimson(member: dict) -> tuple[dict, dict]:
             return decode_inventory_b64(obj["data"])
         return []
 
+    r_bag_contents = r_inv_root.get("bag_contents") if isinstance(r_inv_root.get("bag_contents"), dict) else {}
+    r_talisman_bag = (
+        r_bag_contents.get("talisman_bag")
+        or r_inv_root.get("talisman_bag")
+        or r_inv_root.get("accessory_bag")
+    )
+
     motes = int(r_curr.get("motes_purse") if r_curr.get("motes_purse") is not None else (r_curr.get("motes", 0) or 0))
     lifetime_motes = int(r_stats.get("lifetime_motes_earned") if r_stats.get("lifetime_motes_earned") is not None else (r.get("lifetime_motes") or 0))
 
@@ -492,6 +499,7 @@ def parse_rift_and_crimson(member: dict) -> tuple[dict, dict]:
         "armor": dec_rift(r_inv_root.get("inv_armor")),
         "equipment": dec_rift(r_inv_root.get("equipment_contents")),
         "ender_chest": dec_rift(r_inv_root.get("ender_chest_contents")),
+        "accessories": dec_rift(r_talisman_bag),
     }
 
     n = member.get("nether_island_player_data") or {}
