@@ -35,6 +35,10 @@ ENIGMA_SOULS_URL = (
     "https://raw.githubusercontent.com/hannibal002/SkyHanni-REPO/"
     "main/constants/EnigmaSouls.json"
 )
+ATTRIBUTE_SHARDS_URL = (
+    "https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/"
+    "master/constants/attribute_shards.json"
+)
 
 DEFAULT_PRICE_TTL = 900
 DEFAULT_AH_TTL = 300
@@ -850,6 +854,44 @@ def load_enigma_souls(
         refresh,
         fetcher,
     )
+
+
+def load_attribute_shards(
+    instance_dir: Path | None = None,
+    cache_dir: Path = CACHE_DIR,
+    refresh: bool = False,
+    fetcher=None,
+) -> dict:
+    """Load NEU constants/attribute_shards.json read-only from instance_dir or cached GitHub fallback."""
+    local_path = (
+        Path(instance_dir) / "skyhanni" / "neurepo" / "constants" / "attribute_shards.json"
+        if instance_dir is not None
+        else None
+    )
+    return _load_local_or_remote_json(
+        local_path,
+        Path(cache_dir) / "neu_attribute_shards.json",
+        ATTRIBUTE_SHARDS_URL,
+        refresh,
+        fetcher,
+    )
+
+
+def attribute_level_from_syphoned(
+    syphoned: int, increments: list[int]
+) -> tuple[int, int]:
+    """Compute (current_level, partial_into_next) from syphoned shards and per-level increments."""
+    rem = max(0, int(syphoned))
+    level = 0
+    for req in increments:
+        step = int(req)
+        if step <= 0 or rem < step:
+            break
+        rem -= step
+        level += 1
+    if level >= len(increments):
+        return (len(increments), 0)
+    return (level, rem)
 
 
 def _aggregate_inputs(entries: list[str]) -> list[tuple[str, int]]:

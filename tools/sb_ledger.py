@@ -143,6 +143,15 @@ def init_db(db_path: Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
             minions_unique INTEGER NOT NULL DEFAULT 0,
             UNIQUE(profile_name, utc_hour)
         );
+
+        CREATE TABLE IF NOT EXISTS shown_tips (
+            profile_name TEXT NOT NULL,
+            tip_id TEXT NOT NULL,
+            last_shown_utc TEXT NOT NULL,
+            shown_count INTEGER NOT NULL DEFAULT 0,
+            dismissed INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (profile_name, tip_id)
+        );
         """
     )
     conn.commit()
@@ -543,3 +552,85 @@ def get_velocity(
         "eta_days_next_hotm": eta_days_next_hotm,
         "sample_count": sample_count,
     }
+
+
+def record_tip_shown(
+    conn: sqlite3.Connection,
+    profile_name: str,
+    tip_id: str,
+    now_utc: datetime.datetime | None = None,
+) -> None:
+    """Record a tip display for profile_name, incrementing shown_count and preserving dismissed."""
+    utc_ts = _normalize_utc(now_utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    conn.execute(
+        """
+        INSERT INTO shown_tips (profile_name, tip_id, last_shown_utc, shown_count, dismissed)
+        VALUES (?, ?, ?, 1, 0)
+        ON CONFLICT(profile_name, tip_id) DO UPDATE SET
+            last_shown_utc = excluded.last_shown_utc,
+            shown_count = shown_tips.shown_count + 1
+        """,
+        (str(profile_name), str(tip_id), utc_ts),
+    )
+    conn.commit()
+
+
+def dismiss_tip(
+    conn: sqlite3.Connection,
+    profile_name: str,
+    tip_id: str,
+    now_utc: datetime.datetime | None = None,
+) -> None:
+    """Mark a tip as dismissed for profile_name, creating a row if not previously shown."""
+    utc_ts = _normalize_utc(now_utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    conn.execute(
+        """
+        INSERT INTO shown_tips (profile_name, tip_id, last_shown_utc, shown_count, dismissed)
+        VALUES (?, ?, ?, 0, 1)
+        ON CONFLICT(profile_name, tip_id) DO UPDATE SET
+            dismissed = 1
+        """,
+        (str(profile_name), str(tip_id), utc_ts),
+    )
+    conn.commit()
+
+
+def get_tip_states(conn: sqlite3.Connection, profile_name: str) -> dict[str, dict]:
+    """Return {tip_id: {last_shown_utc, shown_count, dismissed}} for profile_name."""
+    rows = conn.execute(
+        """
+        SELECT tip_id, last_shown_utc, shown_count, dismissed
+        FROM shown_tips
+        WHERE profile_name = ?
+        """,
+        (str(profile_name),),
+    ).fetchall()
+    return {
+        str(tip_id): {
+            "last_shown_utc": str(last_shown_utc),
+            "shown_count": int(shown_count),
+            "dismissed": bool(dismissed),
+        }
+        for tip_id, last_shown_utc, shown_count, dismissed in rows
+    }
+
+
+def reset_tip_history(
+    conn: sqlite3.Connection,
+    profile_name: str,
+    include_dismissed: bool = False,
+) -> int:
+    """Delete shown_tips rows for profile_name and return deleted row count."""
+    before = conn.total_changes
+    if include_dismissed:
+        conn.execute(
+            "DELETE FROM shown_tips WHERE profile_name = ?",
+            (str(profile_name),),
+        )
+    else:
+        conn.execute(
+            "DELETE FROM shown_tips WHERE profile_name = ? AND dismissed = 0",
+            (str(profile_name),),
+        )
+    conn.commit()
+    return conn.total_changes - before

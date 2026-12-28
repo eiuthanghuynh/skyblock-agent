@@ -522,6 +522,88 @@ class TestLiveAhAndCatalog(unittest.TestCase):
         self.assertIsNone(prices.pet_ah_stats("NONEXISTENT", "LEGENDARY"))
         self.assertIsNone(prices.pet_ah_stats("BABY_YETI", "UNKNOWN"))
 
+    def test_load_attribute_shards_local_and_remote_fallback(self):
+        self.assertEqual(
+            sb_prices.ATTRIBUTE_SHARDS_URL,
+            "https://raw.githubusercontent.com/NotEnoughUpdates/NotEnoughUpdates-REPO/master/constants/attribute_shards.json",
+        )
+        local_payload = {
+            "attribute_levelling": {"COMMON": [1, 3, 5, 6, 7, 8, 10, 14, 18, 24]},
+            "unconsumable_attributes": ["SHARD_CHAMELEON"],
+            "attributes": [
+                {
+                    "shardId": "C1",
+                    "bazaarName": "SHARD_GROVE",
+                    "displayName": "Grove",
+                    "rarity": "COMMON",
+                }
+            ],
+        }
+        remote_payload = {
+            "attribute_levelling": {"COMMON": [1, 3, 5, 6, 7, 8, 10, 14, 18, 24]},
+            "unconsumable_attributes": ["SHARD_CHAMELEON"],
+            "attributes": [
+                {
+                    "shardId": "E26",
+                    "bazaarName": "SHARD_SHELLWISE",
+                    "displayName": "Shellwise",
+                    "rarity": "EPIC",
+                }
+            ],
+        }
+
+        # 1. Local neurepo preferred without invoking remote fetcher
+        local_file = (
+            self.instance_dir / "skyhanni" / "neurepo" / "constants" / "attribute_shards.json"
+        )
+        local_file.parent.mkdir(parents=True, exist_ok=True)
+        local_file.write_text(json.dumps(local_payload), encoding="utf-8")
+
+        fetch_calls = []
+
+        def fake_fetcher(url: str):
+            fetch_calls.append(url)
+            return remote_payload
+
+        loaded_local = sb_prices.load_attribute_shards(
+            instance_dir=self.instance_dir,
+            cache_dir=self.cache_dir,
+            fetcher=fake_fetcher,
+        )
+        self.assertEqual(loaded_local["attributes"][0]["shardId"], "C1")
+        self.assertEqual(fetch_calls, [])
+
+        # 2. Remote fallback caches to neu_attribute_shards.json when instance_dir is None
+        loaded_remote = sb_prices.load_attribute_shards(
+            instance_dir=None,
+            cache_dir=self.cache_dir,
+            fetcher=fake_fetcher,
+        )
+        self.assertEqual(loaded_remote["attributes"][0]["shardId"], "E26")
+        self.assertEqual(fetch_calls, [sb_prices.ATTRIBUTE_SHARDS_URL])
+        self.assertTrue((self.cache_dir / "neu_attribute_shards.json").exists())
+
+        # 3. Cached copy reused on subsequent call without refresh=True
+        loaded_cached = sb_prices.load_attribute_shards(
+            instance_dir=None,
+            cache_dir=self.cache_dir,
+            fetcher=fake_fetcher,
+        )
+        self.assertEqual(loaded_cached["attributes"][0]["shardId"], "E26")
+        self.assertEqual(len(fetch_calls), 1)
+
+    def test_attribute_level_from_syphoned(self):
+        common_inc = [1, 3, 5, 6, 7, 8, 10, 14, 18, 24]
+        self.assertEqual(sb_prices.attribute_level_from_syphoned(-5, common_inc), (0, 0))
+        self.assertEqual(sb_prices.attribute_level_from_syphoned(0, common_inc), (0, 0))
+        self.assertEqual(sb_prices.attribute_level_from_syphoned(1, common_inc), (1, 0))
+        self.assertEqual(sb_prices.attribute_level_from_syphoned(2, common_inc), (1, 1))
+        self.assertEqual(sb_prices.attribute_level_from_syphoned(4, common_inc), (2, 0))
+        self.assertEqual(sb_prices.attribute_level_from_syphoned(95, common_inc), (9, 23))
+        self.assertEqual(sb_prices.attribute_level_from_syphoned(96, common_inc), (10, 0))
+        self.assertEqual(sb_prices.attribute_level_from_syphoned(120, common_inc), (10, 0))
+        self.assertEqual(sb_prices.attribute_level_from_syphoned(5, []), (0, 0))
+
 
 if __name__ == "__main__":
     unittest.main()

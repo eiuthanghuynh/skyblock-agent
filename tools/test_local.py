@@ -49,7 +49,7 @@ class TestLedger(unittest.TestCase):
                 "SELECT name FROM sqlite_master WHERE type='table'"
             ).fetchall()
         }
-        self.assertTrue({"events", "ingested_files", "watcher_state", "snapshots"}.issubset(tables))
+        self.assertTrue({"events", "ingested_files", "watcher_state", "snapshots", "shown_tips"}.issubset(tables))
 
     def test_idempotent_insert_and_distinct_same_second_occurrences(self):
         ts = "2026-12-18T13:33:19Z"
@@ -266,6 +266,70 @@ class TestLedger(unittest.TestCase):
         self.assertIn("SB Level 145", by_day["2026-12-17"]["milestones"])
         self.assertEqual(by_day["2026-12-18"]["experiments_superpairs"], 1)
         self.assertTrue(by_day["2026-12-18"]["fetchur_done"])
+
+    def test_shown_tips_record_dismiss_isolation_and_reset(self):
+        t1 = datetime.datetime(2026, 12, 20, 10, 0, 0, tzinfo=datetime.timezone.utc)
+        t2 = datetime.datetime(2026, 12, 21, 12, 30, 0, tzinfo=datetime.timezone.utc)
+
+        # Initial empty state
+        self.assertEqual(sb_ledger.get_tip_states(self.conn, "Banana"), {})
+
+        # First show
+        sb_ledger.record_tip_shown(self.conn, "Banana", "tip_daily_comm", now_utc=t1)
+        states = sb_ledger.get_tip_states(self.conn, "Banana")
+        self.assertEqual(
+            states,
+            {
+                "tip_daily_comm": {
+                    "last_shown_utc": "2026-12-20T10:00:00Z",
+                    "shown_count": 1,
+                    "dismissed": False,
+                }
+            },
+        )
+
+        # Second show increments shown_count and updates last_shown_utc
+        sb_ledger.record_tip_shown(self.conn, "Banana", "tip_daily_comm", now_utc=t2)
+        states = sb_ledger.get_tip_states(self.conn, "Banana")
+        self.assertEqual(states["tip_daily_comm"]["shown_count"], 2)
+        self.assertEqual(states["tip_daily_comm"]["last_shown_utc"], "2026-12-21T12:30:00Z")
+        self.assertFalse(states["tip_daily_comm"]["dismissed"])
+
+        # Dismiss preserves count and sets dismissed=True; subsequent show preserves dismissed=True
+        sb_ledger.dismiss_tip(self.conn, "Banana", "tip_daily_comm", now_utc=t2)
+        self.assertTrue(sb_ledger.get_tip_states(self.conn, "Banana")["tip_daily_comm"]["dismissed"])
+        self.assertEqual(sb_ledger.get_tip_states(self.conn, "Banana")["tip_daily_comm"]["shown_count"], 2)
+
+        t3 = datetime.datetime(2026, 12, 22, 8, 0, 0, tzinfo=datetime.timezone.utc)
+        sb_ledger.record_tip_shown(self.conn, "Banana", "tip_daily_comm", now_utc=t3)
+        states = sb_ledger.get_tip_states(self.conn, "Banana")
+        self.assertEqual(states["tip_daily_comm"]["shown_count"], 3)
+        self.assertTrue(states["tip_daily_comm"]["dismissed"])
+
+        # Dismissing an unshown tip creates row with dismissed=True
+        sb_ledger.dismiss_tip(self.conn, "Banana", "tip_never_shown", now_utc=t1)
+        self.assertTrue(sb_ledger.get_tip_states(self.conn, "Banana")["tip_never_shown"]["dismissed"])
+
+        # Another active tip on Banana + profile isolation on Bingo
+        sb_ledger.record_tip_shown(self.conn, "Banana", "tip_active", now_utc=t1)
+        sb_ledger.record_tip_shown(self.conn, "Bingo", "tip_active", now_utc=t1)
+        self.assertEqual(list(sb_ledger.get_tip_states(self.conn, "Bingo").keys()), ["tip_active"])
+
+        # Reset with include_dismissed=False removes only non-dismissed on Banana
+        removed = sb_ledger.reset_tip_history(self.conn, "Banana", include_dismissed=False)
+        self.assertEqual(removed, 1)
+        banana_after = sb_ledger.get_tip_states(self.conn, "Banana")
+        self.assertNotIn("tip_active", banana_after)
+        self.assertIn("tip_daily_comm", banana_after)
+        self.assertIn("tip_never_shown", banana_after)
+        # Bingo untouched
+        self.assertIn("tip_active", sb_ledger.get_tip_states(self.conn, "Bingo"))
+
+        # Reset with include_dismissed=True removes remaining Banana rows
+        removed_all = sb_ledger.reset_tip_history(self.conn, "Banana", include_dismissed=True)
+        self.assertEqual(removed_all, 2)
+        self.assertEqual(sb_ledger.get_tip_states(self.conn, "Banana"), {})
+        self.assertIn("tip_active", sb_ledger.get_tip_states(self.conn, "Bingo"))
 
 
 class TestMcLocal(unittest.TestCase):
@@ -572,6 +636,88 @@ class TestMcLocal(unittest.TestCase):
 
         self.assertEqual(mc_local.get_mc_instance_dir({"mc_instance_dir": str(inst)}), inst)
         self.assertIsNone(mc_local.get_mc_instance_dir({}))
+
+    def test_read_skyblockapi_election_and_attributes(self):
+        inst = self.tmp_path / "mc_inst_election_attr"
+        uuid_dashless = "00000000000040008000000000000001"
+        uuid_dashed = "00000000-0000-4000-8000-000000000001"
+        sbapi_dir = inst / "config" / "skyblockapi"
+        sbapi_dir.mkdir(parents=True, exist_ok=True)
+
+        # Missing files degrade cleanly
+        self.assertEqual(
+            mc_local.read_skyblockapi_election(inst),
+            {"mayor": {"id": "", "perks": []}, "minister": {"id": "", "perks": []}, "next_mayor_time": 0},
+        )
+        self.assertEqual(mc_local.read_skyblockapi_attributes(inst, uuid_dashless, "Banana"), {})
+
+        # Valid election.json directly under @skyblockapi:data (no UUID nesting)
+        (sbapi_dir / "election.json").write_text(
+            json.dumps(
+                {
+                    "@skyblockapi:version": 0,
+                    "@skyblockapi:data": {
+                        "mayor": {"id": "cole", "perks": ["Prospection", "Mining Fiesta"]},
+                        "minister": {"id": "paul", "perks": ["EZPZ"]},
+                        "next_mayor_time": 1798500000000,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        election = mc_local.read_skyblockapi_election(inst)
+        self.assertEqual(election["mayor"], {"id": "cole", "perks": ["Prospection", "Mining Fiesta"]})
+        self.assertEqual(election["minister"], {"id": "paul", "perks": ["EZPZ"]})
+        self.assertEqual(election["next_mayor_time"], 1798500000000)
+
+        sb_snap = mc_local.read_skyblockapi_snapshot(inst, uuid_dashless, "Banana")
+        self.assertEqual(sb_snap["local_election"], election)
+
+        merged = mc_local.read_all_local_snapshots(inst, uuid_dashless, "Banana", conn=self.conn)
+        self.assertEqual(merged["local_election"], election)
+
+        # Valid attribute_data.json with negative sentinel, mixed case, and profile isolation
+        (sbapi_dir / "attribute_data.json").write_text(
+            json.dumps(
+                {
+                    "@skyblockapi:version": 0,
+                    "@skyblockapi:data": {
+                        uuid_dashed: {
+                            "Banana": {
+                                "attribute:C12": {"owned": -1, "syphoned": 3, "rarity": "COMMON"},
+                                "attribute:e26": {"owned": 4, "syphoned": -2, "rarity": "EPIC"},
+                            },
+                            "Bingo": {
+                                "attribute:c1": {"owned": 5, "syphoned": 1, "rarity": "COMMON"},
+                            },
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        attrs_banana = mc_local.read_skyblockapi_attributes(inst, uuid_dashless, "Banana")
+        self.assertEqual(
+            attrs_banana,
+            {
+                "c12": {"owned": 0, "syphoned": 3, "rarity": "COMMON"},
+                "e26": {"owned": 4, "syphoned": 0, "rarity": "EPIC"},
+            },
+        )
+        attrs_bingo = mc_local.read_skyblockapi_attributes(inst, uuid_dashless, "Bingo")
+        self.assertEqual(
+            attrs_bingo,
+            {"c1": {"owned": 5, "syphoned": 1, "rarity": "COMMON"}},
+        )
+
+        # Corrupt election.json fallback
+        (sbapi_dir / "election.json").write_text("{corrupt", encoding="utf-8")
+        self.assertEqual(
+            mc_local.read_skyblockapi_election(inst),
+            {"mayor": {"id": "", "perks": []}, "minister": {"id": "", "perks": []}, "next_mayor_time": 0},
+        )
+        sb_snap_corrupt = mc_local.read_skyblockapi_snapshot(inst, uuid_dashless, "Banana")
+        self.assertTrue(any("election.json" in err for err in sb_snap_corrupt["errors"]))
 
 
 class TestWatcher(unittest.TestCase):

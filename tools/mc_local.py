@@ -479,6 +479,80 @@ def _read_skyblockapi_file(
     return dict(prof_obj) if isinstance(prof_obj, dict) else {}
 
 
+def _empty_election() -> dict:
+    return {
+        "mayor": {"id": "", "perks": []},
+        "minister": {"id": "", "perks": []},
+        "next_mayor_time": 0,
+    }
+
+
+def _norm_election_candidate(raw: object) -> dict:
+    if not isinstance(raw, dict):
+        return {"id": "", "perks": []}
+    perks_raw = raw.get("perks")
+    perks = [str(p) for p in perks_raw if p is not None] if isinstance(perks_raw, list) else []
+    return {"id": str(raw.get("id") or ""), "perks": perks}
+
+
+def _read_skyblockapi_election_with_errors(sbapi_dir: Path, errors: list[str]) -> dict:
+    data, err = _read_json_readonly(sbapi_dir / "election.json")
+    if err:
+        errors.append(f"skyblockapi/{err}")
+        return _empty_election()
+    if not isinstance(data, dict):
+        return _empty_election()
+    root_data = data.get("@skyblockapi:data")
+    if not isinstance(root_data, dict):
+        return _empty_election()
+    raw_nmt = root_data.get("next_mayor_time")
+    try:
+        next_mayor_time = int(raw_nmt) if raw_nmt is not None else 0
+    except (TypeError, ValueError):
+        next_mayor_time = 0
+    return {
+        "mayor": _norm_election_candidate(root_data.get("mayor")),
+        "minister": _norm_election_candidate(root_data.get("minister")),
+        "next_mayor_time": next_mayor_time,
+    }
+
+
+def read_skyblockapi_election(instance_dir: Path | None) -> dict:
+    """Read SkyBlockAPI election.json (@skyblockapi:data directly, no UUID nesting)."""
+    if instance_dir is None:
+        return _empty_election()
+    sbapi_dir = Path(instance_dir) / "config" / "skyblockapi"
+    return _read_skyblockapi_election_with_errors(sbapi_dir, [])
+
+
+def _clamp_nonneg_int(val: object) -> int:
+    try:
+        return max(0, int(val)) if val is not None else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def read_skyblockapi_attributes(instance_dir: Path | None, uuid: str, profile_name: str) -> dict[str, dict]:
+    """Read SkyBlockAPI attribute_data.json into {shard_id_lower: {owned, syphoned, rarity}}."""
+    if instance_dir is None:
+        return {}
+    sbapi_dir = Path(instance_dir) / "config" / "skyblockapi"
+    raw = _read_skyblockapi_file(sbapi_dir, "attribute_data.json", uuid, profile_name, [])
+    out: dict[str, dict] = {}
+    for key, val in raw.items():
+        if not isinstance(val, dict):
+            continue
+        shard_id = str(key).strip().lower().removeprefix("attribute:")
+        if not shard_id:
+            continue
+        out[shard_id] = {
+            "owned": _clamp_nonneg_int(val.get("owned")),
+            "syphoned": _clamp_nonneg_int(val.get("syphoned")),
+            "rarity": str(val.get("rarity") or "").strip().upper(),
+        }
+    return out
+
+
 def read_skyblockapi_snapshot(
     instance_dir: Path,
     uuid: str,
@@ -486,7 +560,7 @@ def read_skyblockapi_snapshot(
     *,
     now_ms: int | None = None,
 ) -> dict:
-    """Read SkyBlockAPI JSONs (effects, personal_compactor, crystal_data, community_center, currency, forge)."""
+    """Read SkyBlockAPI JSONs (effects, personal_compactor, crystal_data, community_center, currency, forge, election)."""
     sbapi_dir = Path(instance_dir) / "config" / "skyblockapi"
     errors: list[str] = []
 
@@ -501,6 +575,7 @@ def read_skyblockapi_snapshot(
         community_center = dict(community_center)
         community_center["bitsAvailable"] = int(val) if isinstance(val, (int, float)) else 0
     local_currency = _read_skyblockapi_file(sbapi_dir, "currency.json", uuid, profile_name, errors)
+    local_election = _read_skyblockapi_election_with_errors(sbapi_dir, errors)
 
     forge_raw = _read_skyblockapi_file(sbapi_dir, "forge.json", uuid, profile_name, errors)
     ref_ms = _now_ms() if now_ms is None else int(now_ms)
@@ -534,6 +609,7 @@ def read_skyblockapi_snapshot(
         "community_center": community_center,
         "local_currency": local_currency,
         "local_forge": local_forge,
+        "local_election": local_election,
         "errors": errors,
     }
 
@@ -723,6 +799,7 @@ def read_all_local_snapshots(
         "community_center": sbapi["community_center"],
         "local_currency": sbapi["local_currency"],
         "local_forge": sbapi["local_forge"],
+        "local_election": sbapi["local_election"],
         "marketguard": {
             "bazaar_all_time_profit": mg["bazaar_all_time_profit"],
             "ah_all_time_profit": mg["ah_all_time_profit"],
