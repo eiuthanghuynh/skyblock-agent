@@ -1455,6 +1455,152 @@ class TestInspectOffline(unittest.TestCase):
             self.assertIn("Hot Potato Book", out)
             self.assertIn("BitsAvail=4800", out)
 
+    def test_briefing_registered_and_offline_live_with_tip_controls(self):
+        self.assertIn("briefing", sb_inspect.HANDLERS)
+        self.assertIn("briefing", sb_inspect.LOCAL_HANDLERS)
+        self.assertFalse(self.detail_path.exists())
+
+        profile_id = "11111111-1111-4111-8111-111111111111"
+        self.cfg_path.write_text(
+            json.dumps({
+                "ign": "TestPlayer",
+                "uuid": self.uuid_dashless,
+                "profile_id": profile_id,
+                "profile_name": "Banana",
+                "mc_instance_dir": str(self.inst_dir),
+            }),
+            encoding="utf-8",
+        )
+
+        now_ms = int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000)
+        sbapi_dir = self.inst_dir / "config" / "skyblockapi"
+        (sbapi_dir / "election.json").write_text(
+            json.dumps({
+                "@skyblockapi:version": 0,
+                "@skyblockapi:data": {
+                    "mayor": {"id": "cole", "perks": ["Prospection", "Mining Fiesta"]},
+                    "minister": {"id": "paul", "perks": ["EZPZ"]},
+                    "next_mayor_time": now_ms + 86_400_000,
+                },
+            }),
+            encoding="utf-8",
+        )
+        (sbapi_dir / "forge.json").write_text(
+            json.dumps({
+                "@skyblockapi:version": 1,
+                "@skyblockapi:data": {
+                    self.uuid_dashed: {
+                        "Banana": {
+                            "1": {"skyBlockId": "item:refined_diamond", "expiryTime": now_ms - 10_000},
+                            "2": {"skyBlockId": "item:refined_mithril", "expiryTime": now_ms + 3_600_000},
+                        }
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        # Add Croesus unopened chest (<48h) to existing SkyHanni config
+        sh_path = self.inst_dir / "config" / "skyhanni" / "config.json"
+        sh_data = json.loads(sh_path.read_text(encoding="utf-8"))
+        sh_data["storage"]["players"][self.uuid_dashed]["profiles"]["banana"]["dungeons"] = {
+            "runs": [
+                {"runTime": now_ms - 10 * 3600_000, "floor": "F6", "openState": "UNOPENED"},
+                {"runTime": now_ms - 60 * 3600_000, "floor": "F5", "openState": "UNOPENED"},
+            ]
+        }
+        sh_path.write_text(json.dumps(sh_data), encoding="utf-8")
+
+        # Add MarketGuard pending order + profit
+        mg_p = self.inst_dir / "config" / "scamscreener_marketguard" / "profit_tracker.json"
+        mg_p.parent.mkdir(parents=True, exist_ok=True)
+        mg_p.write_text(
+            json.dumps({
+                "schemaVersion": 5,
+                "profiles": {
+                    profile_id: {
+                        "bazaarAllTimeProfit": 12_500_000.0,
+                        "auctionHouseAllTimeProfit": -100_000.0,
+                        "pendingBazaarOrders": [
+                            {"kind": "BUY_ORDER", "itemId": "HOT_POTATO_BOOK", "itemName": "Hot Potato Book", "quantity": 10, "quotedTotalCoins": 375_000.0, "filled": False},
+                        ],
+                        "pendingAuctionListings": [],
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        # 1. Run briefing with --no-tip first -> omits tip and does NOT write to shown_tips
+        buf_no_tip = io.StringIO()
+        with (
+            mock.patch.object(sb_inspect, "DETAIL_PATH", self.detail_path),
+            mock.patch.object(sb_inspect, "CONFIG_PATH", self.cfg_path),
+            mock.patch.object(sb_inspect, "DB_PATH", self.db_path),
+            mock.patch.object(sb_inspect, "PID_PATH", self.pid_path),
+            contextlib.redirect_stdout(buf_no_tip),
+        ):
+            sb_inspect.main(["briefing", "--no-tip"])
+        out_no_tip = buf_no_tip.getvalue()
+
+        self.assertNotIn("💡 Tip", out_no_tip)
+        self.assertIn("reset in", out_no_tip)
+        self.assertIn("1/4", out_no_tip)
+        self.assertIn("Cole", out_no_tip)
+        self.assertIn("Paul", out_no_tip)
+        self.assertIn("REFINED_DIAMOND", out_no_tip)
+        self.assertIn("READY", out_no_tip)
+        self.assertIn("F6", out_no_tip)
+        self.assertIn("BZ=1", out_no_tip)
+
+        conn = sb_ledger.init_db(self.db_path)
+        try:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM shown_tips").fetchone()[0], 0)
+        finally:
+            conn.close()
+
+        # 2. Run briefing with --exclude-topic mining -> includes 1 non-mining tip & records shown_tips
+        buf_tip = io.StringIO()
+        with (
+            mock.patch.object(sb_inspect, "DETAIL_PATH", self.detail_path),
+            mock.patch.object(sb_inspect, "CONFIG_PATH", self.cfg_path),
+            mock.patch.object(sb_inspect, "DB_PATH", self.db_path),
+            mock.patch.object(sb_inspect, "PID_PATH", self.pid_path),
+            contextlib.redirect_stdout(buf_tip),
+        ):
+            sb_inspect.main(["briefing", "--exclude-topic", "mining"])
+        out_tip = buf_tip.getvalue()
+
+        lines = [ln for ln in out_tip.splitlines() if ln.strip()]
+        self.assertLessEqual(len(lines), 18)
+        tip_lines = [ln for ln in lines if ln.startswith("💡 Tip [")]
+        self.assertEqual(len(tip_lines), 1)
+        self.assertNotIn("| mining]", tip_lines[0])
+
+        conn = sb_ledger.init_db(self.db_path)
+        try:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM shown_tips").fetchone()[0], 1)
+        finally:
+            conn.close()
+
+    def test_briefing_degrades_gracefully_without_mods_or_election(self):
+        cfg_min = self.tmp_path / "profile" / "config_min.json"
+        cfg_min.write_text(json.dumps({"profile_name": "Banana"}), encoding="utf-8")
+        db_min = self.tmp_path / "data" / "ledger_min.db"
+        buf = io.StringIO()
+        with (
+            mock.patch.object(sb_inspect, "DETAIL_PATH", self.detail_path),
+            mock.patch.object(sb_inspect, "CONFIG_PATH", cfg_min),
+            mock.patch.object(sb_inspect, "DB_PATH", db_min),
+            mock.patch.object(sb_inspect, "PID_PATH", self.pid_path),
+            contextlib.redirect_stdout(buf),
+        ):
+            sb_inspect.main(["briefing", "--no-tip"])
+        out = buf.getvalue()
+        self.assertIn("N/A", out)
+        self.assertIn("0/4", out)
+        self.assertIn("Pending BZ=0", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

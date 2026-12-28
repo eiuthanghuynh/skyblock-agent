@@ -16,13 +16,15 @@ if str(TOOLS_DIR) not in sys.path:
 
 import mc_local  # noqa: E402
 import sb_ledger  # noqa: E402
+import sb_prices  # noqa: E402
+import sb_tip  # noqa: E402
 import sb_watch  # noqa: E402
 
 DETAIL_PATH = TOOLS_DIR / ".cache" / "profile_detail.json"
 CONFIG_PATH = ROOT / "profile" / "config.json"
 DB_PATH = sb_ledger.DEFAULT_DB_PATH
 PID_PATH = sb_watch.PID_PATH
-LOCAL_HANDLERS = {"dailies", "history", "local", "island-chests"}
+LOCAL_HANDLERS = {"dailies", "history", "local", "island-chests", "briefing"}
 
 
 def fmt_num(val) -> str:
@@ -587,6 +589,184 @@ def show_island_chests(_d, flt):
         print(f"- {e['name']}{id_part} x{e['total']:,} @ {coords_shown}{extra}")
 
 
+def _parse_exclude_topics(raw: str | None) -> set[str]:
+    if not raw:
+        return set()
+    return {part.strip().lower() for part in str(raw).split(",") if part.strip()}
+
+
+def _read_json_optional(path: Path) -> dict | None:
+    if not path.is_file():
+        return None
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8", errors="replace"))
+        return loaded if isinstance(loaded, dict) else None
+    except (OSError, json.JSONDecodeError, ValueError):
+        return None
+
+
+def _load_local_shards_optional(instance_dir: Path | None) -> dict:
+    if instance_dir is not None:
+        local_path = instance_dir / "skyhanni" / "neurepo" / "constants" / "attribute_shards.json"
+        data = _read_json_optional(local_path)
+        if data is not None:
+            return data
+    cached = _read_json_optional(sb_prices.CACHE_DIR / "neu_attribute_shards.json")
+    return cached if cached is not None else {}
+
+
+def _fmt_election_candidate(cand: dict | None) -> str:
+    if not isinstance(cand, dict):
+        return "N/A"
+    cid = str(cand.get("id") or "").strip()
+    if not cid:
+        return "N/A"
+    name = cid.replace("_", " ").title()
+    perks = [str(p).strip() for p in (cand.get("perks") or []) if str(p).strip()]
+    return f"{name} ({', '.join(perks)})" if perks else name
+
+
+def _watcher_status_text() -> str:
+    pid = sb_watch.read_pid_file(PID_PATH)
+    if pid is not None and sb_watch.is_pid_running(pid):
+        return f"RUNNING (PID {pid})"
+    if pid is not None:
+        return f"STOPPED (stale PID {pid})"
+    return "STOPPED"
+
+
+def show_briefing(_d, flt, *, exclude_topic: str | None = None, no_tip: bool = False):
+    """Print a compact offline-live session briefing and optionally 1 off-topic tip."""
+    cfg, profile_name, uuid, instance_dir = _load_config()
+    profile_id = str(cfg.get("profile_id") or "").strip()
+    watcher_status = _watcher_status_text()
+    has_instance = instance_dir is not None and instance_dir.is_dir()
+
+    tip: dict | None = None
+    conn = sb_ledger.init_db(DB_PATH)
+    try:
+        if has_instance:
+            bf = mc_local.backfill_logs(conn, instance_dir, default_profile=profile_name)
+            snap = mc_local.read_all_local_snapshots(
+                instance_dir, uuid, profile_name, conn=conn, profile_id=profile_id
+            )
+            attributes = mc_local.read_skyblockapi_attributes(instance_dir, uuid, profile_name)
+        else:
+            bf = {"files_scanned": 0, "events_added": 0, "errors": []}
+            snap = {}
+            attributes = {}
+
+        summary = sb_ledger.get_daily_summary(conn, profile_name)
+        heartbeat = sb_ledger.get_state(conn, "last_heartbeat_utc") or "never"
+
+        if not no_tip:
+            now_utc = datetime.datetime.now(datetime.timezone.utc)
+            ctx = {
+                "detail": _read_json_optional(DETAIL_PATH),
+                "local_mods": snap or None,
+                "daily_summary": summary,
+                "attributes": attributes,
+                "shards_catalog": _load_local_shards_optional(instance_dir if has_instance else None),
+                "now_utc": now_utc,
+            }
+            tip = sb_tip.get_briefing_tip(
+                conn,
+                profile_name,
+                ctx,
+                exclude_topics=_parse_exclude_topics(exclude_topic),
+                dry_run=False,
+            )
+    finally:
+        conn.close()
+
+    print(f"=== Session Briefing ({profile_name} | UTC {summary['utc_day']} | reset in {summary['reset_in_str']}) ===")
+    print(f"Watcher: {watcher_status} | Heartbeat: {heartbeat} | Backfill: +{bf.get('events_added', 0)} event(s)")
+    print(
+        f"Dailies: HOTM Comms {summary['hotm_commissions']}/4 | "
+        f"HOTF Starlyn {summary['hotf_starlyn_daily']}/3 | "
+        f"Exp {summary['experiments_superpairs']}/1 (+{summary['experiments_addon']} addon)"
+    )
+    rift_note = f"last {summary['last_rift_ago_str']}" if summary.get("last_rift_ago_str") else "none recorded"
+    print(
+        f"NPCs & Rift: Fetchur {'DONE' if summary['fetchur_done'] else 'Todo'} | "
+        f"Puzzler {'DONE' if summary['puzzler_done'] else 'Todo'} | "
+        f"Rift Infusions {summary['rift_infusions']} ({rift_note})"
+    )
+
+    election = snap.get("local_election") or {}
+    mayor_str = _fmt_election_candidate(election.get("mayor"))
+    minister_str = _fmt_election_candidate(election.get("minister"))
+    now_ms = int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000)
+    next_mayor_ms = int(election.get("next_mayor_time") or 0)
+    next_str = f" | next in {_fmt_duration((next_mayor_ms - now_ms) / 1000)}" if next_mayor_ms > now_ms else ""
+    print(f"Election: Mayor {mayor_str} | Minister {minister_str}{next_str}")
+
+    effects = snap.get("effects") or {}
+    cookie_exp = effects.get("boosterCookieExpireTime") or 0
+    cookie_str = (
+        _fmt_duration((cookie_exp - now_ms) / 1000)
+        if isinstance(cookie_exp, (int, float)) and cookie_exp > now_ms
+        else "OFF"
+    )
+    god_dur = effects.get("godPotionDuration") or 0
+    god_str = _fmt_duration(god_dur / 1000) if isinstance(god_dur, (int, float)) and god_dur > 0 else "OFF"
+    curr = snap.get("local_currency") or {}
+    curr_str = (
+        f" | Purse {fmt_num(curr.get('purse'))} | Bank {fmt_num(curr.get('coopBank'))}"
+        if curr
+        else ""
+    )
+    print(f"Effects: Cookie {cookie_str} | GodPot {god_str}{curr_str}")
+
+    local_forge = snap.get("local_forge") or []
+    if local_forge:
+        ready_cnt = sum(1 for s in local_forge if s.get("ready"))
+        slots_preview = ", ".join(
+            f"#{s.get('slot')} {s.get('item_id')} ({'READY' if s.get('ready') else _fmt_duration(s.get('remaining_sec', 0))})"
+            for s in local_forge[:4]
+        )
+        more_forge = f" (+{len(local_forge) - 4} more)" if len(local_forge) > 4 else ""
+        print(f"Local Forge: {len(local_forge)} active ({ready_cnt} ready) — {slots_preview}{more_forge}")
+    else:
+        print("Local Forge: 0 active")
+
+    croesus = snap.get("croesus_unopened") or []
+    if croesus:
+        floors_preview = ", ".join(
+            f"{r.get('floor')} (~{_fmt_duration(r.get('expires_in_sec', 0))})"
+            for r in croesus[:4]
+        )
+        print(f"Croesus (<48h): {len(croesus)} unopened — {floors_preview}")
+    else:
+        print("Croesus (<48h): 0 unopened")
+
+    mg = snap.get("marketguard") or {}
+    mg_bz = mg.get("pending_bazaar_orders") or []
+    mg_ah = mg.get("pending_auction_listings") or []
+    mg_bz_prof = float(mg.get("bazaar_all_time_profit") or 0.0)
+    mg_ah_prof = float(mg.get("ah_all_time_profit") or 0.0)
+    print(
+        f"MarketGuard: Pending BZ={len(mg_bz)} | AH={len(mg_ah)} | "
+        f"Profit BZ={_fmt_signed_num(mg_bz_prof)} / AH={_fmt_signed_num(mg_ah_prof)}"
+    )
+
+    if has_instance:
+        print(
+            f"Local Mods: Placed Minions {len(snap.get('placed_minions') or [])} | "
+            f"7 Kings {snap.get('kings_met', 0)}/7 | "
+            f"Island Chests {snap.get('island_chests_total_items', 0):,} item(s)"
+        )
+    else:
+        print("Local Mods: unavailable (mc_instance_dir missing)")
+
+    warnings = [*(bf.get("errors") or []), *(snap.get("errors") or [])]
+    if warnings:
+        print(f"Warnings: {'; '.join(warnings)}")
+
+    if tip is not None:
+        print(sb_tip.format_tip(tip))
+
+
 HANDLERS = {
     "hotm": show_hotm,
     "hotf": show_hotf,
@@ -604,18 +784,23 @@ HANDLERS = {
     "history": show_history,
     "local": show_local,
     "island-chests": show_island_chests,
+    "briefing": show_briefing,
 }
 
 
-def main():
+def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="Inspect cached Tier-2 SkyBlock profile details and live local telemetry")
     parser.add_argument("section", choices=sorted(HANDLERS.keys()))
     parser.add_argument("--filter", help="Optional case-insensitive substring filter")
     parser.add_argument("--days", type=int, default=7, help="Number of UTC days for history (default: 7)")
-    args = parser.parse_args()
+    parser.add_argument("--exclude-topic", help="Comma-separated tip topic(s) to exclude in briefing")
+    parser.add_argument("--no-tip", action="store_true", help="Omit off-topic tip in briefing")
+    args = parser.parse_args(argv)
     if args.section in LOCAL_HANDLERS:
         if args.section == "history":
             show_history(None, args.filter, days=args.days)
+        elif args.section == "briefing":
+            show_briefing(None, args.filter, exclude_topic=args.exclude_topic, no_tip=args.no_tip)
         else:
             HANDLERS[args.section](None, args.filter)
         return

@@ -9,7 +9,8 @@ A lightweight, **Python stdlib-only** CLI toolkit for Hypixel SkyBlock progressi
 - **2-tier low-token output:** Writes a compact summary (`profile/state.md`) plus a full local detail cache (`tools/.cache/profile_detail.json`) queried on demand by `sb_inspect.py`.
 - **Read-only local telemetry:** Never writes to or locks your Minecraft instance directory.
   - Parses `logs/latest.log` and `logs/*.log.gz` with UTC (`00:00 UTC`) daily reset buckets, Chat Patches repeat suffixes `(N)`, and per-profile isolation.
-  - Reads local mod JSON snapshots (SkyHanni, SkyBlockAPI, SkyOcean `chests.json`, MarketGuard `profit_tracker.json`) when present.
+  - Reads local mod JSON snapshots (SkyHanni, SkyBlockAPI `election.json`/`forge.json`/`attribute_data.json`, SkyOcean `chests.json`, MarketGuard `profit_tracker.json`) when present.
+- **Off-topic smart tips (`sb_tip.py`):** Combines curated 2026 SkyBlock tips (`tools/tips_catalog.json`) with live blind-spot detectors (`dyn_*`), cooldown tracking, `done_when` auto-skipping, and permanent dismissals in `data/ledger.db`.
 - **Background watcher:** Silent Windows background tailing (`pythonw.exe`) with PID lock, graceful stop, log rotation detection, and UTF-8 boundary safety.
 - **Grounded lookups:** `sb_lookup.py` queries Official Hypixel public APIs (Bazaar, Live AH including Pet level buckets, Items, Election), NEU pet/item data, and rendered `hypixelskyblock.minecraft.wiki` sections & patch `History`.
 
@@ -36,10 +37,11 @@ A lightweight, **Python stdlib-only** CLI toolkit for Hypixel SkyBlock progressi
 
 ### Inspect Profile & Local Telemetry (`tools/sb_inspect.py`)
 ```powershell
-python tools/sb_inspect.py <section> [--filter <keyword>] [--days N]
+python tools/sb_inspect.py <section> [--filter <keyword>] [--days N] [--exclude-topic <topics>] [--no-tip]
 ```
 - **API-backed sections:** `hotm` (includes Forge slots), `hotf`, `gear`, `accessories`, `museum`, `chests`, `garden`, `rift`, `crimson`, `minions`, `collections`, `pets`
 - **Offline-live sections (no API key needed):**
+  - `briefing [--exclude-topic <topics>] [--no-tip]` — Compact session check-in: incremental log backfill, today's UTC dailies & reset countdown, active Mayor/Minister (`election.json`), Cookie/GodPot timers, offline Forge slots, Croesus `<48h` unopened chests, MarketGuard pending orders/profit, and 1 off-topic tip (omitted with `--no-tip`)
   - `dailies` — Backfills logs and prints today's UTC checklist (HOTM Commissions, HOTF Starlyn, Experiments, Rift Infusions, Fetchur/Puzzler)
   - `history --days 7` — Multi-day UTC table plus snapshot velocity and HOTM ETA
   - `local` — Watcher status, SkyHanni computed stats, placed minions, 7 Kings, Bazaar orders, Crystal Nucleus, Personal Compactor filters, Cookie/GodPot timers, offline SkyBlockAPI Forge slots, Croesus unopened dungeon chests (`<48h`), and MarketGuard pending orders/profit
@@ -77,9 +79,18 @@ python tools/sb_opt.py donatable-museum [--max-value 2M] [--show-partial] [--inc
 python tools/sb_opt.py cheapest-minions [--top 15] [--buy-mode instant|order] [--refresh]
 python tools/sb_opt.py forge-profit [--top 15] [--buy-mode instant|order] [--sell-mode offer|instant] [--min-profit 0] [--max-hours 0] [--all-tiers] [--min-listings 1] [--refresh]
 python tools/sb_opt.py rift-checklist [--area <name>] [--show-found] [--refresh]
+python tools/sb_opt.py cheapest-attributes [--top 15] [--budget 10M] [--alignment Combat|Forest|Water] [--buy-mode instant|order] [--include-locked] [--refresh]
 ```
 - **Live pricing & local recipe cache (`tools/sb_prices.py`):** Uses Official Hypixel Bazaar (15-min TTL) + Official Live AH BIN scanner (5-min TTL, including per-level-bucket Pet BINs) with CoflNet historical reference fallback, and reads NEU / SkyHanni / Skyblocker mod repos strictly read-only.
-- **Offline graceful degradation:** `rift-checklist` works from local Skyblocker Enigma Soul coords even before `profile_detail.json` is synced; the other four subcommands require a synced `profile_detail.json` (`python tools/sb_sync.py`).
+- **Offline graceful degradation:** `rift-checklist` and `cheapest-attributes` work from local Skyblocker / SkyBlockAPI / Bazaar caches even before `profile_detail.json` is synced; the other four subcommands require a synced `profile_detail.json` (`python tools/sb_sync.py`).
+
+### Off-Topic Smart Tips (`tools/sb_tip.py`)
+```powershell
+python tools/sb_tip.py [--exclude-topic <topics>] [--topic <topic>] [--cooldown-days 21] [--count 1] [--dry-run]
+python tools/sb_tip.py dismiss <tip_id>
+python tools/sb_tip.py list [--include-dismissed]
+python tools/sb_tip.py reset [--all]
+```
 
 ### Session Delta Notes (`tools/sb_delta.py`)
 ```powershell
@@ -99,15 +110,18 @@ skyblock-agent/
 │   ├── sb_inspect.py         # Section-based profile & offline-live inspector
 │   ├── sb_ledger.py          # SQLite WAL event ledger & velocity snapshots
 │   ├── sb_lookup.py          # Live Mayor/Bazaar/AH/Item/Pet/Wiki/History lookup CLI
-│   ├── sb_opt.py             # Progression optimizers (MP, Museum, Minions, Forge, Rift)
+│   ├── sb_opt.py             # Progression optimizers (MP, Museum, Minions, Forge, Rift, Attributes)
 │   ├── sb_prices.py          # TTL-cached Bazaar, Official Live AH (items & pets), & NEU loaders
 │   ├── sb_sync.py            # Official Hypixel API v2 sync + Forge parser
+│   ├── sb_tip.py             # Off-topic smart tip engine (2026 catalog + live blind-spots)
 │   ├── sb_watch.py           # Background log watcher & Task Scheduler CLI
+│   ├── tips_catalog.json     # Curated 2026 SkyBlock tips with done_when predicates
 │   ├── test_local.py         # Unit tests for ledger, parser, watcher, offline views
 │   ├── test_lookup.py        # Unit tests for pet lookup, rendered wiki HTML, and patch history
 │   ├── test_opt.py           # Unit tests for optimizers
 │   ├── test_prices.py        # Unit tests for Live AH (items & pets), NBT, and crafting catalog
-│   └── test_sync.py          # Unit tests for NBT, Forge, API sync, state rendering
+│   ├── test_sync.py          # Unit tests for NBT, Forge, API sync, state rendering
+│   └── test_tip.py           # Unit tests for tip catalog, dynamic tips, cooldown, and CLI
 ├── .gitignore
 └── README.md
 ```
@@ -120,6 +134,7 @@ python tools/test_local.py
 python tools/test_prices.py
 python tools/test_opt.py
 python tools/test_lookup.py
+python tools/test_tip.py
 ```
 
 ## License
