@@ -17,6 +17,7 @@ if str(TOOLS_DIR) not in sys.path:
 import mc_local  # noqa: E402
 import sb_ledger  # noqa: E402
 import sb_prices  # noqa: E402
+import sb_rift_state  # noqa: E402
 import sb_tip  # noqa: E402
 import sb_watch  # noqa: E402
 
@@ -224,8 +225,47 @@ def show_rift(d: dict, flt=None):
             print(line)
     if r.get("found_souls"):
         print(f"Found Souls: {', '.join(r['found_souls'])}")
+
+    cfg, _, cfg_uuid, instance_dir = _load_config()
+    meta = d.get("meta") if isinstance(d.get("meta"), dict) else {}
+    uuid = str(meta.get("uuid") or cfg_uuid or "").strip()
+    profile_id = str(meta.get("profile_id") or cfg.get("profile_id") or "").strip()
+    skyblocker_accessories = (
+        mc_local.read_skyblocker_accessories(instance_dir, uuid, profile_id)
+        if instance_dir is not None and uuid and profile_id
+        else {}
+    )
+    hypixel_items = sb_rift_state.load_cached_hypixel_items_readonly(
+        cache_dir=sb_prices.CACHE_DIR
+    )
+    extra_rift_accessories = sb_rift_state.extract_rift_accessories(
+        d, skyblocker_accessories, hypixel_items
+    )
+
+    inv_items = list(r.get("inventory") or [])
+    seen_inv_ids = {
+        str(it.get("id") or "").strip().upper()
+        for it in inv_items
+        if isinstance(it, dict) and str(it.get("id") or "").strip()
+    }
+    ec_ids = {
+        str(it.get("id") or "").strip().upper()
+        for it in (r.get("ender_chest") or [])
+        if isinstance(it, dict) and str(it.get("id") or "").strip()
+    }
+    for acc in extra_rift_accessories:
+        acc_id = str(acc.get("id") or "").strip().upper()
+        src = str(acc.get("source") or "")
+        if not acc_id or acc_id in seen_inv_ids:
+            continue
+        if src == "api_ender_chest" or acc_id in ec_ids:
+            continue
+        inv_items.append(acc)
+        seen_inv_ids.add(acc_id)
+
     for key, title in [("equipment", "Rift Equipment"), ("armor", "Rift Armor"), ("inventory", "Rift Inventory"), ("ender_chest", "Rift Enderchest")]:
-        items = [it for it in r.get(key) or [] if match_filter(it.get("name", "") + " " + it.get("id", ""), flt)]
+        source_items = inv_items if key == "inventory" else (r.get(key) or [])
+        items = [it for it in source_items if match_filter(it.get("name", "") + " " + it.get("id", ""), flt)]
         if items or not flt:
             print(f"=== {title} ({len(items)}) ===")
             for it in items:

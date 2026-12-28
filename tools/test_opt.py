@@ -20,6 +20,8 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import sb_ledger  # noqa: E402
+import sb_lookup  # noqa: E402
 import sb_opt  # noqa: E402
 import sb_prices  # noqa: E402
 
@@ -2230,8 +2232,8 @@ class TestRiftChecklist(unittest.TestCase):
         unfiltered = sb_opt.format_rift_checklist(res)
         self.assertIn("Secured Timecharms: TIMECHARM_ALPHA, TIMECHARM_BETA", unfiltered)
         self.assertIn("Rift Guide Tasks", unfiltered)
-        self.assertIn("Wyld Woods [wyld_woods]: 2 tasks", unfiltered)
-        self.assertIn("Black Lagoon [black_lagoon]: 2 tasks", unfiltered)
+        self.assertIn("Wyld Woods [wyld_woods]: 0/2 done", unfiltered)
+        self.assertIn("Black Lagoon [black_lagoon]: 0/2 done", unfiltered)
         self.assertNotIn("[guide_lagoon_1]", unfiltered)
         self.assertNotIn("[guide_woods_1]", unfiltered)
 
@@ -2304,6 +2306,142 @@ class TestRiftChecklist(unittest.TestCase):
         txt_single = sb_opt.format_rift_checklist(res_single)
         self.assertIn("/shnav coords -15 91 94", txt_single)
         self.assertNotIn("SkyHanni /shnavclipboard", txt_single)
+
+    def test_compute_and_format_rift_checklist_with_guides_accessories_and_overrides(self):
+        catalog = self._sample_enigma_catalog()
+        detail = {
+            "rift": {
+                "timecharms": 1,
+                "enigma_souls": 2,
+                "found_souls": ["RIFT_1", "WOODS_FLOWER_POT"],
+                "bought_cloak": True,
+                "motes": 2000,
+                "lifetime_motes": 10000,
+                "visits": 4,
+                "montezuma_cats": 0,
+                "montezuma_unlocked": False,
+                "found_cats": [],
+                "zone_progress": {
+                    "wyld_woods": {"bughunter_step": 3},
+                },
+            }
+        }
+        rift_guide = {
+            "wyld_woods": [
+                {"id": "rift_talk_to_enigma", "name": "Talk to Enigma", "description": "", "wiki": ""},
+                {"id": "rift_bughunter", "name": "Bughunter", "description": "", "wiki": ""},
+                {"id": "rift_dead_cat_1", "name": "Cat 1", "description": "", "wiki": ""},
+                {"id": "rift_reed", "name": "Talk to Reed", "description": "", "wiki": ""},
+                {"id": None, "name": "Enigma Souls", "description": "", "wiki": ""},
+            ],
+            "black_lagoon": [
+                {"id": "rift_accessory_1", "name": "Crux I", "description": "", "wiki": ""},
+                {"id": "rift_accessory_2", "name": "Crux II", "description": "", "wiki": ""},
+                {"id": "rift_accessory_3", "name": "Crux III", "description": "", "wiki": ""},
+            ],
+        }
+        soul_guides = {
+            "tough_bark": {
+                "name": "Tough Bark",
+                "position": "-15:91:94",
+                "location": "Wyld Woods",
+                "guide": "Break the bark near the big tree.",
+            },
+            "tel_kar": {
+                "name": "Tel Kar",
+                "position": "-115:69:61",
+                "location": "Black Lagoon",
+                "guide": "Speak with Tel Kar near the hut.",
+            },
+        }
+        rift_accessories = [
+            {"id": "CRUX_TALISMAN_2", "name": "Crux Talisman", "count": 1, "source": "skyblocker_bag"}
+        ]
+        overrides = {
+            ("guide", "rift_reed"): {"status": "done", "updated_utc": "2026-12-28T00:00:00Z"},
+            ("soul", "next_to_enigma"): {"status": "done", "updated_utc": "2026-12-28T00:00:00Z"},
+            ("soul", "woods_flower_pot"): {"status": "done", "updated_utc": "2026-12-28T00:00:00Z"},
+        }
+
+        res = sb_opt.compute_rift_checklist(
+            detail,
+            catalog,
+            {"-6:60:226"},
+            rift_guide=rift_guide,
+            soul_guides=soul_guides,
+            rift_accessories=rift_accessories,
+            overrides=overrides,
+        )
+        self.assertEqual(res["total_found"], 2)
+        self.assertEqual(res["unresolved_api_souls"], 0)
+        by_area = {a["area"]: a for a in res["areas"]}
+        souls_by_name = {s["name"]: s for s in by_area["Wyld Woods"]["souls"]}
+        self.assertEqual(souls_by_name["Next to Enigma"]["sources"], ["manual"])
+        # API + Skyblocker stay authoritative over manual override
+        self.assertEqual(souls_by_name["Woods Flower Pot"]["sources"], ["api", "skyblocker"])
+        self.assertEqual(souls_by_name["Tough Bark"]["guide"], "Break the bark near the big tree.")
+
+        unfiltered_no_guides = sb_opt.format_rift_checklist(res, show_found=False, show_guides=False)
+        self.assertNotIn("Unmapped API soul IDs", unfiltered_no_guides)
+        self.assertNotIn("Unresolved API souls", unfiltered_no_guides)
+        self.assertNotIn("Break the bark near the big tree.", unfiltered_no_guides)
+        self.assertIn("Wyld Woods [wyld_woods]: 2/5 done", unfiltered_no_guides)
+        self.assertIn("Black Lagoon [black_lagoon]: 2/3 done", unfiltered_no_guides)
+
+        unfiltered_guides = sb_opt.format_rift_checklist(res, show_found=False, show_guides=True)
+        self.assertIn("Tough Bark @ -15:91:94 — Break the bark near the big tree.", unfiltered_guides)
+
+        res_wyld = sb_opt.compute_rift_checklist(
+            detail,
+            catalog,
+            {"-6:60:226"},
+            area="Wyld Woods",
+            rift_guide=rift_guide,
+            soul_guides=soul_guides,
+            rift_accessories=rift_accessories,
+            overrides=overrides,
+        )
+        txt_wyld = sb_opt.format_rift_checklist(res_wyld)
+        self.assertIn("Tough Bark @ -15:91:94 — Break the bark near the big tree.", txt_wyld)
+        self.assertIn("[x] [rift_talk_to_enigma] Talk to Enigma", txt_wyld)
+        self.assertIn("[~] [rift_bughunter] Bughunter (step 3/6)", txt_wyld)
+        self.assertIn("[ ] [rift_dead_cat_1] Cat 1", txt_wyld)
+        self.assertIn("[x] [rift_reed] Talk to Reed (manual)", txt_wyld)
+        self.assertIn("[~] [rift_enigma_souls_wyld_woods] Enigma Souls (2/3 souls)", txt_wyld)
+
+        res_lagoon = sb_opt.compute_rift_checklist(
+            detail,
+            catalog,
+            {"-6:60:226"},
+            area="Black Lagoon",
+            rift_guide=rift_guide,
+            soul_guides=soul_guides,
+            rift_accessories=rift_accessories,
+            overrides=overrides,
+        )
+        txt_lagoon = sb_opt.format_rift_checklist(res_lagoon)
+        self.assertIn("[x] [rift_accessory_1] Crux I", txt_lagoon)
+        self.assertIn("[x] [rift_accessory_2] Crux II", txt_lagoon)
+        self.assertIn("[?] [rift_accessory_3] Crux III", txt_lagoon)
+
+        # When API soul count > total_found, emit clean Unresolved API souls line
+        detail_unresolved = {
+            "rift": {
+                "timecharms": 1,
+                "enigma_souls": 3,
+                "found_souls": ["RIFT_1", "WOODS_FLOWER_POT"],
+            }
+        }
+        res_unres = sb_opt.compute_rift_checklist(
+            detail_unresolved,
+            catalog,
+            set(),
+            overrides=overrides,
+        )
+        self.assertEqual(res_unres["unresolved_api_souls"], 1)
+        txt_unres = sb_opt.format_rift_checklist(res_unres)
+        self.assertIn("Unresolved API souls: 1", txt_unres)
+        self.assertNotIn("Unmapped API soul IDs", txt_unres)
 
 
 class TestOptCli(unittest.TestCase):
@@ -2379,6 +2517,8 @@ class TestOptCli(unittest.TestCase):
             with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path), \
                  mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path), \
                  mock.patch.object(sb_opt.sb_prices, "CACHE_DIR", cache_dir), \
+                 mock.patch.object(sb_opt, "DB_PATH", root / "ledger.db"), \
+                 mock.patch.object(sb_lookup, "WIKI_CACHE_DIR", cache_dir / "wiki"), \
                  mock.patch("urllib.request.urlopen", side_effect=AssertionError("network call not allowed")):
                 buf = io.StringIO()
                 with contextlib.redirect_stdout(buf):
@@ -2493,6 +2633,8 @@ class TestOptCli(unittest.TestCase):
             with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path), \
                  mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path), \
                  mock.patch.object(sb_opt.sb_prices, "CACHE_DIR", cache_dir), \
+                 mock.patch.object(sb_opt, "DB_PATH", root / "ledger.db"), \
+                 mock.patch.object(sb_lookup, "WIKI_CACHE_DIR", cache_dir / "wiki"), \
                  mock.patch("urllib.request.urlopen", side_effect=AssertionError("network call not allowed")):
                 buf_area = io.StringIO()
                 with contextlib.redirect_stdout(buf_area):
@@ -2513,8 +2655,8 @@ class TestOptCli(unittest.TestCase):
                 self.assertEqual(rc_all, 0)
                 out_all = buf_all.getvalue()
                 self.assertIn("Rift Guide Tasks", out_all)
-                self.assertIn("Wyld Woods [wyld_woods]: 1 task", out_all)
-                self.assertIn("Black Lagoon [black_lagoon]: 2 tasks", out_all)
+                self.assertIn("Wyld Woods [wyld_woods]: 0/1 done", out_all)
+                self.assertIn("Black Lagoon [black_lagoon]: 0/2 done", out_all)
                 self.assertNotIn("[b_task_1]", out_all)
 
                 # Degrades gracefully to {} when rift_guide.json is absent/unavailable
@@ -2527,6 +2669,194 @@ class TestOptCli(unittest.TestCase):
                 self.assertIn("Secured Timecharms: TIMECHARM_ALPHA", out_noguide)
                 self.assertNotIn("Rift Guide Tasks", out_noguide)
                 self.assertIn("Tel Kar", out_noguide)
+
+    def test_rift_mark_and_rift_checklist_guides_cli_end_to_end(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "mc_instance"
+            cache_dir = root / "cache"
+            wiki_dir = cache_dir / "wiki"
+            wiki_dir.mkdir(parents=True, exist_ok=True)
+            cfg_path = root / "config.json"
+            detail_path = root / "profile_detail.json"
+            db_path = root / "ledger.db"
+
+            uuid_dashless = "00000000000040008000000000000001"
+            profile_id = "11111111-2222-4333-8444-555555555555"
+
+            sh_enigma = inst / "skyhanni" / "shrepo" / "constants" / "EnigmaSouls.json"
+            sh_enigma.parent.mkdir(parents=True, exist_ok=True)
+            sh_enigma.write_text(
+                json.dumps(
+                    {
+                        "areas": {
+                            "Wyld Woods": [
+                                {"name": "Tough Bark", "position": "-15:91:94"},
+                            ],
+                            "Black Lagoon": [
+                                {"name": "Tel Kar", "position": "-115:69:61"},
+                            ],
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            neu_guide = inst / "skyhanni" / "neurepo" / "constants" / "rift_guide.json"
+            neu_guide.parent.mkdir(parents=True, exist_ok=True)
+            neu_guide.write_text(
+                json.dumps(
+                    {
+                        "wyld_woods": [
+                            {"id": "rift_reed", "name": "Talk to Reed", "description": "", "wiki": ""},
+                        ],
+                        "black_lagoon": [
+                            {"id": "rift_accessory_1", "name": "Crux Talisman I", "description": "", "wiki": ""},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            acc_path = inst / "config" / "skyblocker" / "collected_accessories.json"
+            acc_path.parent.mkdir(parents=True, exist_ok=True)
+            acc_path.write_text(
+                json.dumps({uuid_dashless: {profile_id: [["CRUX_TALISMAN_1"], None]}}),
+                encoding="utf-8",
+            )
+            (cache_dir / "hypixel_items.json").write_text(
+                json.dumps(
+                    {
+                        "fetched_at": time.time(),
+                        "items": [
+                            {
+                                "id": "CRUX_TALISMAN_1",
+                                "name": "Crux Talisman",
+                                "origin": "RIFT",
+                                "category": "ACCESSORY",
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            wiki_html = (
+                "<h2><span class='mw-headline' id='Locations'>Locations</span></h2>"
+                "<table><tr><th>Name</th><th>X</th><th>Y</th><th>Z</th><th>Location</th><th>Description</th></tr>"
+                "<tr><td>Tough Bark</td><td>-15</td><td>91</td><td>94</td><td>Wyld Woods</td><td>Break the bark.</td></tr>"
+                "<tr><td>Tel Kar</td><td>-115</td><td>69</td><td>61</td><td>Black Lagoon</td><td>Talk to Tel Kar.</td></tr>"
+                "</table>"
+            )
+            wiki_page_path = sb_lookup._wiki_cache_path(wiki_dir, "Enigma Souls")
+            wiki_page_path.write_text(
+                json.dumps(
+                    {
+                        "resolved_title": "Enigma Souls",
+                        "page_url": "https://hypixelskyblock.minecraft.wiki/w/Enigma_Souls",
+                        "sections_meta": [],
+                        "fetched_at": time.time(),
+                        "html": wiki_html,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (wiki_dir / "index.json").write_text(
+                json.dumps({"enigma souls": "Enigma Souls"}), encoding="utf-8"
+            )
+
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "ign": "TestPlayer",
+                        "uuid": uuid_dashless,
+                        "profile_id": profile_id,
+                        "profile_name": "Banana",
+                        "mc_instance_dir": str(inst),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            detail_path.write_text(
+                json.dumps(
+                    {
+                        "meta": {
+                            "uuid": uuid_dashless,
+                            "profile_id": profile_id,
+                            "profile_name": "Banana",
+                        },
+                        "rift": {
+                            "timecharms": 1,
+                            "enigma_souls": 0,
+                            "found_souls": [],
+                            "bought_cloak": False,
+                            "motes": 100,
+                            "lifetime_motes": 200,
+                            "visits": 1,
+                            "montezuma_cats": 0,
+                            "montezuma_unlocked": False,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path), \
+                 mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path), \
+                 mock.patch.object(sb_opt.sb_prices, "CACHE_DIR", cache_dir), \
+                 mock.patch.object(sb_opt, "DB_PATH", db_path), \
+                 mock.patch.object(sb_lookup, "WIKI_CACHE_DIR", wiki_dir), \
+                 mock.patch("urllib.request.urlopen", side_effect=AssertionError("network call not allowed")):
+                buf1 = io.StringIO()
+                with contextlib.redirect_stdout(buf1):
+                    rc1 = sb_opt.main(["rift-mark", "done", "rift_reed"])
+                self.assertEqual(rc1, 0)
+
+                buf2 = io.StringIO()
+                with contextlib.redirect_stdout(buf2):
+                    rc2 = sb_opt.main(["rift-mark", "done", "Tough Bark", "--kind", "soul"])
+                self.assertEqual(rc2, 0)
+
+                buf_lagoon = io.StringIO()
+                with contextlib.redirect_stdout(buf_lagoon):
+                    rc_lag = sb_opt.main(["rift-checklist", "--area", "Black Lagoon", "--guides"])
+                self.assertEqual(rc_lag, 0)
+                out_lag = buf_lagoon.getvalue()
+                self.assertIn("Tel Kar @ -115:69:61 — Talk to Tel Kar.", out_lag)
+                self.assertIn("[x] [rift_accessory_1] Crux Talisman I", out_lag)
+
+                # Multi-word auto-detection without --kind and numeric coord auto-detection
+                buf_auto = io.StringIO()
+                with contextlib.redirect_stdout(buf_auto):
+                    rc_auto = sb_opt.main(["rift-mark", "done", "Tel", "Kar"])
+                self.assertEqual(rc_auto, 0)
+                buf_coord = io.StringIO()
+                with contextlib.redirect_stdout(buf_coord):
+                    rc_coord = sb_opt.main(["rift-mark", "done", "-115:69:61"])
+                self.assertEqual(rc_coord, 0)
+
+                buf_wyld = io.StringIO()
+                with contextlib.redirect_stdout(buf_wyld):
+                    rc_wyld = sb_opt.main(["rift-checklist", "--area", "Wyld Woods", "--show-found"])
+                self.assertEqual(rc_wyld, 0)
+                out_wyld = buf_wyld.getvalue()
+                self.assertIn("[x] Tough Bark @ -15:91:94 (manual)", out_wyld)
+                self.assertIn("[x] [rift_reed] Talk to Reed (manual)", out_wyld)
+
+                buf3 = io.StringIO()
+                with contextlib.redirect_stdout(buf3):
+                    rc3 = sb_opt.main(["rift-mark", "clear", "rift_reed"])
+                self.assertEqual(rc3, 0)
+
+                conn = sb_ledger.init_db(db_path)
+                try:
+                    ov = sb_ledger.get_rift_overrides(conn, "Banana")
+                finally:
+                    conn.close()
+                self.assertNotIn(("guide", "rift_reed"), ov)
+                self.assertIn(("soul", "tough_bark"), ov)
+                self.assertIn(("soul", "tel_kar"), ov)
+                self.assertIn(("soul", "-115:69:61"), ov)
 
     def test_api_dependent_subcommands_fail_cleanly_when_detail_missing(self):
         with tempfile.TemporaryDirectory() as tmp:

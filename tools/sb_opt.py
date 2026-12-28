@@ -18,9 +18,14 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import mc_local  # noqa: E402
+import sb_ledger  # noqa: E402
+import sb_lookup  # noqa: E402
 import sb_prices  # noqa: E402
 from sb_prices import attribute_level_from_syphoned  # noqa: E402
+import sb_rift_state  # noqa: E402
 import sb_sync  # noqa: E402
+
+DB_PATH = sb_ledger.DEFAULT_DB_PATH
 
 HUNTING_REQ_BY_RARITY: dict[str, int] = {
     "COMMON": 0,
@@ -1621,6 +1626,50 @@ def read_skyblocker_enigma_souls(
     return coords
 
 
+_RIFT_STATUS_MARKERS: dict[str, str] = {
+    "done": "[x]",
+    "in_progress": "[~]",
+    "todo": "[ ]",
+    "unknown": "[?]",
+}
+
+_NUMERIC_COORD_PART_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+
+
+def _parse_numeric_coord(raw: object) -> str | None:
+    parts = [p.strip() for p in re.split(r"[,:]", str(raw or "")) if p.strip()]
+    if len(parts) != 3:
+        return None
+    if not all(_NUMERIC_COORD_PART_RE.match(p) for p in parts):
+        return None
+    return ":".join(parts)
+
+
+def _is_soul_override_done(overrides: dict | None, name: str, pos: str) -> bool:
+    if not isinstance(overrides, dict):
+        return False
+    candidates: list[tuple[str, str]] = []
+    norm_name = sb_rift_state.normalize_soul_key(name)
+    if norm_name:
+        candidates.append(("soul", norm_name))
+    norm_pos = _normalize_enigma_coord(pos)
+    if norm_pos:
+        candidates.append(("soul", norm_pos))
+    raw_name = str(name or "").strip()
+    if raw_name:
+        candidates.append(("soul", raw_name))
+        candidates.append(("soul", raw_name.lower()))
+    for key in candidates:
+        entry = overrides.get(key)
+        if isinstance(entry, dict):
+            if str(entry.get("status") or "").strip().lower() == "done":
+                return True
+        elif isinstance(entry, str):
+            if entry.strip().lower() == "done":
+                return True
+    return False
+
+
 def compute_rift_checklist(
     detail: dict | None,
     enigma_catalog: dict,
@@ -1628,8 +1677,11 @@ def compute_rift_checklist(
     *,
     area: str | None = None,
     rift_guide: dict | None = None,
+    soul_guides: dict[str, dict] | None = None,
+    rift_accessories: list[dict] | None = None,
+    overrides: dict | None = None,
 ) -> dict:
-    """Merge Hypixel API Rift state, Enigma Soul coords, and NEU Rift Guide tasks."""
+    """Merge Hypixel API Rift state, Enigma Soul coords, Wiki guides, and Rift Guide tasks."""
     api_loaded = isinstance(detail, dict) and isinstance(detail.get("rift"), dict)
     rift = (detail.get("rift") if api_loaded else {}) or {}
 
@@ -1670,6 +1722,7 @@ def compute_rift_checklist(
     total_found = 0
     filtered_souls = 0
     filtered_found = 0
+    all_areas_out: list[dict] = []
     areas_out: list[dict] = []
 
     for area_name, soul_entries in areas_raw.items():
@@ -1692,12 +1745,26 @@ def compute_rift_checklist(
             if api_raw is not None:
                 matched_api_raw.add(api_raw)
             matched_skyblocker = pos in norm_coords
-            is_found = matched_api or matched_skyblocker
+            matched_manual = _is_soul_override_done(overrides, name, pos)
+            is_found = matched_api or matched_skyblocker or matched_manual
             sources = [
                 src
                 for src, ok in (("api", matched_api), ("skyblocker", matched_skyblocker))
                 if ok
             ]
+            if not sources and matched_manual:
+                sources = ["manual"]
+
+            guide_entry = (
+                soul_guides.get(sb_rift_state.normalize_soul_key(name))
+                if isinstance(soul_guides, dict)
+                else None
+            )
+            guide_text = (
+                str(guide_entry.get("guide") or "").strip()
+                if isinstance(guide_entry, dict)
+                else ""
+            )
 
             soul_rec = {
                 "name": name,
@@ -1705,7 +1772,9 @@ def compute_rift_checklist(
                 "found": is_found,
                 "matched_api": matched_api,
                 "matched_skyblocker": matched_skyblocker,
+                "matched_manual": bool(matched_manual and not (matched_api or matched_skyblocker)),
                 "sources": sources,
+                "guide": guide_text,
             }
             souls.append(soul_rec)
             total_souls += 1
@@ -1715,63 +1784,44 @@ def compute_rift_checklist(
             else:
                 missing_list.append(soul_rec)
 
+        area_rec = {
+            "area": area_str,
+            "total": len(souls),
+            "found_count": len(found_list),
+            "missing_count": len(missing_list),
+            "found_souls": found_list,
+            "missing_souls": missing_list,
+            "souls": souls,
+        }
+        all_areas_out.append(area_rec)
+
         if _zone_matches(area_needle, area_str):
             filtered_souls += len(souls)
             filtered_found += len(found_list)
-            areas_out.append(
-                {
-                    "area": area_str,
-                    "total": len(souls),
-                    "found_count": len(found_list),
-                    "missing_count": len(missing_list),
-                    "found_souls": found_list,
-                    "missing_souls": missing_list,
-                    "souls": souls,
-                }
-            )
+            areas_out.append(area_rec)
 
-    guide_zones: list[dict] = []
-    if isinstance(rift_guide, dict):
-        for raw_zone, raw_tasks in rift_guide.items():
-            zone_key = str(raw_zone or "").strip()
-            if not zone_key or not isinstance(raw_tasks, list):
-                continue
-            display_zone = zone_key.replace("_", " ").strip().title()
-            if not _zone_matches(area_needle, zone_key) and not _zone_matches(
-                area_needle, display_zone
-            ):
-                continue
-            tasks_out: list[dict] = []
-            for task in raw_tasks:
-                if not isinstance(task, dict):
-                    continue
-                task_id = str(task.get("id") or "").strip()
-                task_name = str(task.get("name") or "").strip()
-                if not task_id and not task_name:
-                    continue
-                tasks_out.append(
-                    {
-                        "id": task_id,
-                        "name": task_name,
-                        "description": str(task.get("description") or "").strip(),
-                        "wiki": str(task.get("wiki") or "").strip(),
-                    }
-                )
-            if tasks_out:
-                guide_zones.append(
-                    {
-                        "zone": zone_key,
-                        "display_zone": display_zone,
-                        "tasks": tasks_out,
-                    }
-                )
+    evaluated_zones = sb_rift_state.evaluate_rift_guide(
+        detail,
+        rift_guide,
+        enigma_areas=all_areas_out,
+        rift_accessories=rift_accessories,
+        overrides=overrides,
+    )
+    guide_zones = [
+        z
+        for z in evaluated_zones
+        if _zone_matches(area_needle, str(z.get("zone") or ""))
+        or _zone_matches(area_needle, str(z.get("display_zone") or ""))
+    ]
 
+    api_enigma_souls = int(rift.get("enigma_souls") or len(found_souls_api))
+    unresolved_api_souls = max(0, api_enigma_souls - total_found)
     unmatched_api_souls = [s for s in found_souls_api if s not in matched_api_raw]
     return {
         "api_loaded": api_loaded,
         "timecharms": int(rift.get("timecharms") or 0),
         "secured_trophies": secured_trophies,
-        "api_enigma_souls": int(rift.get("enigma_souls") or len(found_souls_api)),
+        "api_enigma_souls": api_enigma_souls,
         "bought_cloak": bool(rift.get("bought_cloak", False)),
         "motes": int(rift.get("motes") or 0),
         "lifetime_motes": int(rift.get("lifetime_motes") or 0),
@@ -1788,11 +1838,14 @@ def compute_rift_checklist(
         "areas": areas_out,
         "guide_zones": guide_zones,
         "unmatched_api_souls": unmatched_api_souls,
+        "unresolved_api_souls": unresolved_api_souls,
         "catalog_empty": not bool(areas_raw),
     }
 
 
-def format_rift_checklist(result: dict, show_found: bool = False) -> str:
+def format_rift_checklist(
+    result: dict, show_found: bool = False, show_guides: bool = False
+) -> str:
     """Format compute_rift_checklist output as a scannable CLI checklist."""
     header = (
         f"Rift Enigma Soul Checklist (found: {result['total_found']}/{result['total_souls']}, "
@@ -1828,9 +1881,20 @@ def format_rift_checklist(result: dict, show_found: bool = False) -> str:
             f"Secured Timecharms: {', '.join(str(t) for t in secured_trophies)}"
         )
 
-    unmatched = result.get("unmatched_api_souls") or []
-    if unmatched:
-        lines.append(f"Unmapped API soul IDs: {', '.join(unmatched)}")
+    unresolved = result.get("unresolved_api_souls")
+    if unresolved is None:
+        unresolved = max(
+            0, int(result.get("api_enigma_souls") or 0) - int(result.get("total_found") or 0)
+        )
+    if unresolved > 0:
+        lines.append(
+            f"Unresolved API souls: {unresolved} "
+            f"(API={result.get('api_enigma_souls', 0)}, Mapped={result.get('total_found', 0)} — "
+            "open /riftguide -> Enigma Souls in-game or run 'sb_opt.py rift-mark done <soul_name> --kind soul')"
+        )
+
+    has_area_filter = bool(str(result.get("area_filter") or "").strip())
+    include_guides = has_area_filter or bool(show_guides)
 
     areas = result.get("areas") or []
     if result.get("catalog_empty"):
@@ -1848,7 +1912,11 @@ def format_rift_checklist(result: dict, show_found: bool = False) -> str:
                 f"  {area_entry['area']} ({area_entry['found_count']}/{area_entry['total']}){status}:"
             )
             for soul in area_entry["missing_souls"]:
-                lines.append(f"    [ ] {soul['name']} @ {soul['position']}")
+                line = f"    [ ] {soul['name']} @ {soul['position']}"
+                guide_text = str(soul.get("guide") or "").strip()
+                if include_guides and guide_text:
+                    line += f" — {guide_text}"
+                lines.append(line)
             if show_found:
                 for soul in area_entry["found_souls"]:
                     src_str = ", ".join(soul["sources"])
@@ -1861,7 +1929,6 @@ def format_rift_checklist(result: dict, show_found: bool = False) -> str:
                     f"({hidden_found} found souls hidden; pass --show-found to show)"
                 )
 
-    has_area_filter = bool(str(result.get("area_filter") or "").strip())
     if has_area_filter and areas:
         missing_coords = [
             pos
@@ -1893,14 +1960,24 @@ def format_rift_checklist(result: dict, show_found: bool = False) -> str:
                 for task in tasks:
                     tid = task.get("id") or ""
                     tname = task.get("name") or ""
-                    if tid and tname:
-                        lines.append(f"    [{tid}] {tname}")
-                    elif tid:
-                        lines.append(f"    [{tid}]")
-                    else:
-                        lines.append(f"    {tname}")
+                    status = str(task.get("status") or "").strip().lower()
+                    marker = _RIFT_STATUS_MARKERS.get(status, "")
+                    parts = [p for p in (marker, f"[{tid}]" if tid else "", tname) if p]
+                    line = "    " + " ".join(parts)
+                    if str(task.get("evidence") or "").strip().lower() == "manual":
+                        line += " (manual)"
+                    note = str(task.get("note") or "").strip()
+                    if note:
+                        line += f" ({note})"
+                    lines.append(line)
             else:
-                lines.append(f"  {display_zone} [{zone_key}]: {len(tasks)} {task_word}")
+                if "done_count" in z:
+                    total_cnt = int(z.get("total", len(tasks)))
+                    lines.append(
+                        f"  {display_zone} [{zone_key}]: {int(z['done_count'])}/{total_cnt} done"
+                    )
+                else:
+                    lines.append(f"  {display_zone} [{zone_key}]: {len(tasks)} {task_word}")
 
     return "\n".join(lines)
 
@@ -2496,6 +2573,33 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also list already-found Enigma Souls",
     )
+    p_rift.add_argument(
+        "--guides",
+        action="store_true",
+        help="Show Official Wiki obtain guides for missing Enigma Souls",
+    )
+
+    p_mark = sub.add_parser(
+        "rift-mark",
+        parents=[common],
+        help="Manually mark or clear a Rift Guide task or Enigma Soul override in SQLite",
+    )
+    p_mark.add_argument(
+        "action",
+        choices=("done", "clear"),
+        help="Mark item done or clear its manual override",
+    )
+    p_mark.add_argument(
+        "item_id",
+        nargs="+",
+        help="Rift Guide task ID (e.g. rift_reed) or Enigma Soul name/coord (e.g. Tough Bark)",
+    )
+    p_mark.add_argument(
+        "--kind",
+        choices=("auto", "guide", "soul"),
+        default="auto",
+        help="Override kind (default: auto-detect guide vs soul)",
+    )
 
     p_attr = sub.add_parser(
         "cheapest-attributes",
@@ -2529,21 +2633,126 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_rift_mark_target(
+    raw_id: str,
+    kind_arg: str,
+    *,
+    instance_dir: Path | None,
+) -> tuple[str, str]:
+    cleaned = " ".join(str(raw_id or "").split()).strip()
+    coord = _parse_numeric_coord(cleaned)
+    if kind_arg == "guide":
+        return "guide", cleaned
+    if kind_arg == "soul":
+        if coord is not None:
+            return "soul", coord
+        return "soul", sb_rift_state.normalize_soul_key(cleaned) or cleaned
+
+    # Auto-detect kind: numeric coord -> soul; rift_* or known local rift_guide ID -> guide; else soul.
+    if coord is not None:
+        return "soul", coord
+    if cleaned.startswith("rift_"):
+        return "guide", cleaned
+    local_guide_paths: list[Path] = []
+    if instance_dir is not None:
+        local_guide_paths.append(
+            Path(instance_dir) / "skyhanni" / "neurepo" / "constants" / "rift_guide.json"
+        )
+    local_guide_paths.append(Path(sb_prices.CACHE_DIR) / "neu_rift_guide.json")
+    rift_guide: dict = {}
+    for gpath in local_guide_paths:
+        data = sb_prices._read_json_safe(gpath)
+        if isinstance(data, dict):
+            rift_guide = data
+            break
+    if rift_guide:
+        known_guide_ids: set[str] = set()
+        for zone_key, tasks in rift_guide.items():
+            if not isinstance(tasks, list):
+                continue
+            for task in tasks:
+                if not isinstance(task, dict):
+                    continue
+                known_guide_ids.add(sb_rift_state.canonical_guide_task_id(str(zone_key), task))
+                raw_tid = str(task.get("id") or "").strip()
+                if raw_tid:
+                    known_guide_ids.add(raw_tid)
+        if cleaned in known_guide_ids:
+            return "guide", cleaned
+    return "soul", sb_rift_state.normalize_soul_key(cleaned) or cleaned
+
+
+def _prepare_rift_mark_argv(raw_argv: list[str]) -> list[str]:
+    """Allow negative x:y:z Enigma Soul coords (e.g. -115:69:61) without requiring '--'."""
+    if not raw_argv or "--" in raw_argv or "-h" in raw_argv or "--help" in raw_argv:
+        return raw_argv
+    # Only rewrite when 'rift-mark' is the subcommand and a negative coord token is present.
+    try:
+        idx = raw_argv.index("rift-mark")
+    except ValueError:
+        return raw_argv
+    tail = raw_argv[idx + 1 :]
+    if not any(tok.startswith("-") and _parse_numeric_coord(tok) is not None for tok in tail):
+        return raw_argv
+
+    opts: list[str] = []
+    pos: list[str] = []
+    i = 0
+    while i < len(tail):
+        tok = tail[i]
+        if tok == "--kind":
+            opts.append(tok)
+            if i + 1 < len(tail):
+                opts.append(tail[i + 1])
+                i += 2
+                continue
+        elif tok.startswith("-") and _parse_numeric_coord(tok) is None:
+            opts.append(tok)
+        else:
+            pos.append(tok)
+        i += 1
+    return raw_argv[: idx + 1] + opts + ["--"] + pos
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
-    args = parser.parse_args(argv)
+    raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
+    args = parser.parse_args(_prepare_rift_mark_argv(raw_argv))
     refresh = bool(getattr(args, "refresh", False))
-    need_prices = args.command != "rift-checklist"
+    need_prices = args.command not in ("rift-checklist", "rift-mark")
 
     detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
         refresh=refresh, need_prices=need_prices
     )
-    if detail is None and args.command not in ("rift-checklist", "cheapest-attributes"):
+    if detail is None and args.command not in ("rift-checklist", "rift-mark", "cheapest-attributes"):
         print(
             f"Missing {sb_sync.DETAIL_PATH}. Run tools/sb_sync.py first to sync profile data.",
             file=sys.stderr,
         )
         return 1
+
+    if args.command == "rift-mark":
+        raw_id = " ".join(args.item_id).strip()
+        if not raw_id:
+            print("Item ID or soul name must not be empty.", file=sys.stderr)
+            return 1
+        _, profile_name = _extract_identity(detail, cfg)
+        profile_name = profile_name or "Banana"
+        kind, canonical_id = _resolve_rift_mark_target(
+            raw_id, args.kind, instance_dir=instance_dir
+        )
+        conn = sb_ledger.init_db(DB_PATH)
+        try:
+            if args.action == "done":
+                sb_ledger.set_rift_override(conn, profile_name, kind, canonical_id, status="done")
+                print(f"Marked {kind} '{canonical_id}' as done for profile {profile_name}.")
+            else:
+                removed = sb_ledger.clear_rift_override(conn, profile_name, kind, canonical_id)
+                state_msg = "removed" if removed else "not found"
+                print(f"Cleared {kind} override '{canonical_id}' for profile {profile_name} ({state_msg}).")
+        finally:
+            conn.close()
+        return 0
 
     if args.command == "cheapest-attributes":
         if detail is None and need_prices:
@@ -2581,16 +2790,52 @@ def main(argv: list[str] | None = None) -> int:
             rift_guide = {}
         if not isinstance(rift_guide, dict):
             rift_guide = {}
-        _, profile_name = _extract_identity(detail, cfg)
+        uuid, profile_name = _extract_identity(detail, cfg)
+        profile_name = profile_name or "Banana"
+        profile_id = str(
+            ((detail or {}).get("meta") or {}).get("profile_id")
+            or cfg.get("profile_id")
+            or ""
+        ).strip()
         skyblocker_coords = read_skyblocker_enigma_souls(instance_dir, profile_name)
+        skyblocker_accessories = (
+            mc_local.read_skyblocker_accessories(instance_dir, uuid, profile_id)
+            if instance_dir is not None and uuid and profile_id
+            else {}
+        )
+        hypixel_items = sb_rift_state.load_cached_hypixel_items_readonly(
+            cache_dir=sb_prices.CACHE_DIR
+        )
+        rift_accessories = sb_rift_state.extract_rift_accessories(
+            detail, skyblocker_accessories, hypixel_items
+        )
+        overrides: dict[tuple[str, str], dict] = {}
+        if Path(DB_PATH).is_file():
+            conn = sb_ledger.init_db(DB_PATH)
+            try:
+                overrides = sb_ledger.get_rift_overrides(conn, profile_name)
+            finally:
+                conn.close()
+        soul_guides = sb_rift_state.load_enigma_soul_guides(
+            cache_dir=sb_lookup.WIKI_CACHE_DIR,
+            refresh=refresh,
+            allow_network=bool(args.guides or refresh),
+        )
         res = compute_rift_checklist(
             detail,
             enigma_catalog,
             skyblocker_coords,
             area=args.area,
             rift_guide=rift_guide,
+            soul_guides=soul_guides,
+            rift_accessories=rift_accessories,
+            overrides=overrides,
         )
-        print(format_rift_checklist(res, show_found=args.show_found))
+        print(
+            format_rift_checklist(
+                res, show_found=args.show_found, show_guides=args.guides
+            )
+        )
         return 0
 
     if args.command == "missing-mp":

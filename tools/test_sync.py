@@ -21,6 +21,7 @@ sys.path.insert(0, str(TOOLS_DIR))
 
 import nbt_parser  # noqa: E402
 import sb_inspect  # noqa: E402
+import sb_prices  # noqa: E402
 import sb_sync  # noqa: E402
 
 
@@ -765,6 +766,135 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
         out_leg = buf_leg.getvalue()
         self.assertIn("=== Rift ===", out_leg)
         self.assertIn("wyld_woods", out_leg)
+
+    def test_show_rift_merges_non_duplicate_skyblocker_accessories_and_degrades_cleanly(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "mc_instance"
+            cache_dir = root / "cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            cfg_path = root / "config.json"
+
+            uuid_dashless = "00000000000040008000000000000001"
+            profile_id = "11111111-2222-4333-8444-555555555555"
+
+            acc_path = inst / "config" / "skyblocker" / "collected_accessories.json"
+            acc_path.parent.mkdir(parents=True, exist_ok=True)
+            acc_path.write_text(
+                json.dumps(
+                    {
+                        uuid_dashless: {
+                            profile_id: [
+                                ["CRUX_TALISMAN_1", "RIFT_PRISM", "ALREADY_IN_INV_ACC"],
+                                None,
+                            ]
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            items_path = cache_dir / "hypixel_items.json"
+            items_path.write_text(
+                json.dumps(
+                    {
+                        "fetched_at": 9999999999.0,
+                        "items": [
+                            {
+                                "id": "CRUX_TALISMAN_1",
+                                "name": "Crux Talisman",
+                                "origin": "RIFT",
+                                "category": "ACCESSORY",
+                            },
+                            {
+                                "id": "RIFT_PRISM",
+                                "name": "Rift Prism",
+                                "origin": "RIFT",
+                                "category": "ACCESSORY",
+                                "rift_transferrable": True,
+                            },
+                            {
+                                "id": "ALREADY_IN_INV_ACC",
+                                "name": "Already Inv Accessory",
+                                "origin": "RIFT",
+                                "category": "ACCESSORY",
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "ign": "TestPlayer",
+                        "uuid": uuid_dashless,
+                        "profile_id": profile_id,
+                        "profile_name": "Banana",
+                        "mc_instance_dir": str(inst),
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            detail = {
+                "meta": {"uuid": uuid_dashless, "profile_id": profile_id, "profile_name": "Banana"},
+                "rift": {
+                    "timecharms": 1,
+                    "enigma_souls": 0,
+                    "motes": 100,
+                    "lifetime_motes": 100,
+                    "visits": 1,
+                    "montezuma_cats": 0,
+                    "montezuma_unlocked": False,
+                    "equipment": [],
+                    "armor": [],
+                    "inventory": [
+                        {"name": "Already Inv Accessory", "id": "ALREADY_IN_INV_ACC", "count": 1}
+                    ],
+                    "ender_chest": [],
+                    "accessories": [],
+                },
+                "combat": {"slayers": {"vampire": {"level": 0, "xp": 0}}},
+            }
+
+            with mock.patch.object(sb_inspect, "CONFIG_PATH", cfg_path), \
+                 mock.patch.object(sb_prices, "CACHE_DIR", cache_dir), \
+                 mock.patch("urllib.request.urlopen", side_effect=AssertionError("network call not allowed")):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    sb_inspect.show_rift(detail, None)
+                out = buf.getvalue()
+                self.assertIn("=== Rift Inventory (2) ===", out)
+                self.assertIn("Crux Talisman (CRUX_TALISMAN_1)", out)
+                self.assertNotIn("RIFT_PRISM", out)
+                self.assertEqual(out.count("ALREADY_IN_INV_ACC"), 1)
+
+                buf_flt = io.StringIO()
+                with contextlib.redirect_stdout(buf_flt):
+                    sb_inspect.show_rift(detail, "crux")
+                out_flt = buf_flt.getvalue()
+                self.assertIn("=== Rift Inventory (1) ===", out_flt)
+                self.assertIn("CRUX_TALISMAN_1", out_flt)
+                self.assertNotIn("ALREADY_IN_INV_ACC", out_flt)
+
+                # Degrade cleanly when hypixel_items.json is missing
+                items_path.unlink()
+                buf_noitems = io.StringIO()
+                with contextlib.redirect_stdout(buf_noitems):
+                    sb_inspect.show_rift(detail, None)
+                self.assertIn("=== Rift Inventory (1) ===", buf_noitems.getvalue())
+
+                # Degrade cleanly when mc_instance_dir is missing
+                cfg_path.write_text(
+                    json.dumps({"uuid": uuid_dashless, "profile_id": profile_id}),
+                    encoding="utf-8",
+                )
+                buf_noinst = io.StringIO()
+                with contextlib.redirect_stdout(buf_noinst):
+                    sb_inspect.show_rift(detail, None)
+                self.assertIn("=== Rift Inventory (1) ===", buf_noinst.getvalue())
 
 
 if __name__ == "__main__":
