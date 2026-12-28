@@ -18,7 +18,12 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import mc_local  # noqa: E402
-from sb_constants import HUNTING_REQ_BY_RARITY, MP_BY_RARITY  # noqa: E402
+from sb_constants import (  # noqa: E402
+    HUNTING_REQ_BY_RARITY,
+    IGNORED_ADMIN_ACCESSORIES,
+    LEGACY_GENERATOR_TYPES,
+    MP_BY_RARITY,
+)
 import sb_ledger  # noqa: E402
 import sb_lookup  # noqa: E402
 import sb_prices  # noqa: E402
@@ -52,14 +57,18 @@ def _parse_coins(raw: str) -> float:
     return val * mult
 
 
-def accessory_mp(item_id: str, rarity: str, recomb: int = 0) -> int:
-    """Return official Accessory Power (MP) for an accessory given rarity, recomb count, and Hegemony."""
+def accessory_mp(
+    item_id: str, rarity: str, recomb: int = 0, *, abiphone_contacts: int = 0
+) -> int:
+    """Return official Accessory Power (MP) for an accessory given rarity, recomb, Hegemony, and Abicase."""
     tier = (rarity or "COMMON").upper()
     if recomb >= 1:
         tier = RARITY_UPGRADE.get(tier, tier)
     mp = MP_BY_RARITY.get(tier, 0)
     if item_id == "HEGEMONY_ARTIFACT":
         mp *= 2
+    elif item_id == "ABICASE":
+        mp += min(max(0, int(abiphone_contacts or 0)), 85) // 2
     return mp
 
 
@@ -523,7 +532,10 @@ def compute_missing_mp(
     catalog: dict | None = None,
 ) -> dict:
     """Rank missing accessories by coins/MP using live AH supply, unlocked Bazaar craft, and requirement gating."""
-    ignored = set(str(x) for x in (neu_misc.get("ignored_talisman") or []))
+    ignored = set(str(x) for x in (neu_misc.get("ignored_talisman") or [])) | set(
+        IGNORED_ADMIN_ACCESSORIES
+    )
+    abiphone_contacts = int((detail.get("misc") or {}).get("abiphone_contacts") or 0)
     accessories = {
         item_id: item
         for item_id, item in items_by_id.items()
@@ -556,7 +568,9 @@ def compute_missing_mp(
         if item_id in accessories:
             tier = str(accessories[item_id].get("tier") or "COMMON").upper()
             recomb = int(owned_item.get("recomb", 0) or 0)
-            mp = accessory_mp(item_id, tier, recomb=recomb)
+            mp = accessory_mp(
+                item_id, tier, recomb=recomb, abiphone_contacts=abiphone_contacts
+            )
             fam = family_of.get(item_id, item_id)
             prev_mp, _ = family_best.get(fam, (-1, ""))
             if mp > prev_mp:
@@ -574,7 +588,9 @@ def compute_missing_mp(
         fam = family_of.get(item_id, item_id)
         owned_mp, upgrade_from = family_best.get(fam, (0, None))
         tier = str(item.get("tier") or "COMMON").upper()
-        target_mp = accessory_mp(item_id, tier, recomb=0)
+        target_mp = accessory_mp(
+            item_id, tier, recomb=0, abiphone_contacts=abiphone_contacts
+        )
         delta_mp = target_mp - owned_mp
         if target_mp <= 0 or delta_mp <= 0:
             continue
@@ -720,6 +736,7 @@ def compute_missing_mp(
     return {
         "owned_count": len(owned_ids),
         "current_mp": current_mp,
+        "abiphone_contacts": abiphone_contacts,
         "collections_enabled": collections_enabled,
         "buyable": buyable,
         "locked": locked_all if include_locked else [],
@@ -1175,6 +1192,8 @@ def compute_cheapest_minions(
     minions_catalog = (catalog or {}).get("minions") or {}
     chains: list[list[dict]] = []
     for cat_key in sorted(minions_catalog):
+        if cat_key in LEGACY_GENERATOR_TYPES:
+            continue
         tiers_map = minions_catalog.get(cat_key)
         if not isinstance(tiers_map, dict) or not tiers_map:
             continue

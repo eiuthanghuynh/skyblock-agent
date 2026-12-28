@@ -4,12 +4,14 @@
 import base64
 import gzip
 import json
+import os
 import struct
 import sys
 import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest import mock
 
 if sys.stdout is not None and hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -691,6 +693,196 @@ class TestLiveAhAndCatalog(unittest.TestCase):
         self.assertAlmostEqual(prices.sell_price("ITEM_5M")[0], 4_900_000.0)
         self.assertAlmostEqual(prices.sell_price("ITEM_50M")[0], 48_500_000.0)
         self.assertAlmostEqual(prices.sell_price("ITEM_200M")[0], 193_000_000.0)
+
+    def test_catalog_schema_v3_and_fingerprint_detects_inplace_file_mtime(self):
+        self.assertEqual(sb_prices.CATALOG_SCHEMA_VERSION, 3)
+        items_dir = self.instance_dir / "skyhanni" / "neurepo" / "items"
+        items_dir.mkdir(parents=True, exist_ok=True)
+        target_file = items_dir / "TEST_ITEM.json"
+        target_file.write_text(
+            json.dumps({"internalname": "TEST_ITEM", "displayname": "§fTest"}),
+            encoding="utf-8",
+        )
+        fp1 = sb_prices._items_dir_fingerprint(items_dir)
+        self.assertIn("max_file_mtime_ns", fp1)
+
+        # Seed a stale v2 cache with identical fingerprint -> must invalidate
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        (self.cache_dir / "opt_catalog.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 2,
+                    "fingerprint": fp1,
+                    "source": "neurepo",
+                    "forge": [],
+                    "minions": {"FISHING_GENERATOR": {1: {"id": "FISHING_GENERATOR_1", "name": "Fishing I", "tier": 1, "inputs": [("RAW_FISH", 64)], "requires_prev": None}}},
+                    "crafting": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        cat1 = sb_prices.load_recipe_catalog(self.instance_dir, cache_dir=self.cache_dir)
+        self.assertNotIn("FISHING_GENERATOR", cat1["minions"])
+
+        # Simulate NTFS in-place edit: advance file mtime while preserving dir mtime
+        dir_stat = items_dir.stat()
+        old_file_ns = target_file.stat().st_mtime_ns
+        new_file_ns = old_file_ns + 5_000_000_000
+        os.utime(target_file, ns=(new_file_ns, new_file_ns))
+        os.utime(items_dir, ns=(dir_stat.st_atime_ns, dir_stat.st_mtime_ns))
+
+        fp2 = sb_prices._items_dir_fingerprint(items_dir)
+        self.assertEqual(fp2["file_count"], fp1["file_count"])
+        self.assertGreater(fp2["max_file_mtime_ns"], fp1["max_file_mtime_ns"])
+        self.assertNotEqual(fp2, fp1)
+
+        with mock.patch.object(
+            sb_prices, "_compile_recipe_catalog", wraps=sb_prices._compile_recipe_catalog
+        ) as m_compile:
+            sb_prices.load_recipe_catalog(self.instance_dir, cache_dir=self.cache_dir)
+            m_compile.assert_called_once()
+
+    def test_compile_catalog_excludes_legacy_parses_npc_shop_t12_copper_fallback_and_forge_hotm(self):
+        items_dir = self.instance_dir / "skyhanni" / "neurepo" / "items"
+        items_dir.mkdir(parents=True, exist_ok=True)
+
+        # H2: Legacy Fishing Minion must be excluded
+        (items_dir / "FISHING_GENERATOR_1.json").write_text(
+            json.dumps(
+                {
+                    "internalname": "FISHING_GENERATOR_1",
+                    "displayname": "§9Fishing Minion I",
+                    "recipe": {"A1": "RAW_FISH:10", "B2": "FISHING_ROD:1"},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # H3: Metadata-only T12 file + NPC shop file (Bulvar + Tony with Pelt)
+        (items_dir / "COAL_GENERATOR_12.json").write_text(
+            json.dumps({"internalname": "COAL_GENERATOR_12", "displayname": "§9Coal Minion XII"}),
+            encoding="utf-8",
+        )
+        (items_dir / "BULVAR_NPC.json").write_text(
+            json.dumps(
+                {
+                    "internalname": "BULVAR_NPC",
+                    "displayname": "§9Bulvar (NPC)",
+                    "recipes": [
+                        {
+                            "type": "npc_shop",
+                            "cost": [
+                                "SKYBLOCK_COIN:2000000",
+                                "ENCHANTED_COAL_BLOCK:16",
+                                "COAL_GENERATOR_11",
+                            ],
+                            "result": "COAL_GENERATOR_12",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (items_dir / "TONY_SHOP_NPC.json").write_text(
+            json.dumps(
+                {
+                    "internalname": "TONY_SHOP_NPC",
+                    "displayname": "§9Tony (NPC)",
+                    "recipes": [
+                        {
+                            "type": "npc_shop",
+                            "cost": [
+                                "SKYBLOCK_PELT:75",
+                                "ENCHANTED_COOKIE:16",
+                                "COCOA_GENERATOR_11",
+                            ],
+                            "result": "COCOA_GENERATOR_12",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        # H3: Also support npc_shop directly inside *_GENERATOR_12.json
+        (items_dir / "DIAMOND_GENERATOR_12.json").write_text(
+            json.dumps(
+                {
+                    "internalname": "DIAMOND_GENERATOR_12",
+                    "displayname": "§9Diamond Minion XII",
+                    "recipes": [
+                        {
+                            "type": "npc_shop",
+                            "cost": [
+                                "SKYBLOCK_COIN:2000000",
+                                "ENCHANTED_DIAMOND_BLOCK:16",
+                                "DIAMOND_GENERATOR_11:1",
+                            ],
+                            "result": "DIAMOND_GENERATOR_12",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # M6: Forge HOTM overrides (missing or stale lore HOTM)
+        (items_dir / "GOLDEN_PLATE.json").write_text(
+            json.dumps(
+                {
+                    "internalname": "GOLDEN_PLATE",
+                    "displayname": "§9Golden Plate",
+                    "recipes": [{"type": "forge", "inputs": ["ENCHANTED_GOLD_BLOCK:2"], "count": 1, "duration": 21600}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (items_dir / "BASE_CAMP_TRAVEL_SCROLL.json").write_text(
+            json.dumps(
+                {
+                    "internalname": "BASE_CAMP_TRAVEL_SCROLL",
+                    "displayname": "§5Travel Scroll to Dwarven Base Camp",
+                    "lore": ["§7Requires HotM 1"],
+                    "recipes": [{"type": "forge", "inputs": ["UMBER_KEY:1"], "count": 1, "duration": 3600}],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        cat = sb_prices.load_recipe_catalog(self.instance_dir, cache_dir=self.cache_dir)
+
+        self.assertNotIn("FISHING_GENERATOR", cat["minions"])
+
+        coal_12 = cat["minions"]["COAL_GENERATOR"][12]
+        self.assertEqual(coal_12["name"], "Coal Minion XII")
+        self.assertEqual(coal_12["requires_prev"], "COAL_GENERATOR_11")
+        self.assertEqual(
+            dict(coal_12["inputs"]),
+            {"SKYBLOCK_COIN": 2_000_000, "ENCHANTED_COAL_BLOCK": 16},
+        )
+
+        dia_12 = cat["minions"]["DIAMOND_GENERATOR"][12]
+        self.assertEqual(dia_12["requires_prev"], "DIAMOND_GENERATOR_11")
+        self.assertEqual(
+            dict(dia_12["inputs"]),
+            {"SKYBLOCK_COIN": 2_000_000, "ENCHANTED_DIAMOND_BLOCK": 16},
+        )
+
+        cocoa_12 = cat["minions"]["COCOA_GENERATOR"][12]
+        self.assertEqual(cocoa_12["requires_prev"], "COCOA_GENERATOR_11")
+        self.assertIn(("SKYBLOCK_PELT", 75), cocoa_12["inputs"])
+
+        # Verified Patch 0.28 fallback for COPPER_GENERATOR_12 when absent
+        copper_12 = cat["minions"]["COPPER_GENERATOR"][12]
+        self.assertEqual(copper_12["id"], "COPPER_GENERATOR_12")
+        self.assertEqual(copper_12["requires_prev"], "COPPER_GENERATOR_11")
+        self.assertEqual(
+            dict(copper_12["inputs"]),
+            {"ENCHANTED_COPPER_BLOCK": 16, "SKYBLOCK_COIN": 2_000_000},
+        )
+
+        forge_by_id = {r["output_id"]: r for r in cat["forge"]}
+        self.assertEqual(forge_by_id["GOLDEN_PLATE"]["hotm_req"], 3)
+        self.assertEqual(forge_by_id["BASE_CAMP_TRAVEL_SCROLL"]["hotm_req"], 7)
 
 
 if __name__ == "__main__":

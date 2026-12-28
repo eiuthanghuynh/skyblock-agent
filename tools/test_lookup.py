@@ -863,6 +863,217 @@ class TestLookup(unittest.TestCase):
         )
         self.assertEqual(wall_report["wiki_cache"]["expired"], ["Old_Page_22222222.json"])
 
+    def test_cmd_item_reads_local_neurepo_before_remote_https(self):
+        items_dir = self.inst / "skyhanni" / "neurepo" / "items"
+        (items_dir / "HYPERION.json").write_text(
+            json.dumps(
+                {
+                    "internalname": "HYPERION",
+                    "displayname": "§6Hyperion",
+                    "lore": ["§7Local NEU Lore Line"],
+                    "recipe": {"B2": "NECRON_BLADE:1"},
+                    "crafttext": "Requires: Catacombs 24",
+                }
+            ),
+            encoding="utf-8",
+        )
+        fake_items_resp = {
+            "items": [
+                {
+                    "id": "HYPERION",
+                    "name": "Hyperion",
+                    "tier": "LEGENDARY",
+                    "category": "SWORD",
+                }
+            ]
+        }
+        buf = io.StringIO()
+        with mock.patch.object(sb_lookup, "load_cached_json", return_value=fake_items_resp), \
+             mock.patch.object(sb_lookup.mc_local, "get_mc_instance_dir", return_value=self.inst), \
+             mock.patch.object(sb_lookup, "fetch_json", side_effect=AssertionError("Should not hit remote NEU_RAW")):
+            with redirect_stdout(buf):
+                sb_lookup.cmd_item(argparse.Namespace(query=["Hyperion"]))
+        out = buf.getvalue()
+        self.assertIn("Local NEU Lore Line", out)
+        self.assertIn("B2=NECRON_BLADE:1", out)
+
+    def test_pet_aliases_displayname_matching_and_wiki_fallback_for_missing_pet(self):
+        petnums_golem = {
+            "GOLEM": {
+                "LEGENDARY": {
+                    "1": {"otherNums": [0.5, 1, 0.2], "statNums": {"DEFENSE": 1, "STRENGTH": 0.5}},
+                    "100": {"otherNums": [50, 100, 20], "statNums": {"DEFENSE": 100, "STRENGTH": 50}},
+                }
+            },
+            "MITHRIL_GOLEM": {
+                "LEGENDARY": {
+                    "1": {"otherNums": [1], "statNums": {"TRUE_DEFENSE": 0.5}},
+                    "100": {"otherNums": [100], "statNums": {"TRUE_DEFENSE": 50}},
+                }
+            },
+            "CRYPTIC_INTERNAL": {
+                "LEGENDARY": {
+                    "1": {"otherNums": [1], "statNums": {"INTELLIGENCE": 1}},
+                    "100": {"otherNums": [100], "statNums": {"INTELLIGENCE": 100}},
+                }
+            },
+        }
+        items_dir = self.inst / "skyhanni" / "neurepo" / "items"
+        (items_dir / "GOLEM;4.json").write_text(
+            json.dumps(
+                {
+                    "internalname": "GOLEM;4",
+                    "displayname": "§7[Lvl {LVL}] §6Iron Golem",
+                    "lore": ["§8Mining Pet", "§7Defense: §a+{DEFENSE}", "§6Subterranean Battler"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (items_dir / "CRYPTIC_INTERNAL;4.json").write_text(
+            json.dumps(
+                {
+                    "internalname": "CRYPTIC_INTERNAL;4",
+                    "displayname": "§7[Lvl {LVL}] §6Starlight Owl",
+                    "lore": ["§8Alchemy Pet", "§7Intelligence: §b+{INTELLIGENCE}"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (self.inst / "skyhanni" / "neurepo" / "constants" / "petnums.json").write_text(
+            json.dumps(petnums_golem), encoding="utf-8"
+        )
+
+        # Iron Golem resolves cleanly to GOLEM via alias / displayname
+        buf_iron = io.StringIO()
+        with mock.patch.object(sb_lookup.mc_local, "get_mc_instance_dir", return_value=self.inst):
+            with redirect_stdout(buf_iron):
+                sb_lookup.cmd_pet(
+                    argparse.Namespace(query=["Iron", "Golem"], rarity=None, level=100, price=False, refresh=False)
+                )
+        out_iron = buf_iron.getvalue()
+        self.assertIn("Iron Golem", out_iron)
+        self.assertIn("ID: GOLEM;4", out_iron)
+        self.assertIn("Subterranean Battler", out_iron)
+
+        # Non-aliased pet resolves by NEU displayname
+        self.assertEqual(
+            sb_lookup._match_pet_id("Starlight Owl", petnums_golem, instance_dir=self.inst),
+            "CRYPTIC_INTERNAL",
+        )
+
+        # Missing pet (Gold Golem) falls back cleanly to Official Wiki
+        wiki_payload = {
+            "title": "Gold Golem Pet",
+            "resolved_title": "Gold Golem Pet",
+            "page_url": "https://hypixelskyblock.minecraft.wiki/w/Gold_Golem_Pet",
+            "sections_meta": [],
+            "html": "<p>The Gold Golem Pet is a Mining Pet.</p><h2>Stats &amp; Abilities</h2><p>Gilded Touch grants Mining Fortune.</p>",
+            "fetched_at": 1766500000.0,
+        }
+        buf_gold = io.StringIO()
+        with mock.patch.object(sb_lookup.mc_local, "get_mc_instance_dir", return_value=self.inst), \
+             mock.patch.object(sb_lookup, "resolve_and_load_wiki_page", return_value=(wiki_payload, False)) as m_wiki:
+            with redirect_stdout(buf_gold):
+                sb_lookup.cmd_pet(
+                    argparse.Namespace(query=["Gold", "Golem"], rarity=None, level=None, price=False, refresh=False)
+                )
+        m_wiki.assert_called_once()
+        self.assertEqual(m_wiki.call_args[0][0], "Gold Golem Pet")
+        out_gold = buf_gold.getvalue()
+        self.assertIn("[NEU Pet Repo missing 'Gold Golem'; falling back to Official Wiki]", out_gold)
+        self.assertIn("Gold_Golem_Pet", out_gold)
+        self.assertIn("Gilded Touch grants Mining Fortune.", out_gold)
+
+    def test_verified_patch_028_pet_overrides_for_baby_yeti_and_copper_golem(self):
+        petnums_drift = {
+            "BABY_YETI": {
+                **SAMPLE_PETNUMS["BABY_YETI"],
+                "MYTHIC": {
+                    "1": {"otherNums": [1, 0.5, 0.2, 0.1], "statNums": {"STRENGTH": 0.75, "FISHING_SPEED": 0.5, "SEA_CREATURE_CHANCE": 0.05, "COLD_RESISTANCE": 0}},
+                    "100": {"otherNums": [100, 50, 20, 10], "statNums": {"STRENGTH": 75, "FISHING_SPEED": 50, "SEA_CREATURE_CHANCE": 5, "COLD_RESISTANCE": 10}},
+                },
+            },
+            "COPPER_GOLEM": {
+                "RARE": {
+                    "1": {"otherNums": [1, 0.75, 0.5], "statNums": {"MINING_SPEED": 1.5}},
+                    "100": {"otherNums": [100, 75, 50], "statNums": {"MINING_SPEED": 150}},
+                },
+                "EPIC": {
+                    "1": {"otherNums": [1, 1.5, 1], "statNums": {"MINING_SPEED": 1.5}},
+                    "100": {"otherNums": [100, 150, 100], "statNums": {"MINING_SPEED": 150}},
+                },
+                "LEGENDARY": {
+                    "1": {"otherNums": [1, 1.5, 1], "statNums": {"MINING_SPEED": 1.5}},
+                    "100": {"otherNums": [100, 150, 100], "statNums": {"MINING_SPEED": 150}},
+                },
+            },
+        }
+        items_dir = self.inst / "skyhanni" / "neurepo" / "items"
+        (self.inst / "skyhanni" / "neurepo" / "constants" / "petnums.json").write_text(
+            json.dumps(petnums_drift), encoding="utf-8"
+        )
+        (items_dir / "BABY_YETI;5.json").write_text(
+            json.dumps(
+                {
+                    "internalname": "BABY_YETI;5",
+                    "displayname": "§7[Lvl {LVL}] §dBaby Yeti",
+                    "lore": [
+                        "§7Strength: §c+{STRENGTH}",
+                        "§6Yeti Fury",
+                        "§7Buffs the Yeti Sword by {0} Damage and Intelligence and reduces its cooldown by {1}%.",
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        for idx in (2, 3, 4):
+            (items_dir / f"COPPER_GOLEM;{idx}.json").write_text(
+                json.dumps(
+                    {
+                        "internalname": f"COPPER_GOLEM;{idx}",
+                        "displayname": "§7[Lvl {LVL}] §6Copper Golem",
+                        "lore": [
+                            "§7Mining Speed: §6+{MINING_SPEED}",
+                            "§6Well-Oiled",
+                            "§7Grants +{1} Mining Speed and +{2} Mining Fortune for 60s.",
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+        with mock.patch.object(sb_lookup.mc_local, "get_mc_instance_dir", return_value=self.inst):
+            buf_yeti_leg = io.StringIO()
+            with redirect_stdout(buf_yeti_leg):
+                sb_lookup.cmd_pet(argparse.Namespace(query=["Baby", "Yeti"], rarity="LEGENDARY", level=100, price=False, refresh=False))
+            out_yeti_leg = buf_yeti_leg.getvalue()
+            self.assertIn("[Verified Patch 0.28 Wiki override]", out_yeti_leg)
+            self.assertIn("STRENGTH=+50", out_yeti_leg)
+
+            buf_yeti_mythic = io.StringIO()
+            with redirect_stdout(buf_yeti_mythic):
+                sb_lookup.cmd_pet(argparse.Namespace(query=["Baby", "Yeti"], rarity="MYTHIC", level=100, price=False, refresh=False))
+            out_yeti_mythic = buf_yeti_mythic.getvalue()
+            self.assertIn("[Verified Patch 0.28 Wiki override]", out_yeti_mythic)
+            self.assertIn("STRENGTH=+50", out_yeti_mythic)
+            self.assertIn("150 Damage and Intelligence and reduces its cooldown by 75%.", out_yeti_mythic)
+
+            buf_cg_rare = io.StringIO()
+            with redirect_stdout(buf_cg_rare):
+                sb_lookup.cmd_pet(argparse.Namespace(query=["Copper", "Golem"], rarity="RARE", level=100, price=False, refresh=False))
+            out_cg_rare = buf_cg_rare.getvalue()
+            self.assertIn("[Verified Patch 0.28 Wiki override]", out_cg_rare)
+            self.assertIn("MINING_SPEED=+100", out_cg_rare)
+            self.assertIn("Grants +50 Mining Speed and +50 Mining Fortune for 60s.", out_cg_rare)
+
+            buf_cg_leg = io.StringIO()
+            with redirect_stdout(buf_cg_leg):
+                sb_lookup.cmd_pet(argparse.Namespace(query=["Copper", "Golem"], rarity="LEGENDARY", level=100, price=False, refresh=False))
+            out_cg_leg = buf_cg_leg.getvalue()
+            self.assertIn("[Verified Patch 0.28 Wiki override]", out_cg_leg)
+            self.assertIn("MINING_SPEED=+100", out_cg_leg)
+            self.assertIn("Grants +100 Mining Speed and +100 Mining Fortune for 60s.", out_cg_leg)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3523,5 +3523,182 @@ class TestCheapestAttributes(unittest.TestCase):
         self.assertEqual(res["locked"], [])
 
 
+class TestDeepAuditOptFixes(unittest.TestCase):
+    def test_abicase_mp_scaling_cap_and_ignored_admin_accessories(self):
+        # Backward-compatible 3-positional-arg call
+        self.assertEqual(sb_opt.accessory_mp("ABICASE", "RARE", 0), 8)
+        self.assertEqual(sb_opt.accessory_mp("ABICASE", "RARE", 0, abiphone_contacts=0), 8)
+        self.assertEqual(sb_opt.accessory_mp("ABICASE", "RARE", 0, abiphone_contacts=25), 20)
+        self.assertEqual(sb_opt.accessory_mp("ABICASE", "RARE", 0, abiphone_contacts=85), 50)
+        # Capped at 85 contacts (+42 MP)
+        self.assertEqual(sb_opt.accessory_mp("ABICASE", "RARE", 0, abiphone_contacts=150), 50)
+        self.assertEqual(sb_opt.accessory_mp("ABICASE", "RARE", 1, abiphone_contacts=20), 22)
+        self.assertEqual(sb_opt.accessory_mp("ABICASE", "RARE", 0, abiphone_contacts=-4), 8)
+
+        items = {
+            "ABICASE": {
+                "id": "ABICASE",
+                "name": "Sumo Abicase",
+                "category": "ACCESSORY",
+                "tier": "RARE",
+            },
+            "ARGOFAY_TRINKET": {
+                "id": "ARGOFAY_TRINKET",
+                "name": "Argofay Trinket",
+                "category": "ACCESSORY",
+                "tier": "MYTHIC",
+            },
+            "ZOMBIE_TALISMAN": {
+                "id": "ZOMBIE_TALISMAN",
+                "name": "Zombie Talisman",
+                "category": "ACCESSORY",
+                "tier": "COMMON",
+            },
+        }
+        prices = sb_prices.MarketPrices(
+            ah_lbin={
+                "ABICASE": 2_000_000.0,
+                "ARGOFAY_TRINKET": 1_000.0,
+                "ZOMBIE_TALISMAN": 10_000.0,
+            }
+        )
+
+        # Unowned ABICASE uses abiphone_contacts for target_mp; ARGOFAY_TRINKET is excluded (L4)
+        detail_unowned = {
+            "gear": {"talisman_bag": []},
+            "misc": {"abiphone_contacts": 40},
+        }
+        res1 = sb_opt.compute_missing_mp(
+            detail_unowned, items, {}, prices, include_soulbound=True, include_locked=True, include_unavailable=True
+        )
+        all_ids1 = (
+            [c["id"] for c in res1["buyable"]]
+            + [c["id"] for c in res1["locked"]]
+            + [c["id"] for c in res1["unavailable"]]
+            + [c["id"] for c in res1["soulbound"]]
+        )
+        self.assertNotIn("ARGOFAY_TRINKET", all_ids1)
+        abi = next(c for c in res1["buyable"] if c["id"] == "ABICASE")
+        self.assertEqual(abi["target_mp"], 28)  # 8 + 40 // 2
+        self.assertEqual(abi["delta_mp"], 28)
+
+        # Owned ABICASE includes contacts bonus in current_mp
+        detail_owned = {
+            "gear": {"talisman_bag": [{"id": "ABICASE", "recomb": 0}]},
+            "misc": {"abiphone_contacts": 40},
+        }
+        res2 = sb_opt.compute_missing_mp(detail_owned, items, {}, prices)
+        self.assertEqual(res2["current_mp"], 28)
+        self.assertEqual(res2["abiphone_contacts"], 40)
+
+    def test_cheapest_minions_excludes_legacy_and_handles_npc_shop_coins_vs_pelts(self):
+        catalog = {
+            "source": "neurepo",
+            "forge": [],
+            "minions": {
+                "FISHING_GENERATOR": {
+                    1: {
+                        "id": "FISHING_GENERATOR_1",
+                        "name": "Fishing Minion I",
+                        "tier": 1,
+                        "inputs": [("RAW_FISH", 10)],
+                        "requires_prev": None,
+                    }
+                },
+                "COPPER_GENERATOR": {
+                    12: {
+                        "id": "COPPER_GENERATOR_12",
+                        "name": "Copper Minion XII",
+                        "tier": 12,
+                        "inputs": [("ENCHANTED_COPPER_BLOCK", 16), ("SKYBLOCK_COIN", 2_000_000)],
+                        "requires_prev": "COPPER_GENERATOR_11",
+                    }
+                },
+                "COCOA_GENERATOR": {
+                    12: {
+                        "id": "COCOA_GENERATOR_12",
+                        "name": "Cocoa Minion XII",
+                        "tier": 12,
+                        "inputs": [("SKYBLOCK_PELT", 75), ("ENCHANTED_COOKIE", 16)],
+                        "requires_prev": "COCOA_GENERATOR_11",
+                    }
+                },
+            },
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "RAW_FISH": {"quick_status": {"buyPrice": 1.0, "sellPrice": 1.0}},
+                "ENCHANTED_COPPER_BLOCK": {"quick_status": {"buyPrice": 100_000.0, "sellPrice": 90_000.0}},
+                "ENCHANTED_COOKIE": {"quick_status": {"buyPrice": 1_000.0, "sellPrice": 900.0}},
+            }
+        )
+        detail = {
+            "minions": {
+                "unique_crafted": 200,
+                "next_slot_at": 225,
+                "to_next_slot": 25,
+                "by_type": {"COPPER": 11, "COCOA": 11},
+            }
+        }
+        res = sb_opt.compute_cheapest_minions(detail, catalog, prices)
+        cands = {c["id"]: c for c in res["candidates"]}
+        self.assertNotIn("FISHING_GENERATOR_1", cands)
+        self.assertIn("COPPER_GENERATOR_12", cands)
+        self.assertAlmostEqual(cands["COPPER_GENERATOR_12"]["step_cost"], 3_600_000.0)
+        # Unpriceable Pelt currency skipped cleanly without crashing
+        self.assertNotIn("COCOA_GENERATOR_12", cands)
+
+    def test_forge_profit_gates_hotm_overrides_from_catalog(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "mc"
+            cache = root / "cache"
+            items_dir = inst / "skyhanni" / "neurepo" / "items"
+            items_dir.mkdir(parents=True, exist_ok=True)
+            (items_dir / "GOLDEN_PLATE.json").write_text(
+                json.dumps(
+                    {
+                        "internalname": "GOLDEN_PLATE",
+                        "displayname": "§9Golden Plate",
+                        "recipes": [{"type": "forge", "inputs": ["ENCHANTED_GOLD_BLOCK:2"], "count": 1, "duration": 21600}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (items_dir / "BASE_CAMP_TRAVEL_SCROLL.json").write_text(
+                json.dumps(
+                    {
+                        "internalname": "BASE_CAMP_TRAVEL_SCROLL",
+                        "displayname": "§5Travel Scroll to Dwarven Base Camp",
+                        "recipes": [{"type": "forge", "inputs": ["UMBER_KEY:1"], "count": 1, "duration": 3600}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            catalog = sb_prices.load_recipe_catalog(inst, cache_dir=cache)
+            prices = sb_prices.MarketPrices(
+                bazaar={
+                    "ENCHANTED_GOLD_BLOCK": {"quick_status": {"buyPrice": 100_000.0, "sellPrice": 90_000.0}},
+                    "UMBER_KEY": {"quick_status": {"buyPrice": 50_000.0, "sellPrice": 40_000.0}},
+                },
+                ah_live={
+                    "GOLDEN_PLATE": {"lowest": 500_000.0, "second_lowest": 520_000.0, "count": 5},
+                    "BASE_CAMP_TRAVEL_SCROLL": {"lowest": 500_000.0, "second_lowest": 520_000.0, "count": 5},
+                },
+            )
+
+            res_hotm2 = sb_opt.compute_forge_profit({"hotm": {"tier": 2, "nodes": {}}}, catalog, prices)
+            self.assertEqual(res_hotm2["recipes"], [])
+
+            res_hotm5 = sb_opt.compute_forge_profit({"hotm": {"tier": 5, "nodes": {}}}, catalog, prices)
+            self.assertEqual([r["output_id"] for r in res_hotm5["recipes"]], ["GOLDEN_PLATE"])
+
+            res_hotm7 = sb_opt.compute_forge_profit({"hotm": {"tier": 7, "nodes": {}}}, catalog, prices)
+            self.assertEqual(
+                {r["output_id"] for r in res_hotm7["recipes"]},
+                {"GOLDEN_PLATE", "BASE_CAMP_TRAVEL_SCROLL"},
+            )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

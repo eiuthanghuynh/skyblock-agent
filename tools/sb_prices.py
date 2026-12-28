@@ -24,7 +24,12 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
-from sb_constants import BAZAAR_BASE_TAX, ah_bin_net_proceeds  # noqa: E402
+from sb_constants import (  # noqa: E402
+    BAZAAR_BASE_TAX,
+    FORGE_HOTM_OVERRIDES,
+    LEGACY_GENERATOR_TYPES,
+    ah_bin_net_proceeds,
+)
 
 CACHE_DIR = TOOLS_DIR / ".cache"
 UA = "SkyblockAgent/2.0 (official public API CLI)"
@@ -53,7 +58,7 @@ RIFT_GUIDE_URL = (
 DEFAULT_PRICE_TTL = 900
 DEFAULT_AH_TTL = 300
 DEFAULT_STATIC_TTL = 86400
-CATALOG_SCHEMA_VERSION = 2
+CATALOG_SCHEMA_VERSION = 3
 AH_LIVE_SCHEMA_VERSION = 2
 
 PET_RARITY_INDEX: dict[str, int] = {
@@ -110,6 +115,7 @@ NOMINAL_TOOL_COSTS: dict[str, float] = {
 
 _MC_COLOR_RE = re.compile(r"§[0-9a-fk-orA-FK-OR]")
 _GEN_FILE_RE = re.compile(r"^(.+_GENERATOR)_(\d+)\.json$")
+_GEN_ID_RE = re.compile(r"^(.+_GENERATOR)_(\d+)$")
 _HOTM_LORE_RE = re.compile(
     r"(?:Heart of the Mountain\s+Tier|HOTM(?:\s+Tier)?)\s*(\d+)", re.IGNORECASE
 )
@@ -950,11 +956,12 @@ def _extract_hotm_req(data: dict) -> int | None:
 def _parse_forge_recipes(data: dict, fallback_id: str) -> list[dict]:
     entries: list[dict] = []
     display_name = _strip_mc(str(data.get("displayname") or fallback_id))
-    hotm_req = _extract_hotm_req(data)
+    base_hotm_req = _extract_hotm_req(data)
     for rec in data.get("recipes") or []:
         if not isinstance(rec, dict) or rec.get("type") != "forge":
             continue
         output_id = str(rec.get("overrideOutputId") or data.get("internalname") or fallback_id)
+        hotm_req = FORGE_HOTM_OVERRIDES.get(output_id, base_hotm_req)
         count = int(round(float(rec.get("count", 1) or 1)))
         duration = int(round(float(rec.get("duration", 0) or 0)))
         inputs = _aggregate_inputs([str(x) for x in (rec.get("inputs") or [])])
@@ -971,23 +978,39 @@ def _parse_forge_recipes(data: dict, fallback_id: str) -> list[dict]:
     return entries
 
 
-def _parse_minion_recipe(data: dict, minion_type: str, tier: int) -> dict | None:
-    rec = data.get("recipe")
-    if not isinstance(rec, dict):
-        recipes = data.get("recipes")
-        if isinstance(recipes, list):
-            for cand in recipes:
-                if isinstance(cand, dict) and any(k in cand for k in _GRID_KEYS):
-                    rec = cand
-                    break
-    if not isinstance(rec, dict):
-        return None
+def _int_to_roman(num: int) -> str:
+    val = int(num)
+    if val <= 0:
+        return str(num)
+    parts: list[str] = []
+    for arabic, roman in (
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ):
+        while val >= arabic:
+            parts.append(roman)
+            val -= arabic
+    return "".join(parts)
 
-    slot_entries = [str(rec.get(k) or "") for k in _GRID_KEYS]
-    if not any(s.strip() for s in slot_entries):
-        return None
 
-    aggregated = _aggregate_inputs(slot_entries)
+def _minion_fallback_name(minion_type: str, tier: int) -> str:
+    base = minion_type[:-10] if minion_type.endswith("_GENERATOR") else minion_type
+    return f"{base.replace('_', ' ').title()} Minion {_int_to_roman(tier)}"
+
+
+def _parse_npc_shop_minion_cost(
+    cost_entries: list[object],
+    minion_type: str,
+    tier: int,
+) -> tuple[list[tuple[str, int]], str | None] | None:
+    aggregated = _aggregate_inputs([str(x) for x in cost_entries])
     prev_id = f"{minion_type}_{tier - 1}" if tier > 1 else None
     requires_prev: str | None = None
     inputs: list[tuple[str, int]] = []
@@ -996,15 +1019,107 @@ def _parse_minion_recipe(data: dict, minion_type: str, tier: int) -> dict | None
             requires_prev = prev_id
         else:
             inputs.append((item_id, qty))
+    if not inputs:
+        return None
+    return inputs, requires_prev
 
+
+def _parse_minion_recipe(data: dict, minion_type: str, tier: int) -> dict | None:
     item_id_full = str(data.get("internalname") or f"{minion_type}_{tier}")
-    return {
-        "id": item_id_full,
-        "name": _strip_mc(str(data.get("displayname") or item_id_full)),
-        "tier": tier,
-        "inputs": inputs,
-        "requires_prev": requires_prev,
-    }
+    display_name = _strip_mc(str(data.get("displayname") or item_id_full))
+
+    rec = data.get("recipe")
+    if not isinstance(rec, dict):
+        recipes = data.get("recipes")
+        if isinstance(recipes, list):
+            for cand in recipes:
+                if isinstance(cand, dict) and any(k in cand for k in _GRID_KEYS):
+                    rec = cand
+                    break
+
+    if isinstance(rec, dict):
+        slot_entries = [str(rec.get(k) or "") for k in _GRID_KEYS]
+        if any(s.strip() for s in slot_entries):
+            aggregated = _aggregate_inputs(slot_entries)
+            prev_id = f"{minion_type}_{tier - 1}" if tier > 1 else None
+            requires_prev: str | None = None
+            inputs: list[tuple[str, int]] = []
+            for item_id, qty in aggregated:
+                if prev_id and item_id == prev_id:
+                    requires_prev = prev_id
+                else:
+                    inputs.append((item_id, qty))
+            return {
+                "id": item_id_full,
+                "name": display_name,
+                "tier": tier,
+                "inputs": inputs,
+                "requires_prev": requires_prev,
+            }
+
+    recipes = data.get("recipes")
+    if isinstance(recipes, list):
+        expected_id = f"{minion_type}_{tier}"
+        for cand in recipes:
+            if not isinstance(cand, dict) or cand.get("type") != "npc_shop":
+                continue
+            res_raw = cand.get("result")
+            if res_raw is not None:
+                res_id, _ = parse_neu_ingredient(str(res_raw))
+                if res_id and res_id not in (expected_id, item_id_full):
+                    continue
+            parsed_cost = _parse_npc_shop_minion_cost(
+                cand.get("cost") or [], minion_type, tier
+            )
+            if parsed_cost is None:
+                continue
+            inputs, requires_prev = parsed_cost
+            return {
+                "id": item_id_full,
+                "name": display_name,
+                "tier": tier,
+                "inputs": inputs,
+                "requires_prev": requires_prev,
+            }
+
+    return None
+
+
+def _parse_npc_shop_minion_recipes(data: dict) -> list[tuple[str, int, dict]]:
+    results: list[tuple[str, int, dict]] = []
+    for rec in data.get("recipes") or []:
+        if not isinstance(rec, dict) or rec.get("type") != "npc_shop":
+            continue
+        result_id, _ = parse_neu_ingredient(str(rec.get("result") or ""))
+        if not result_id:
+            continue
+        match = _GEN_ID_RE.match(result_id)
+        if not match:
+            continue
+        minion_type = match.group(1)
+        if minion_type in LEGACY_GENERATOR_TYPES:
+            continue
+        tier = int(match.group(2))
+        parsed_cost = _parse_npc_shop_minion_cost(
+            rec.get("cost") or [], minion_type, tier
+        )
+        if parsed_cost is None:
+            continue
+        inputs, requires_prev = parsed_cost
+        results.append(
+            (
+                minion_type,
+                tier,
+                {
+                    "id": result_id,
+                    "name": _minion_fallback_name(minion_type, tier),
+                    "tier": tier,
+                    "inputs": inputs,
+                    "requires_prev": requires_prev,
+                },
+            )
+        )
+    return results
 
 
 def _resolve_items_dir(instance_dir: Path | None) -> tuple[Path | None, str]:
@@ -1022,12 +1137,23 @@ def _resolve_items_dir(instance_dir: Path | None) -> tuple[Path | None, str]:
 
 
 def _items_dir_fingerprint(items_dir: Path) -> dict:
-    file_count = sum(1 for entry in os.scandir(items_dir) if entry.name.endswith(".json"))
+    file_count = 0
+    max_file_mtime_ns = 0
+    for entry in os.scandir(items_dir):
+        if entry.name.endswith(".json"):
+            file_count += 1
+            try:
+                mtime_ns = entry.stat().st_mtime_ns
+                if mtime_ns > max_file_mtime_ns:
+                    max_file_mtime_ns = mtime_ns
+            except OSError:
+                pass
     stat = items_dir.stat()
     return {
         "items_dir": str(items_dir),
         "file_count": file_count,
         "dir_mtime_ns": stat.st_mtime_ns,
+        "max_file_mtime_ns": max_file_mtime_ns,
     }
 
 
@@ -1068,6 +1194,7 @@ def _compile_recipe_catalog(items_dir: Path, source: str) -> dict:
     forge: list[dict] = []
     minions: dict[str, dict[int, dict]] = {}
     crafting: dict[str, dict] = {}
+    gen_names: dict[str, str] = {}
 
     for entry in os.scandir(items_dir):
         if not entry.name.endswith(".json"):
@@ -1075,11 +1202,15 @@ def _compile_recipe_catalog(items_dir: Path, source: str) -> dict:
         gen_match = _GEN_FILE_RE.match(entry.name)
         path = Path(entry.path)
         if gen_match:
+            minion_type = gen_match.group(1)
+            if minion_type in LEGACY_GENERATOR_TYPES:
+                continue
             data = _read_json_safe(path)
             if not isinstance(data, dict):
                 continue
-            minion_type = gen_match.group(1)
             tier = int(gen_match.group(2))
+            if data.get("displayname"):
+                gen_names[f"{minion_type}_{tier}"] = _strip_mc(str(data["displayname"]))
             parsed = _parse_minion_recipe(data, minion_type, tier)
             if parsed is not None:
                 minions.setdefault(minion_type, {})[tier] = parsed
@@ -1091,7 +1222,8 @@ def _compile_recipe_catalog(items_dir: Path, source: str) -> dict:
             continue
         has_forge = b'"forge"' in raw
         has_craft = b'"recipe"' in raw or b'"A1"' in raw or b'"B2"' in raw
-        if not has_forge and not has_craft:
+        has_npc_minion = b'"npc_shop"' in raw and b"_GENERATOR_" in raw
+        if not has_forge and not has_craft and not has_npc_minion:
             continue
         try:
             data = json.loads(raw.decode("utf-8", errors="replace"))
@@ -1105,6 +1237,26 @@ def _compile_recipe_catalog(items_dir: Path, source: str) -> dict:
             parsed_craft = _parse_crafting_recipe(data, path.stem)
             if parsed_craft is not None:
                 crafting[parsed_craft["id"]] = parsed_craft
+        if has_npc_minion:
+            for minion_type, tier, parsed_npc in _parse_npc_shop_minion_recipes(data):
+                minions.setdefault(minion_type, {}).setdefault(tier, parsed_npc)
+
+    for tiers_map in minions.values():
+        for entry in tiers_map.values():
+            if entry["id"] in gen_names:
+                entry["name"] = gen_names[entry["id"]]
+
+    if 12 not in minions.get("COPPER_GENERATOR", {}):
+        minions.setdefault("COPPER_GENERATOR", {})[12] = {
+            "id": "COPPER_GENERATOR_12",
+            "name": gen_names.get("COPPER_GENERATOR_12") or "Copper Minion XII",
+            "tier": 12,
+            "inputs": [
+                ("ENCHANTED_COPPER_BLOCK", 16),
+                ("SKYBLOCK_COIN", 2_000_000),
+            ],
+            "requires_prev": "COPPER_GENERATOR_11",
+        }
 
     forge.sort(key=lambda item: item["output_id"])
     return {

@@ -65,6 +65,30 @@ NEU_PETNUMS_RAW = (
     "master/constants/petnums.json"
 )
 PET_RARITY_ORDER = ("COMMON", "UNCOMMON", "RARE", "EPIC", "LEGENDARY", "MYTHIC")
+_PET_ID_ALIASES: dict[str, str] = {"IRON_GOLEM": "GOLEM"}
+_VERIFIED_PET_OVERRIDES: dict[str, dict] = {
+    "BABY_YETI": {
+        "note": "Strength +50 at Lvl 100 across rarities; Mythic Yeti Fury 150 Damage/Intel & 75% cooldown",
+        "stat_nums": {
+            "*": {"STRENGTH": (0.5, 50.0)},
+        },
+        "other_nums": {
+            "MYTHIC": {0: (1.5, 150.0), 1: (0.75, 75.0)},
+        },
+    },
+    "COPPER_GOLEM": {
+        "note": "Mining Speed +100 at Lvl 100; Well-Oiled +50/+50 RARE, +100/+100 EPIC/LEGENDARY",
+        "stat_nums": {
+            "*": {"MINING_SPEED": (1.0, 100.0)},
+        },
+        "other_nums": {
+            "RARE": {1: (0.5, 50.0), 2: (0.5, 50.0)},
+            "EPIC": {1: (1.0, 100.0), 2: (1.0, 100.0)},
+            "LEGENDARY": {1: (1.0, 100.0), 2: (1.0, 100.0)},
+        },
+    },
+}
+_PET_LVL_PREFIX_RE = re.compile(r"^\s*\[Lvl\s+(?:\{LVL\}|\d+)\]\s*", re.IGNORECASE)
 _RECENT_REWORK_RE = re.compile(r"\b(2025|2026|rework\w*|nerf\w*|buff\w*|overhaul\w*|remov\w*)\b", re.I)
 
 
@@ -209,6 +233,12 @@ def cmd_item(args):
             print(f"[Pet detected for '{q_raw}' — Hypixel Items API excludes Pets; showing NEU Pet data]")
             _render_pet(pet_id, petnums, rarity=None, level=None, show_price=False, refresh=False)
             return
+        if _fallback_pet_wiki(
+            q_raw,
+            refresh=False,
+            require_pet_title=("pet" not in q_lower),
+        ):
+            return
         print(f"No SkyBlock item matched '{q_raw}'.")
         return
 
@@ -223,6 +253,8 @@ def cmd_item(args):
             )
             _render_pet(pet_id, petnums, rarity=None, level=None, show_price=False, refresh=False)
             return
+        if _fallback_pet_wiki(q_raw, refresh=False, require_pet_title=True):
+            return
 
     print(f"[Verified | Hypixel Items API + NEU Repo | {datetime.date.today()}]")
     print(f"Item: {strip_mc_colors(it.get('name', iid))} (ID: {iid})")
@@ -234,9 +266,9 @@ def cmd_item(args):
     if it.get("upgrade_costs"):
         print(f"Has Essence Upgrades: {len(it['upgrade_costs'])} tiers")
 
-    # Fetch NEU Repo details (lore + crafting recipe)
-    try:
-        neu = fetch_json(f"{NEU_RAW}/{urllib.parse.quote(iid)}.json", timeout=10)
+    # Read local NEU Repo item JSON first (read-only), then fall back to NEU GitHub raw
+    neu = load_neu_item_json(str(iid or ""))
+    if isinstance(neu, dict):
         lore = [strip_mc_colors(line) for line in (neu.get("lore") or []) if strip_mc_colors(line).strip()]
         if lore:
             print("Lore:")
@@ -249,7 +281,7 @@ def cmd_item(args):
                 print("Craft Recipe:", ", ".join(f"{k}={v}" for k, v in sorted(non_empty.items())))
         if neu.get("crafttext"):
             print("Craft Req:", strip_mc_colors(neu["crafttext"]))
-    except Exception:
+    else:
         print("(NEU extra details unavailable for this ID)")
 
     if len(scored) > 1:
@@ -291,14 +323,15 @@ def load_petnums(
         return {}
 
 
-def load_pet_item_json(
-    pet_id: str,
-    rarity_idx: int,
+def load_neu_item_json(
+    item_id: str,
     instance_dir: Path | None = None,
     fetcher=None,
 ) -> dict | None:
-    """Load NEU <PET_ID>;<rarity_idx>.json from local neurepo (read-only) or NEU GitHub raw."""
-    fname = f"{pet_id};{rarity_idx}.json"
+    """Load NEU <ITEM_ID>.json read-only from local neurepo/skyblocker or NEU GitHub raw."""
+    if not item_id:
+        return None
+    fname = f"{item_id}.json"
     inst = instance_dir if instance_dir is not None else mc_local.get_mc_instance_dir()
     if inst is not None:
         for rel in (
@@ -313,7 +346,7 @@ def load_pet_item_json(
                         return data
                 except (OSError, json.JSONDecodeError, ValueError):
                     pass
-    url = f"{NEU_RAW}/{urllib.parse.quote(f'{pet_id};{rarity_idx}')}.json"
+    url = f"{NEU_RAW}/{urllib.parse.quote(item_id)}.json"
     try:
         fn = fetcher or fetch_json
         data = fn(url, timeout=10) if fetcher is None else fn(url)
@@ -322,7 +355,66 @@ def load_pet_item_json(
         return None
 
 
-def _match_pet_id(query: str, petnums: dict) -> str | None:
+def load_pet_item_json(
+    pet_id: str,
+    rarity_idx: int,
+    instance_dir: Path | None = None,
+    fetcher=None,
+) -> dict | None:
+    """Load NEU <PET_ID>;<rarity_idx>.json from local neurepo (read-only) or NEU GitHub raw."""
+    return load_neu_item_json(
+        f"{pet_id};{rarity_idx}",
+        instance_dir=instance_dir,
+        fetcher=fetcher,
+    )
+
+
+def _local_pet_displaynames(
+    petnums: dict,
+    instance_dir: Path | None = None,
+) -> dict[str, str]:
+    """Read local NEU pet JSON displaynames (without hitting network) for petnums keys."""
+    inst = instance_dir if instance_dir is not None else mc_local.get_mc_instance_dir()
+    if inst is None:
+        return {}
+    items_dirs = [
+        Path(inst) / "skyhanni" / "neurepo" / "items",
+        Path(inst) / "config" / "skyblocker" / "item-repo" / "items",
+    ]
+    existing_dirs = [d for d in items_dirs if d.is_dir()]
+    if not existing_dirs:
+        return {}
+
+    names: dict[str, str] = {}
+    for pid in petnums:
+        found = False
+        for d in existing_dirs:
+            for r_idx in (4, 3, 2, 1, 0, 5):
+                p = d / f"{pid};{r_idx}.json"
+                if not p.is_file():
+                    continue
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+                except (OSError, json.JSONDecodeError, ValueError):
+                    continue
+                if isinstance(data, dict) and data.get("displayname"):
+                    raw_disp = strip_mc_colors(str(data["displayname"]))
+                    clean_disp = _PET_LVL_PREFIX_RE.sub("", raw_disp).strip()
+                    if clean_disp:
+                        names[pid] = clean_disp
+                        found = True
+                        break
+            if found:
+                break
+    return names
+
+
+def _match_pet_id(
+    query: str,
+    petnums: dict,
+    *,
+    instance_dir: Path | None = None,
+) -> str | None:
     if not isinstance(petnums, dict) or not petnums:
         return None
     q_clean = re.sub(r"\bpet\b", "", str(query or ""), flags=re.IGNORECASE).strip()
@@ -331,7 +423,17 @@ def _match_pet_id(query: str, petnums: dict) -> str | None:
         return None
     if q_norm in petnums:
         return q_norm
+    alias = _PET_ID_ALIASES.get(q_norm)
+    if alias and alias in petnums:
+        return alias
+
     words = [w for w in q_norm.split("_") if w]
+    displaynames = _local_pet_displaynames(petnums, instance_dir=instance_dir)
+    for pid, disp in displaynames.items():
+        d_norm = re.sub(r"[^A-Z0-9]+", "_", disp.upper()).strip("_")
+        if d_norm == q_norm:
+            return pid
+
     candidates = []
     for pid in petnums:
         pu = str(pid).upper()
@@ -339,10 +441,21 @@ def _match_pet_id(query: str, petnums: dict) -> str | None:
             candidates.append((0, len(pu), pid))
         elif all(w in pu for w in words):
             candidates.append((1, len(pu), pid))
-    if not candidates:
-        return None
-    candidates.sort()
-    return candidates[0][2]
+    if candidates:
+        candidates.sort()
+        return candidates[0][2]
+
+    disp_candidates = []
+    for pid, disp in displaynames.items():
+        du = re.sub(r"[^A-Z0-9]+", "_", disp.upper()).strip("_")
+        if du.startswith(q_norm):
+            disp_candidates.append((0, len(du), pid))
+        elif all(w in du for w in words):
+            disp_candidates.append((1, len(du), pid))
+    if disp_candidates:
+        disp_candidates.sort()
+        return disp_candidates[0][2]
+    return None
 
 
 def _try_match_pet_for_query(query: str) -> tuple[str | None, dict]:
@@ -442,6 +555,118 @@ def _fmt_pet_bucket(label: str, bucket: dict | None) -> str:
     return f"{label} LBIN={fmt_coins(bucket.get('lowest'))} ({sec.lstrip(', ') + ', ' if sec else ''}Active={bucket['count']})"
 
 
+def _apply_verified_pet_override(
+    pet_id: str,
+    rarity: str,
+    pet_entry: dict,
+) -> tuple[dict, str | None]:
+    """Return (patched_pet_entry, override_note) for pets whose NEU numbers drifted from Patch 0.28."""
+    override = _VERIFIED_PET_OVERRIDES.get(str(pet_id or "").upper())
+    if not isinstance(override, dict):
+        return pet_entry, None
+
+    tier_obj = pet_entry.get(rarity)
+    if not isinstance(tier_obj, dict):
+        return pet_entry, None
+
+    stat_rules: dict[str, tuple[float, float]] = {}
+    stat_cfg = override.get("stat_nums") or {}
+    stat_rules.update(stat_cfg.get("*") or {})
+    stat_rules.update(stat_cfg.get(rarity) or {})
+
+    other_rules: dict[int, tuple[float, float]] = {}
+    other_cfg = override.get("other_nums") or {}
+    other_rules.update(other_cfg.get("*") or {})
+    other_rules.update(other_cfg.get(rarity) or {})
+
+    if not stat_rules and not other_rules:
+        return pet_entry, None
+
+    patched_tier = dict(tier_obj)
+    lo_obj = dict(tier_obj.get("1") or {})
+    hi_obj = dict(tier_obj.get("100") or {})
+
+    if stat_rules:
+        lo_stats = dict(lo_obj.get("statNums") or {})
+        hi_stats = dict(hi_obj.get("statNums") or {})
+        for sk, (v1, v100) in stat_rules.items():
+            lo_stats[sk] = v1
+            hi_stats[sk] = v100
+        lo_obj["statNums"] = lo_stats
+        hi_obj["statNums"] = hi_stats
+
+    if other_rules:
+        lo_other = list(lo_obj.get("otherNums") or [])
+        hi_other = list(hi_obj.get("otherNums") or [])
+        for idx, (v1, v100) in other_rules.items():
+            while len(lo_other) <= idx:
+                lo_other.append(v1)
+            while len(hi_other) <= idx:
+                hi_other.append(v100)
+            lo_other[idx] = v1
+            hi_other[idx] = v100
+        lo_obj["otherNums"] = lo_other
+        hi_obj["otherNums"] = hi_other
+
+    patched_tier["1"] = lo_obj
+    patched_tier["100"] = hi_obj
+    patched_entry = dict(pet_entry)
+    patched_entry[rarity] = patched_tier
+    return patched_entry, str(override.get("note") or "Patch 0.28 Wiki override")
+
+
+def _fallback_pet_wiki(
+    query: str,
+    *,
+    refresh: bool = False,
+    require_pet_title: bool = False,
+) -> bool:
+    """Fall back to Official Wiki '<Pet> Pet' page when a pet is missing from NEU petnums.json."""
+    q_clean = re.sub(r"\bpet\b", "", str(query or ""), flags=re.IGNORECASE).strip()
+    if not q_clean:
+        return False
+    wiki_query = f"{q_clean} Pet"
+    try:
+        payload, cache_hit = resolve_and_load_wiki_page(
+            wiki_query,
+            cache_dir=WIKI_CACHE_DIR,
+            ttl_seconds=WIKI_CACHE_TTL_SECONDS,
+            refresh=refresh,
+        )
+    except Exception:
+        return False
+    if payload is None:
+        return False
+    resolved_title = str(payload.get("resolved_title") or payload.get("title") or wiki_query)
+    if require_pet_title and "pet" not in resolved_title.lower():
+        return False
+
+    fetched_date = datetime.date.fromtimestamp(float(payload["fetched_at"]))
+    cache_label = "HIT" if cache_hit else "MISS"
+    sections, _ = parse_wiki_sections(payload["html"], page_title=resolved_title)
+
+    print(f"[NEU Pet Repo missing '{query}'; falling back to Official Wiki]")
+    print(f"[Verified | {payload['page_url']} | {fetched_date} | cache: {cache_label}]")
+    print(f"Page: {resolved_title}")
+
+    kept: list[str] = []
+    for sec in sections:
+        sec_lower = sec["title"].strip().lower()
+        if sec_lower in WIKI_SKIP_SECTIONS or sec_lower == "dialogue" or not sec["text"]:
+            continue
+        if sec["title"] == "Intro":
+            kept.append(sec["text"])
+        else:
+            kept.append(f"## {sec['title']}\n{sec['text']}")
+    body = "\n\n".join(kept)
+    if body:
+        max_chars = 3000
+        print(body[:max_chars])
+        if len(body) > max_chars:
+            print(f"... [truncated at {max_chars} chars; run `wiki \"{resolved_title}\" --full` for more]")
+    return True
+
+
 def _render_pet(
     pet_id: str,
     petnums: dict,
@@ -451,11 +676,14 @@ def _render_pet(
     show_price: bool,
     refresh: bool,
 ) -> None:
-    pet_entry = petnums[pet_id]
-    chosen_rarity = _choose_pet_rarity(pet_entry, rarity)
-    avail = [r for r in PET_RARITY_ORDER if r in pet_entry]
+    raw_pet_entry = petnums[pet_id]
+    chosen_rarity = _choose_pet_rarity(raw_pet_entry, rarity)
+    avail = [r for r in PET_RARITY_ORDER if r in raw_pet_entry]
     r_idx = sb_prices.PET_RARITY_INDEX.get(chosen_rarity, 4)
 
+    pet_entry, override_note = _apply_verified_pet_override(
+        pet_id, chosen_rarity, raw_pet_entry
+    )
     target_lvl, stat_nums, other_nums = interpolate_pet_numbers(pet_entry, chosen_rarity, level)
     item_json = load_pet_item_json(pet_id, r_idx)
     display = (
@@ -465,6 +693,8 @@ def _render_pet(
     )
 
     print(f"[Verified | NEU Pet Repo + petnums.json | {datetime.date.today()}]")
+    if override_note:
+        print(f"[Verified Patch 0.28 Wiki override] {override_note}")
     print(f"Pet: {display} (ID: {pet_id};{r_idx})")
     print(f"Rarity: {chosen_rarity} | Available: {', '.join(avail)} | Level: {target_lvl}")
     if stat_nums:
@@ -500,10 +730,13 @@ def _render_pet(
 
 def cmd_pet(args):
     q_raw = " ".join(args.query).strip()
-    petnums = load_petnums(refresh=bool(getattr(args, "refresh", False)))
+    refresh = bool(getattr(args, "refresh", False))
+    petnums = load_petnums(refresh=refresh)
     pet_id = _match_pet_id(q_raw, petnums)
     if pet_id is None:
-        print(f"No SkyBlock pet matched '{q_raw}' in NEU petnums.json.")
+        if _fallback_pet_wiki(q_raw, refresh=refresh, require_pet_title=False):
+            return
+        print(f"No SkyBlock pet matched '{q_raw}' in NEU petnums.json or Official Wiki.")
         return
     _render_pet(
         pet_id,
@@ -511,7 +744,7 @@ def cmd_pet(args):
         rarity=getattr(args, "rarity", None),
         level=getattr(args, "level", None),
         show_price=bool(getattr(args, "price", False)),
-        refresh=bool(getattr(args, "refresh", False)),
+        refresh=refresh,
     )
 
 
