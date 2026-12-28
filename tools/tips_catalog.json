@@ -73,8 +73,8 @@
     "topic": "mining",
     "min_sb": 10,
     "max_sb": 450,
-    "title": "4 Daily Commissions (00:00 UTC) + Fetchur & Puzzler mỗi ngày",
-    "body": "4 Commission đầu ngày (reset 00:00 UTC) nhận bonus HOTM XP lớn; Fetchur reset lúc nửa đêm giờ Hypixel (04:00/05:00 UTC tùy DST) còn The Puzzler hồi theo cooldown 24h cá nhân từ lần hoàn thành trước — cả hai cho Mithril Powder miễn phí nhanh hơn hẳn đào tay.",
+    "title": "4 Daily Commissions + Fetchur (ET) & Puzzler mỗi ngày",
+    "body": "4 Commission đầu ngày và Fetchur đều reset lúc nửa đêm giờ Hypixel (ET: 04:00/05:00 UTC tùy DST) cho bonus HOTM XP lớn; còn The Puzzler hồi theo cooldown 24h cá nhân từ lần hoàn thành trước — cả hai cho Mithril Powder miễn phí nhanh hơn hẳn đào tay.",
     "done_when": {
       "type": "hotm_gte",
       "tier": 10
@@ -127,10 +127,10 @@
     "min_sb": 0,
     "max_sb": 400,
     "title": "Fairy Souls cho SkyBlock XP & Backpack Slots",
-    "body": "Đổi Fairy Souls tại Tia the Fairy để nhận SkyBlock XP (tăng SB Level & HP/Strength) và mở khóa thêm các ô Backpack miễn phí.",
+    "body": "Đổi Fairy Souls tại Tia the Fairy để nhận SkyBlock XP (tăng SB Level) và mở khóa thêm các ô Backpack miễn phí (tối đa ở mốc 220 souls; Patch 0.28 có tổng 295 Fairy Souls).",
     "done_when": {
       "type": "fairy_souls_gte",
-      "count": 230
+      "count": 295
     },
     "verified": "2026-12-28",
     "source": "https://hypixelskyblock.minecraft.wiki/w/Fairy_Souls"
@@ -158,9 +158,24 @@
     "title": "Zombie/Spider/Wolf 6 mở khóa Auto-Slayer",
     "body": "Đạt Zombie 6, Spider 6 và Wolf 6 để mở Auto-Slayer miễn phí — tự động nhận lại quest mới ngay sau khi hạ boss, rút ngắn đáng kể thời gian cày Slayer.",
     "done_when": {
-      "type": "slayer_gte",
-      "slayer": "wolf",
-      "level": 6
+      "type": "all",
+      "predicates": [
+        {
+          "type": "slayer_gte",
+          "slayer": "zombie",
+          "level": 6
+        },
+        {
+          "type": "slayer_gte",
+          "slayer": "spider",
+          "level": 6
+        },
+        {
+          "type": "slayer_gte",
+          "slayer": "wolf",
+          "level": 6
+        }
+      ]
     },
     "verified": "2026-12-28",
     "source": "https://hypixelskyblock.minecraft.wiki/w/Slayer"
@@ -170,11 +185,11 @@
     "topic": "foraging",
     "min_sb": 15,
     "max_sb": 500,
-    "title": "3 Daily Starlyn Contests ở Galatea cho HOTF XP",
-    "body": "Tham gia 3 lượt Starlyn Contest đầu mỗi ngày UTC tại Galatea để nhận Daily Bonus HOTF Exp rất lớn, giúp lên tier Heart of the Forest nhanh hơn.",
+    "title": "3 Daily Starlyn / Miria's Contests cho HOTF XP",
+    "body": "Tham gia 3 lượt Starlyn Contest đầu mỗi ngày thực tại Galatea (hoặc Miria's Contest tại Torrhus Canyon cho Desert Whispers) để nhận Daily Bonus HOTF Exp rất lớn, giúp lên tier Heart of the Forest nhanh hơn.",
     "done_when": {
       "type": "hotf_gte",
-      "tier": 7
+      "tier": 8
     },
     "verified": "2026-12-28",
     "source": "https://hypixelskyblock.minecraft.wiki/w/Heart_of_the_Forest"
@@ -185,10 +200,10 @@
     "min_sb": 15,
     "max_sb": 500,
     "title": "Ưu tiên perk Whispers trong Heart of the Forest",
-    "body": "Trong cây Heart of the Forest (Galatea), nâng sớm các perk tăng Forest Whispers và Foraging Fortune giúp tích Whispers nhanh hơn để mở khóa các node sâu.",
+    "body": "Trong cây Heart of the Forest (Galatea & Torrhus Canyon), nâng sớm các perk tăng Forest Whispers và Desert Whispers (HOTF 4–8) cùng Foraging Fortune giúp tích Whispers nhanh hơn để mở khóa các node sâu.",
     "done_when": {
       "type": "hotf_gte",
-      "tier": 7
+      "tier": 8
     },
     "verified": "2026-12-28",
     "source": "https://hypixelskyblock.minecraft.wiki/w/Heart_of_the_Forest"
@@ -199,7 +214,7 @@
     "min_sb": 5,
     "max_sb": 150,
     "title": "Mở khóa The Garden từ SkyBlock Level 5",
-    "body": "Đạt SkyBlock Level 5 và nói chuyện với Stranger (Sam) trên Private Island để mở khóa The Garden — nguồn cày Farming XP, Copper và coin ổn định nhất cho giai đoạn đầu.",
+    "body": "Đạt SkyBlock Level 5 và nói chuyện với Stranger (Sam) trên Private Island để mở khóa The Garden — nguồn cày Farming XP, Brass và coin ổn định nhất cho giai đoạn đầu.",
     "done_when": {
       "type": "garden_unlocked"
     },
@@ -211,12 +226,12 @@
     "topic": "farming",
     "min_sb": 5,
     "max_sb": 450,
-    "title": "Phục vụ Garden Visitors tích Copper & SkyBlock XP",
-    "body": "Hoàn thành đơn Garden Visitors (ưu tiên đơn lời hoặc khách hiếm) để tích Copper nâng cấp Garden Tools/Composter và nhận SkyBlock XP từ Unique Visitors.",
+    "title": "Phục vụ Garden Visitors tích Brass & SkyBlock XP",
+    "body": "Hoàn thành đơn Garden Visitors (ưu tiên đơn lời hoặc khách hiếm) để tích Brass nâng cấp Garden Tools/Composter và nhận SkyBlock XP từ Unique Visitors.",
     "done_when": {
       "type": "skill_gte",
       "skill": "farming",
-      "level": 50
+      "level": 60
     },
     "verified": "2026-12-28",
     "source": "https://hypixelskyblock.minecraft.wiki/w/Garden_Visitors"
@@ -252,7 +267,7 @@
     "min_sb": 15,
     "max_sb": 500,
     "title": "Donate đồ rẻ vào Museum lấy SkyBlock XP & Bank Upgrade",
-    "body": "Museum Milestone cộng thẳng SkyBlock XP và mở khóa giới hạn Bank cao hơn; nhiều armor set và vũ khí giá rẻ có thể donate giữ tiến độ ngay từ early game.",
+    "body": "Donate item vào Museum để nhận SkyBlock XP; mỗi 100 Museum SB XP tính 1 Milestone giúp mở khóa Bank Upgrades (III/VI/X/XIV/XVIII), The Hex (VIII) và Shen's Auction (X) — nhiều armor set và vũ khí giá rẻ giúp đẩy milestone sớm.",
     "done_when": {
       "type": "museum_items_gte",
       "count": 120
@@ -290,8 +305,8 @@
     "topic": "qol",
     "min_sb": 10,
     "max_sb": 500,
-    "title": "Experimentation Table Superpairs mỗi ngày UTC",
-    "body": "Chơi lượt Superpairs + Chronomatron/Ultrasequencer miễn phí mỗi ngày UTC (dùng Guardian Pet nếu có) để cày Enchanting nhanh nhất và săn Enchant Books hiếm.",
+    "title": "Experimentation Table Superpairs (tối đa 3 charges)",
+    "body": "Experimentation Table tích tối đa 3 charges miễn phí và hồi 1 charge sau mỗi 24h (chỉ phần mua thêm lượt bằng Bits mới reset 00:00 UTC) — chơi Superpairs + Chronomatron/Ultrasequencer (kèm Guardian Pet) để cày Enchanting và săn Enchant Books hiếm.",
     "done_when": {
       "type": "skill_gte",
       "skill": "enchanting",
@@ -317,7 +332,7 @@
     "min_sb": 5,
     "max_sb": 450,
     "title": "Luôn giữ Account & Profile Upgrade chạy tại Elizabeth",
-    "body": "Các nâng cấp miễn phí tại Elizabeth (Community Center) như Minion Slots, Ender Chest Pages, Accessory Bag Slots và Sack of Sacks chỉ tốn thời gian thực — đừng để slot trống.",
+    "body": "Luôn giữ slot nâng cấp chạy tại Elizabeth (Community Center): các mục miễn phí hoàn toàn gồm Minion Slots (+5), Accessory Bag (+12), Garden Fortune (+40 FF), Magic Find (+5), Coins Allowance (+50k) và Bazaar Flipper I; riêng Ender Chest (+1 page free) và Sack of Sacks (+4 slots free) các tier sau yêu cầu SkyBlock Gems.",
     "done_when": null,
     "verified": "2026-12-28",
     "source": "https://hypixelskyblock.minecraft.wiki/w/Account_and_Profile_Upgrades"

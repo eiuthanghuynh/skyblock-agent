@@ -185,6 +185,14 @@ def evaluate_done_when(predicate: dict | None, ctx: dict | None) -> bool:
     if not ptype:
         return False
 
+    if ptype in {"all", "any"}:
+        preds = predicate.get("predicates")
+        if not isinstance(preds, list) or not preds:
+            return False
+        if ptype == "all":
+            return all(evaluate_done_when(p, ctx) for p in preds)
+        return any(evaluate_done_when(p, ctx) for p in preds)
+
     detail = ctx.get("detail") if isinstance(ctx.get("detail"), dict) else None
     local_mods = ctx.get("local_mods") if isinstance(ctx.get("local_mods"), dict) else None
     attributes = ctx.get("attributes") if isinstance(ctx.get("attributes"), dict) else None
@@ -359,7 +367,7 @@ def _gen_forge(detail: dict | None, local_mods: dict | None) -> dict | None:
             unlocked = FORGE_SLOTS_BY_HOTM.get(hotm_tier, 7 if hotm_tier >= 7 else 0)
 
     local_forge = local_mods.get("local_forge") if isinstance(local_mods, dict) else None
-    if isinstance(local_forge, list) and local_forge:
+    if isinstance(local_forge, list):
         active_count = len(local_forge)
         ready_count = sum(1 for s in local_forge if isinstance(s, dict) and s.get("ready"))
     else:
@@ -501,7 +509,7 @@ def _gen_alchemy_low(detail: dict | None) -> dict | None:
             "dyn_alchemy_low",
             "alchemy",
             f"Alchemy mới Lv {int(alch_lvl)} ở SB {sb_lvl:.0f}",
-            "Alchemy kéo Skill Average, Wisdom và God Potion duration lên rất rẻ bằng Enchanted Sugar Cane / Fermented Spider Eye (nhớ lắp Pet cần cày XP cùng lúc).",
+            "Alchemy kéo Skill Average, Intelligence và God Potion duration lên rất rẻ bằng Enchanted Sugar Cane / Fermented Spider Eye (nhớ lắp Pet cần cày XP cùng lúc).",
         )
     return None
 
@@ -544,7 +552,7 @@ def _gen_garden_locked(detail: dict | None) -> dict | None:
             "dyn_garden_locked",
             "farming",
             "The Garden vẫn chưa mở khóa/ghé thăm",
-            "Gặp Stranger (Sam) trên Private Island để mở Garden — nguồn cày Farming XP, Copper và Visitors rất ổn định.",
+            "Gặp Stranger (Sam) trên Private Island để mở Garden — nguồn cày Farming XP, Brass và Visitors rất ổn định.",
         )
     return None
 

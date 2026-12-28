@@ -53,6 +53,8 @@ SUPPORTED_PREDICATE_TYPES = {
     "museum_items_gte",
     "rift_timecharms_gte",
     "minions_unique_gte",
+    "all",
+    "any",
 }
 
 SAMPLE_SHARDS_CATALOG = {
@@ -260,12 +262,101 @@ class TestTipsCatalog(unittest.TestCase):
         mining_daily_tip = by_id.get("mining_daily_comms_fetchur_puzzler")
         self.assertIsNotNone(mining_daily_tip)
         mining_text = f"{mining_daily_tip['title']} {mining_daily_tip['body']}"
-        self.assertIn("00:00 UTC", mining_text)
+        self.assertNotIn("00:00 UTC", mining_text)
+        self.assertIn("nửa đêm giờ Hypixel", mining_text)
+        self.assertIn("ET", mining_text)
         self.assertIn("Fetchur", mining_text)
         self.assertIn("04:00/05:00 UTC", mining_text)
         self.assertIn("Puzzler", mining_text)
         self.assertIn("24h", mining_text)
         self.assertNotIn("Fetchur và Puzzler reset theo ngày UTC", mining_text)
+
+        garden_unlock_tip = by_id.get("farming_unlock_garden")
+        self.assertIsNotNone(garden_unlock_tip)
+        self.assertIn("Brass", garden_unlock_tip["body"])
+        self.assertNotIn("Copper", f"{garden_unlock_tip['title']} {garden_unlock_tip['body']}")
+
+        visitors_tip = by_id.get("farming_garden_visitors")
+        self.assertIsNotNone(visitors_tip)
+        visitors_text = f"{visitors_tip['title']} {visitors_tip['body']}"
+        self.assertIn("Brass", visitors_text)
+        self.assertNotIn("Copper", visitors_text)
+        self.assertEqual(visitors_tip["done_when"], {"type": "skill_gte", "skill": "farming", "level": 60})
+
+        starlyn_tip = by_id.get("foraging_starlyn_daily")
+        self.assertIsNotNone(starlyn_tip)
+        starlyn_text = f"{starlyn_tip['title']} {starlyn_tip['body']}"
+        self.assertEqual(starlyn_tip["done_when"], {"type": "hotf_gte", "tier": 8})
+        self.assertIn("Torrhus Canyon", starlyn_text)
+        self.assertIn("Miria", starlyn_text)
+        self.assertIn("Desert Whispers", starlyn_text)
+        self.assertIn("mỗi ngày thực", starlyn_text)
+        self.assertNotIn("mỗi ngày UTC", starlyn_text)
+
+        whispers_tip = by_id.get("foraging_whispers_perks")
+        self.assertIsNotNone(whispers_tip)
+        whispers_text = f"{whispers_tip['title']} {whispers_tip['body']}"
+        self.assertEqual(whispers_tip["done_when"], {"type": "hotf_gte", "tier": 8})
+        self.assertIn("Forest Whispers", whispers_text)
+        self.assertIn("Desert Whispers", whispers_text)
+        self.assertIn("HOTF 4–8", whispers_text)
+
+        auto_slayer_tip = by_id.get("slayer_wolf6_auto_slayer")
+        self.assertIsNotNone(auto_slayer_tip)
+        self.assertEqual(
+            auto_slayer_tip["done_when"],
+            {
+                "type": "all",
+                "predicates": [
+                    {"type": "slayer_gte", "slayer": "zombie", "level": 6},
+                    {"type": "slayer_gte", "slayer": "spider", "level": 6},
+                    {"type": "slayer_gte", "slayer": "wolf", "level": 6},
+                ],
+            },
+        )
+
+        fairy_tip = by_id.get("combat_fairy_souls_xp")
+        self.assertIsNotNone(fairy_tip)
+        fairy_text = f"{fairy_tip['title']} {fairy_tip['body']}"
+        self.assertEqual(fairy_tip["done_when"], {"type": "fairy_souls_gte", "count": 295})
+        self.assertNotIn("HP/Strength", fairy_text)
+        self.assertIn("220", fairy_text)
+        self.assertIn("295", fairy_text)
+
+        exp_tip = by_id.get("qol_experimentation_superpairs")
+        self.assertIsNotNone(exp_tip)
+        exp_text = f"{exp_tip['title']} {exp_tip['body']}"
+        self.assertIn("3 charges", exp_text)
+        self.assertIn("24h", exp_text)
+        self.assertIn("Bits", exp_text)
+        self.assertIn("00:00 UTC", exp_text)
+
+        eliz_tip = by_id.get("social_elizabeth_upgrades")
+        self.assertIsNotNone(eliz_tip)
+        eliz_text = eliz_tip["body"]
+        for needle in (
+            "Minion Slots",
+            "+5",
+            "Accessory Bag",
+            "+12",
+            "Garden Fortune",
+            "+40 FF",
+            "Magic Find",
+            "Coins Allowance",
+            "+50k",
+            "Bazaar Flipper I",
+            "Ender Chest",
+            "+1 page free",
+            "Sack of Sacks",
+            "+4 slots free",
+        ):
+            self.assertIn(needle, eliz_text)
+
+        museum_tip = by_id.get("museum_milestone_bank_xp")
+        self.assertIsNotNone(museum_tip)
+        museum_text = museum_tip["body"]
+        for needle in ("SkyBlock XP", "100 Museum SB XP", "1 Milestone", "III/VI/X/XIV/XVIII", "The Hex", "Shen's Auction"):
+            self.assertIn(needle, museum_text)
 
         self.assertNotIn("dungeons_croesus_48h", by_id)
         croesus_tip = by_id.get("dungeons_croesus_72h")
@@ -366,6 +457,54 @@ class TestEvaluateDoneWhen(unittest.TestCase):
         ctx = {"detail": _sample_detail(museum_enabled=False, museum_items=0)}
         self.assertFalse(sb_tip.evaluate_done_when({"type": "museum_items_gte", "count": 0}, ctx))
 
+    def test_composite_all_and_any_predicates(self):
+        base_ctx = {"detail": _sample_detail(zombie=4, wolf=6)}
+        auto_slayer_pred = {
+            "type": "all",
+            "predicates": [
+                {"type": "slayer_gte", "slayer": "zombie", "level": 6},
+                {"type": "slayer_gte", "slayer": "spider", "level": 6},
+                {"type": "slayer_gte", "slayer": "wolf", "level": 6},
+            ],
+        }
+        # Empty or invalid predicates list always returns False
+        self.assertFalse(sb_tip.evaluate_done_when({"type": "all", "predicates": []}, base_ctx))
+        self.assertFalse(sb_tip.evaluate_done_when({"type": "any", "predicates": []}, base_ctx))
+        self.assertFalse(sb_tip.evaluate_done_when({"type": "all", "predicates": None}, base_ctx))
+        self.assertFalse(sb_tip.evaluate_done_when({"type": "any"}, base_ctx))
+
+        # Wolf=6 alone does NOT satisfy Auto-Slayer (zombie=4, spider=3)
+        self.assertFalse(sb_tip.evaluate_done_when(auto_slayer_pred, base_ctx))
+
+        # With zombie=6, spider=6, wolf=6 -> True
+        all_6_ctx = {"detail": _sample_detail(zombie=6, wolf=6)}
+        all_6_ctx["detail"]["combat"]["slayers"]["spider"]["level"] = 6
+        self.assertTrue(sb_tip.evaluate_done_when(auto_slayer_pred, all_6_ctx))
+
+        # Any predicate: True if at least one matches, False if none
+        any_pred = {
+            "type": "any",
+            "predicates": [
+                {"type": "slayer_gte", "slayer": "zombie", "level": 6},
+                {"type": "slayer_gte", "slayer": "wolf", "level": 6},
+            ],
+        }
+        self.assertTrue(sb_tip.evaluate_done_when(any_pred, base_ctx))
+        self.assertFalse(sb_tip.evaluate_done_when(any_pred, {"detail": _sample_detail(zombie=3, wolf=3)}))
+
+        # Nested all/any
+        nested = {
+            "type": "all",
+            "predicates": [
+                any_pred,
+                {"type": "hotf_gte", "tier": 8},
+            ],
+        }
+        self.assertFalse(sb_tip.evaluate_done_when(nested, base_ctx))
+        self.assertTrue(
+            sb_tip.evaluate_done_when(nested, {"detail": _sample_detail(zombie=3, wolf=6, hotf_tier=8)})
+        )
+
 
 class TestGenerateDynamicTips(unittest.TestCase):
     def test_all_8_dynamic_rules_emit_and_clear(self):
@@ -421,6 +560,10 @@ class TestGenerateDynamicTips(unittest.TestCase):
         self.assertIn("-27.5 119 35.5", emitted["dyn_croesus_unopened"]["body"])
         self.assertNotIn("48h", emitted["dyn_croesus_unopened"]["body"])
         self.assertNotIn("/croesus", emitted["dyn_croesus_unopened"]["body"])
+        self.assertIn("Intelligence", emitted["dyn_alchemy_low"]["body"])
+        self.assertNotIn("Wisdom", emitted["dyn_alchemy_low"]["body"])
+        self.assertIn("Brass", emitted["dyn_garden_locked"]["body"])
+        self.assertNotIn("Copper", emitted["dyn_garden_locked"]["body"])
 
         clean_ctx = {
             "detail": _sample_detail(
@@ -458,6 +601,18 @@ class TestGenerateDynamicTips(unittest.TestCase):
 
     def test_empty_context_safe(self):
         self.assertEqual(sb_tip.generate_dynamic_tips({}), [])
+
+    def test_forge_empty_local_list_vs_none_fallback(self):
+        # API reports all 5 slots full, but local SkyBlockAPI file explicitly shows 0 active ([])
+        detail_full = _sample_detail(forge_unlocked=5, forge_active=5, forge_ready=0)
+        tip_empty_local = sb_tip._gen_forge(detail_full, {"local_forge": []})
+        self.assertIsNotNone(tip_empty_local)
+        self.assertEqual(tip_empty_local["id"], "dyn_forge_idle")
+        self.assertIn("5/5", tip_empty_local["body"])
+
+        # When local_forge is None (mod absent), fall back to detail["forge"]
+        self.assertIsNone(sb_tip._gen_forge(detail_full, {"local_forge": None}))
+        self.assertIsNone(sb_tip._gen_forge(detail_full, None))
 
     def test_rift_stale_uses_newer_charge_track_ts(self):
         now_utc = datetime.datetime(2026, 12, 28, 12, 0, 0, tzinfo=datetime.timezone.utc)
