@@ -190,6 +190,44 @@ def parse_minions(crafted_list: list[str]) -> dict:
     }
 
 
+def _parse_whisper_pool(
+    wh_obj: dict,
+    fc: dict,
+    active_slot: str | None,
+    legacy_keys: tuple[str, ...],
+    legacy_spent_keys: tuple[str, ...],
+) -> dict[str, int]:
+    """Parse a HOTF whisper pool across multi-loadout and legacy flat schemas."""
+    has_loadout_dict = isinstance(wh_obj, dict) and (
+        "total" in wh_obj or any(isinstance(v, dict) and "spent" in v for v in wh_obj.values())
+    )
+    if has_loadout_dict:
+        total = int(wh_obj.get("total", 0) or 0)
+        spent = 0
+        if active_slot and isinstance(wh_obj.get(active_slot), dict) and "spent" in wh_obj[active_slot]:
+            spent = int(wh_obj[active_slot].get("spent", 0) or 0)
+        elif isinstance(wh_obj.get("1"), dict) and "spent" in wh_obj["1"]:
+            spent = int(wh_obj["1"].get("spent", 0) or 0)
+        else:
+            for val in wh_obj.values():
+                if isinstance(val, dict) and "spent" in val:
+                    spent = int(val.get("spent", 0) or 0)
+                    break
+        return {"available": max(0, total - spent), "spent": spent, "total": total}
+
+    avail = 0
+    for k in legacy_keys:
+        if k in fc:
+            avail = int(fc.get(k, 0) or 0)
+            break
+    spent = 0
+    for k in legacy_spent_keys:
+        if k in fc:
+            spent = int(fc.get(k, 0) or 0)
+            break
+    return {"available": avail, "spent": spent, "total": avail + spent}
+
+
 def parse_skill_tree(member: dict) -> tuple[dict, dict]:
     """Parse HOTM (mining) & HOTF (foraging) from v2 skill_tree with mining_core/foraging_core fallback."""
     st = member.get("skill_tree") or {}
@@ -221,6 +259,11 @@ def parse_skill_tree(member: dict) -> tuple[dict, dict]:
     glac_spent = int(mc.get("powder_spent_glacite", 0) or 0)
     glac_avail = max(0, glac_total - glac_spent)
 
+    raw_tutorial = (member.get("objectives") or {}).get("tutorial") or []
+    commissions_milestones = [
+        s for s in raw_tutorial if isinstance(s, str) and "commission_milestone_reward" in s
+    ]
+
     hotm = {
         "tier": hotm_tier,
         "xp": round(hotm_xp, 1),
@@ -232,7 +275,7 @@ def parse_skill_tree(member: dict) -> tuple[dict, dict]:
         "nodes": hotm_nodes,
         "toggles": hotm_toggles,
         "greater_mines_visited": bool(mc.get("greater_mines_last_access")),
-        "commissions_milestones": (member.get("objectives") or {}).get("tutorial"),
+        "commissions_milestones": commissions_milestones,
     }
 
     # HOTF (Heart of the Forest)
@@ -244,35 +287,33 @@ def parse_skill_tree(member: dict) -> tuple[dict, dict]:
     if hotf_tier == 0 and hotf_nodes:
         hotf_tier = 1
 
-    # Hypixel 2026 whispers schema: foraging_core.whispers.{forest,desert}.{total, "1": {spent}}
     wh = fc.get("whispers") or {}
-    fw_obj = wh.get("forest") or {}
-    if isinstance(fw_obj, dict) and ("total" in fw_obj or "1" in fw_obj):
-        fw_total = int(fw_obj.get("total", 0) or 0)
-        fw_spent = int((fw_obj.get("1") or {}).get("spent", 0) or 0)
-        fw_avail = max(0, fw_total - fw_spent)
-    else:
-        fw_avail = int(fc.get("forests_whispers", fc.get("forest_whispers", 0)) or 0)
-        fw_spent = int(fc.get("forests_whispers_spent", fc.get("forest_whispers_spent", 0)) or 0)
-        fw_total = fw_avail + fw_spent
-
-    dw_obj = wh.get("desert") or {}
-    if isinstance(dw_obj, dict) and ("total" in dw_obj or "1" in dw_obj):
-        dw_total = int(dw_obj.get("total", 0) or 0)
-        dw_spent = int((dw_obj.get("1") or {}).get("spent", 0) or 0)
-        dw_avail = max(0, dw_total - dw_spent)
-    else:
-        dw_avail = int(fc.get("deserts_whispers", fc.get("desert_whispers", 0)) or 0)
-        dw_spent = int(fc.get("deserts_whispers_spent", fc.get("desert_whispers_spent", 0)) or 0)
-        dw_total = dw_avail + dw_spent
+    raw_loadout = st.get("selected_loadout")
+    if raw_loadout is None:
+        raw_loadout = fc.get("active_loadout") if fc.get("active_loadout") is not None else fc.get("selected_loadout")
+    active_loadout = str(raw_loadout) if raw_loadout is not None else None
+    forest_whispers = _parse_whisper_pool(
+        wh.get("forest") or {},
+        fc,
+        active_loadout,
+        ("forests_whispers", "forest_whispers"),
+        ("forests_whispers_spent", "forest_whispers_spent"),
+    )
+    desert_whispers = _parse_whisper_pool(
+        wh.get("desert") or {},
+        fc,
+        active_loadout,
+        ("deserts_whispers", "desert_whispers"),
+        ("deserts_whispers_spent", "desert_whispers_spent"),
+    )
 
     hotf = {
         "tier": hotf_tier,
         "xp": round(hotf_xp, 1),
         "selected_ability": hotf_ability,
         "tokens_spent": int((st.get("tokens_spent") or {}).get("forest", 0) or 0),
-        "forest_whispers": {"available": fw_avail, "spent": fw_spent, "total": fw_total},
-        "desert_whispers": {"available": dw_avail, "spent": dw_spent, "total": dw_total},
+        "forest_whispers": forest_whispers,
+        "desert_whispers": desert_whispers,
         "nodes": hotf_nodes,
     }
     return hotm, hotf
@@ -329,26 +370,44 @@ def parse_inventories(member: dict) -> tuple[dict, dict]:
             if items:
                 backpacks[str(bp_slot)] = items
 
+    def _extract_loadout_slot_items(loadout_section: dict | None, piece_keys: tuple[str, ...]) -> list[dict]:
+        out: list[dict] = []
+        if not isinstance(loadout_section, dict):
+            return out
+        for slot_key, slot_obj in sorted(
+            loadout_section.items(),
+            key=lambda kv: int(kv[0]) if str(kv[0]).lstrip("-").isdigit() else 999,
+        ):
+            if not isinstance(slot_obj, dict):
+                continue
+            try:
+                w_slot: int | None = int(slot_key)
+            except (TypeError, ValueError):
+                w_slot = None
+            for pk in piece_keys:
+                for it in dec(slot_obj.get(pk)):
+                    if w_slot is not None:
+                        it["wardrobe_slot"] = w_slot
+                    out.append(it)
+        return out
+
     wardrobe_items = dec(inv_root.get("wardrobe_contents"))
     loadout = member.get("loadout") or {}
-    if not wardrobe_items and isinstance(loadout.get("armor"), dict):
-        for slot_key, slot_obj in sorted(loadout["armor"].items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 999):
-            if not isinstance(slot_obj, dict):
-                continue
-            for piece_key in ("HELMET", "CHESTPLATE", "LEGGINGS", "BOOTS"):
-                wardrobe_items.extend(dec(slot_obj.get(piece_key)))
-    if isinstance(loadout.get("equipment"), dict):
-        for slot_key, slot_obj in sorted(loadout["equipment"].items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 999):
-            if not isinstance(slot_obj, dict):
-                continue
-            for ek in ("EQUIPMENT_SLOT_1", "EQUIPMENT_SLOT_2", "EQUIPMENT_SLOT_3", "EQUIPMENT_SLOT_4"):
-                wardrobe_items.extend(dec(slot_obj.get(ek)))
+    if not wardrobe_items:
+        wardrobe_items = _extract_loadout_slot_items(
+            loadout.get("armor"), ("HELMET", "CHESTPLATE", "LEGGINGS", "BOOTS")
+        )
+    equipment_wardrobe_items = _extract_loadout_slot_items(
+        loadout.get("equipment"),
+        ("EQUIPMENT_SLOT_1", "EQUIPMENT_SLOT_2", "EQUIPMENT_SLOT_3", "EQUIPMENT_SLOT_4"),
+    )
 
     gear = {
         "armor": dec(inv_root.get("inv_armor")),
         "equipment": dec(inv_root.get("equipment_contents")),
         "inventory": dec(inv_root.get("inv_contents")),
         "wardrobe": wardrobe_items,
+        "equipment_wardrobe": equipment_wardrobe_items,
         "talisman_bag": dec(bags.get("talisman_bag")),
         "ender_chest": dec(inv_root.get("ender_chest_contents")),
         "personal_vault": dec(inv_root.get("personal_vault_contents")),
@@ -359,7 +418,7 @@ def parse_inventories(member: dict) -> tuple[dict, dict]:
     }
     vis = {
         "inventories": bool(inv_root.get("inv_contents") or inv_root.get("inv_armor")),
-        "vault": bool(inv_root.get("personal_vault_contents")),
+        "vault": "personal_vault_contents" in inv_root and inv_root.get("personal_vault_contents") is not None,
     }
     return gear, vis
 
@@ -368,8 +427,10 @@ def parse_museum(museum_resp: dict | None, uuid: str) -> dict:
     if not museum_resp or not museum_resp.get("success"):
         return {"enabled": False, "value": 0, "appraisal": False, "items_count": 0, "special_count": 0, "items": {}}
     members = museum_resp.get("members") or {}
-    m = members.get(uuid) or members.get(uuid.replace("-", ""))
-    if not m:
+    m = members.get(uuid)
+    if m is None:
+        m = members.get(uuid.replace("-", ""))
+    if not isinstance(m, dict):
         return {"enabled": False, "value": 0, "appraisal": False, "items_count": 0, "special_count": 0, "items": {}}
     raw_items = m.get("items") or {}
     parsed_items = {}
@@ -396,8 +457,9 @@ def parse_museum(museum_resp: dict | None, uuid: str) -> dict:
 def parse_garden(garden_resp: dict | None, member: dict) -> dict:
     g = (garden_resp or {}).get("garden") if isinstance(garden_resp, dict) else None
     g_mem = (member.get("garden_player_data") or {})
+    brass_val = int(g_mem.get("brass", g_mem.get("copper", 0)) or 0)
     if not g:
-        return {"enabled": False, "level": 0, "xp": 0, "copper": int(g_mem.get("copper", 0) or 0)}
+        return {"enabled": False, "level": 0, "xp": 0, "brass": brass_val, "copper": brass_val}
     xp = float(g.get("garden_experience", 0) or 0)
     lvl = xp_to_level(xp, GARDEN_XP, base_level=1)
     comp_data = g.get("commission_data") or {}
@@ -405,12 +467,14 @@ def parse_garden(garden_resp: dict | None, member: dict) -> dict:
         "enabled": True,
         "level": lvl,
         "xp": round(xp, 1),
-        "copper": int(g_mem.get("copper", 0) or 0),
+        "brass": brass_val,
+        "copper": brass_val,
         "visitors_served": int(comp_data.get("total_completed", 0) or 0),
         "unique_visitors": int(comp_data.get("unique_npcs_served", 0) or 0),
         "unlocked_plots": len(g.get("unlocked_plots_ids") or []),
         "crop_milestones": g.get("resources_collected") or {},
-        "greenhouse": g.get("greenhouse") or g.get("composter_data") or {},
+        "greenhouse": g.get("greenhouse") or {},
+        "composter": g.get("composter_data") or {},
     }
 
 
@@ -606,6 +670,12 @@ def build_profile_detail(
     cookie_buff = bool(prof_meta.get("cookie_buff_active", False))
     attrs = (member.get("attributes") or {}).get("stacks") or {}
     shards = ((member.get("shards") or {}).get("owned") or [])
+    abiphone_data = (member.get("nether_island_player_data") or {}).get("abiphone") or {}
+    raw_contacts = abiphone_data.get("active_contacts")
+    if isinstance(raw_contacts, (list, tuple, set, dict)):
+        abiphone_contacts = len(raw_contacts)
+    else:
+        abiphone_contacts = int(raw_contacts or 0)
 
     api_vis = {
         "skills": skills_visible,
@@ -624,6 +694,7 @@ def build_profile_detail(
             "profile_name": pname,
             "mode": mode,
             "synced_at": now.strftime("%Y-%m-%d %H:%M"),
+            "synced_at_ts": int(now.timestamp()),
             "last_save_ts": last_save_ts,
             "api_visibility": api_vis,
         },
@@ -684,27 +755,31 @@ def build_profile_detail(
             "chocolate_rabbits": cf_rabbits,
             "attributes_count": len(attrs),
             "shards_count": len(shards),
+            "abiphone_contacts": abiphone_contacts,
         },
     }
 
 
-def extract_existing_deltas(state_path: Path, api_ts_sec: int | None) -> list[str]:
+def extract_existing_deltas(
+    state_path: Path, api_ts_sec: int | None, synced_at_ts: int | None = None
+) -> list[str]:
     if not state_path.exists():
         return []
     text = state_path.read_text(encoding="utf-8", errors="replace")
     m = re.search(r"## Session Delta[^\n]*\n(.*?)(?=\n## |\Z)", text, re.S)
     if not m:
         return []
+    cutoff_ts = api_ts_sec if api_ts_sec else synced_at_ts
     kept = []
     for raw in m.group(1).splitlines():
         line = raw.strip()
         if not line.startswith("- "):
             continue
         ts_m = re.match(r"-\s*\[(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\]", line)
-        if ts_m and api_ts_sec:
+        if ts_m and cutoff_ts:
             try:
                 dt = datetime.datetime.strptime(ts_m.group(1), "%Y-%m-%d %H:%M")
-                if dt.timestamp() <= api_ts_sec:
+                if dt.timestamp() <= cutoff_ts:
                     continue
             except ValueError:
                 pass
@@ -796,6 +871,24 @@ def _format_local_mods_line(local_mods: dict, now_dt: datetime.datetime) -> str:
     )
 
 
+def _all_owned_items(gear: dict) -> list[dict]:
+    items: list[dict] = []
+    for key in (
+        "talisman_bag",
+        "inventory",
+        "ender_chest",
+        "personal_vault",
+        "wardrobe",
+        "equipment_wardrobe",
+        "armor",
+        "equipment",
+    ):
+        items.extend(it for it in (gear.get(key) or []) if isinstance(it, dict))
+    for bp_items in (gear.get("backpacks") or {}).values():
+        items.extend(it for it in (bp_items or []) if isinstance(it, dict))
+    return items
+
+
 def render_state_md(
     detail: dict,
     deltas: list[str] | None = None,
@@ -824,9 +917,9 @@ def render_state_md(
     if api_ts > 0:
         api_dt = datetime.datetime.fromtimestamp(api_ts)
         age_min = max(0, int((now.timestamp() - api_ts) / 60))
-        api_updated_str = f"{api_dt.strftime('%Y-%m-%d %H:%M')} (~{age_min}m ago)"
+        synced_str = f"{meta['synced_at']} | **API Saved:** {api_dt.strftime('%Y-%m-%d %H:%M')} (~{age_min}m ago)"
     else:
-        api_updated_str = "live (direct Hypixel v2)"
+        synced_str = f"{meta['synced_at']} (Hypixel API v2)"
 
     vis = meta["api_visibility"]
     vis_str = ", ".join(f"{k}={'ON' if v else 'OFF'}" for k, v in vis.items())
@@ -854,9 +947,14 @@ def render_state_md(
         gaps.append(f"**Low Accessory Power ({cbt['mp']} MP, {cbt['selected_power']}):** High-ROI damage/stat upgrade.")
     if cbt["tuning_max"] > cbt["tuning_spent"]:
         gaps.append(f"**Unspent Tuning ({cbt['tuning_max'] - cbt['tuning_spent']} pts unused):** Visit Maxwell in Hub.")
+    skills_map = lvl.get("skills") or {}
+    skills_known = bool(vis.get("skills"))
+    combat_ok_for_cata = not skills_known or "combat" not in skills_map or int(skills_map["combat"].get("level", 0) or 0) >= 15
+    ench_ok_for_exp = not skills_known or "enchanting" not in skills_map or int(skills_map["enchanting"].get("level", 0) or 0) >= 10
+
     if misc["fairy_souls"] < 100:
         gaps.append(f"**Low Fairy Souls ({misc['fairy_souls']}):** Free SkyBlock XP + Backpack slots.")
-    if cbt["catacombs_level"] == 0:
+    if cbt["catacombs_level"] == 0 and combat_ok_for_cata:
         gaps.append("**Catacombs 0:** Dungeons untouched.")
     if cbt["slayers"]["zombie"]["level"] < 3:
         gaps.append("**Zombie Slayer < 3:** Zombie 3 unlocks Maddox Batphone.")
@@ -881,14 +979,13 @@ def render_state_md(
                 f"**Forge ({active_forge}/{unlocked_forge} active):** "
                 f"{unlocked_forge - active_forge} idle slot(s) available."
             )
-    if daily_summary is not None and int(daily_summary.get("experiments_superpairs", 0) or 0) == 0:
+    if daily_summary is not None and int(daily_summary.get("experiments_superpairs", 0) or 0) == 0 and ench_ok_for_exp:
         gaps.append("**Experimentation Table (0/1 today):** Claim daily Superpairs for Enchanting XP & T7 books.")
     if local_mods is not None:
         _, kings_met = _local_mods_counts(local_mods)
         has_king_talisman = any(
             str(it.get("id") or "").upper() == "KING_TALISMAN"
-            for it in (gear.get("talisman_bag") or [])
-            if isinstance(it, dict)
+            for it in _all_owned_items(gear)
         )
         if kings_met < 7 and not has_king_talisman:
             gaps.append(f"**King Talisman ({kings_met}/7 Kings met):** Talk to remaining Kings in Dwarven Mines Royal Palace.")
@@ -902,7 +999,8 @@ def render_state_md(
 
     delta_block = "\n".join(deltas) if deltas else "_None_"
     mus_str = f"ON ({mus['items_count']} items, {fmt_num(mus['value'])} val)" if mus["enabled"] else "OFF"
-    gdn_str = f"Lv {gdn['level']} (Copper {fmt_num(gdn['copper'])}, Visitors {gdn.get('visitors_served', 0)}, Plots {gdn.get('unlocked_plots', 0)})" if gdn["enabled"] else "Locked/Empty"
+    gdn_brass = gdn.get("brass", gdn.get("copper", 0))
+    gdn_str = f"Lv {gdn['level']} (Brass {fmt_num(gdn_brass)}, Visitors {gdn.get('visitors_served', 0)}, Plots {gdn.get('unlocked_plots', 0)})" if gdn["enabled"] else "Locked/Empty"
     forge_suffix = (
         f" | Forge: {active_forge}/{unlocked_forge} active ({ready_forge} ready)"
         if unlocked_forge > 0
@@ -918,7 +1016,7 @@ def render_state_md(
 
     return f"""# Player State: {meta['ign']} ({meta['mode']} / {meta['profile_name']})
 
-- **Source:** Official Hypixel API v2 | **Synced:** {meta['synced_at']} | **API Saved:** {api_updated_str}
+- **Source:** Official Hypixel API v2 | **Synced:** {synced_str}
 - **API Visibility:** {vis_str}
 - **SB Level:** {lvl['sb_level']} | **Skill Avg:** {lvl['skill_avg']} | **Cookie:** {misc['cookie_buff']}
 - **Economy (Cash):** Purse {fmt_num(eco['purse'])} | Bank {fmt_num(eco['total_bank'])} | **Total Cash {fmt_num(eco['total_cash'])}**
@@ -1037,7 +1135,7 @@ def main():
         if e.code in (401, 403):
             print(
                 f"[ERROR] Hypixel API Key không hợp lệ hoặc đã hết hạn (HTTP {e.code}).\n"
-                "Nếu bạn dùng Development Key (hết hạn sau 24h), hãy tạo key mới tại:\n"
+                "Nếu bạn dùng Development Key (hết hạn sau 72h (3 days)), hãy tạo key mới tại:\n"
                 "  https://developer.hypixel.net/dashboard\n"
                 "Sau đó cập nhật bằng lệnh:\n"
                 "  python tools/sb_sync.py --set-key <NEW_KEY>",
@@ -1085,7 +1183,9 @@ def main():
     _, daily_summary, local_mods = _sync_local_telemetry(cfg, uuid, pname, detail=detail)
     if local_mods is not None:
         detail["local_mods"] = local_mods
-    deltas = extract_existing_deltas(STATE_PATH, detail["meta"].get("last_save_ts"))
+    deltas = extract_existing_deltas(
+        STATE_PATH, detail["meta"].get("last_save_ts"), detail["meta"].get("synced_at_ts")
+    )
     md = render_state_md(detail, deltas=deltas, daily_summary=daily_summary, local_mods=local_mods)
 
     # Persist config, Tier-2 detail cache, and Tier-1 state.md

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -55,6 +56,12 @@ def make_item_nbt_compound(
     lore: list[str] | None = None,
     gems: dict | None = None,
     donated_museum: bool = False,
+    pet_info: str | None = None,
+    drill_parts: dict[str, str] | None = None,
+    ability_scroll: list[str] | None = None,
+    ethermerge: int = 0,
+    talisman_enrichment: str = "",
+    attributes: dict[str, int] | None = None,
 ) -> bytes:
     extra_fields = [_nbt_tag(8, "id", _nbt_str(item_id))]
     if reforge:
@@ -67,6 +74,20 @@ def make_item_nbt_compound(
         extra_fields.append(_nbt_tag(3, "rarity_upgrades", struct.pack(">i", recomb)))
     if donated_museum:
         extra_fields.append(_nbt_tag(1, "donated_museum", struct.pack(">b", 1)))
+    if pet_info is not None:
+        extra_fields.append(_nbt_tag(8, "petInfo", _nbt_str(pet_info)))
+    if drill_parts:
+        for dk, dv in drill_parts.items():
+            extra_fields.append(_nbt_tag(8, dk, _nbt_str(dv)))
+    if ability_scroll:
+        extra_fields.append(_nbt_tag(9, "ability_scroll", _nbt_list(8, [_nbt_str(s) for s in ability_scroll])))
+    if ethermerge:
+        extra_fields.append(_nbt_tag(1, "ethermerge", struct.pack(">b", ethermerge)))
+    if talisman_enrichment:
+        extra_fields.append(_nbt_tag(8, "talisman_enrichment", _nbt_str(talisman_enrichment)))
+    if attributes:
+        a_fields = [_nbt_tag(3, k, struct.pack(">i", v)) for k, v in attributes.items()]
+        extra_fields.append(_nbt_tag(10, "attributes", _nbt_compound(a_fields)))
     if enchants:
         e_fields = [_nbt_tag(3, k, struct.pack(">i", v)) for k, v in enchants.items()]
         extra_fields.append(_nbt_tag(10, "enchantments", _nbt_compound(e_fields)))
@@ -934,6 +955,259 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
         )
         self.assertIn("72h", md)
         self.assertNotIn("48h", md)
+
+    def test_nbt_parser_strips_pua_and_extracts_extended_fields(self):
+        self.assertEqual(nbt_parser.strip_mc("§6\ue067 Titanium Drill \uf8ff"), "Titanium Drill")
+
+        pet_json = json.dumps({"type": "SILVERFISH", "tier": "LEGENDARY", "exp": 2300000})
+        b64 = encode_inv_b64([
+            make_item_nbt_compound(
+                "§6\ue028 Titanium Drill DR-X655",
+                "TITANIUM_DRILL_4",
+                drill_parts={
+                    "drill_part_fuel_tank": "PERFECTLY_CUT_FUEL_TANK",
+                    "drill_part_engine": "AMBER_POLISHED_DRILL_ENGINE",
+                    "drill_part_upgrade_module": "GOBLIN_OMELETTE_SUNNY_SIDE",
+                },
+            ),
+            make_item_nbt_compound(
+                "§dWithered Hyperion",
+                "HYPERION",
+                ability_scroll=["IMPLOSION_SCROLL", "WITHER_SHIELD_SCROLL", "SHADOW_WARP_SCROLL"],
+                ethermerge=1,
+            ),
+            make_item_nbt_compound(
+                "§6Hegemony Artifact",
+                "HEGEMONY_ARTIFACT",
+                talisman_enrichment="magic_find",
+                attributes={"mana_pool": 5, "dominance": 4},
+            ),
+            make_item_nbt_compound("§6[Lvl 100] Silverfish", "PET", pet_info=pet_json),
+            make_item_nbt_compound("§7Corrupt Pet", "PET", pet_info="{bad-json"),
+        ])
+        items = nbt_parser.decode_inventory_b64(b64)
+        self.assertEqual(len(items), 5)
+
+        drill, hyp, hege, pet_ok, pet_bad = items
+        self.assertEqual(drill["name"], "Titanium Drill DR-X655")
+        self.assertEqual(
+            drill["drill_parts"],
+            {
+                "fuel_tank": "PERFECTLY_CUT_FUEL_TANK",
+                "engine": "AMBER_POLISHED_DRILL_ENGINE",
+                "upgrade_module": "GOBLIN_OMELETTE_SUNNY_SIDE",
+            },
+        )
+        self.assertEqual(hyp["ability_scroll"], ["IMPLOSION_SCROLL", "WITHER_SHIELD_SCROLL", "SHADOW_WARP_SCROLL"])
+        self.assertTrue(hyp["ethermerge"])
+        self.assertEqual(hege["enrichment"], "magic_find")
+        self.assertEqual(hege["attributes"], {"mana_pool": 5, "dominance": 4})
+        self.assertEqual(pet_ok["pet_info"], pet_json)
+        self.assertEqual(pet_ok["pet_info_parsed"], {"type": "SILVERFISH", "tier": "LEGENDARY", "exp": 2300000})
+        self.assertEqual(pet_bad["pet_info"], "{bad-json")
+        self.assertIsNone(pet_bad["pet_info_parsed"])
+
+    def test_sync_v2_timestamps_deltas_wardrobe_brass_greenhouse_abiphone_hotm_hotf(self):
+        uuid = "00000000000040008000000000000001"
+        now = datetime.datetime(2026, 12, 28, 22, 18)
+        now_ts = int(now.timestamp())
+
+        w_helm_b64 = encode_inv_b64([make_item_nbt_compound("§6Jaded Sorrow Helmet", "SORROW_HELMET")])
+        w_equip_b64 = encode_inv_b64([make_item_nbt_compound("§5Royal Mithril Necklace", "MITHRIL_NECKLACE")])
+
+        profile_obj = {
+            "profile_id": "11111111111141118111111111111111",
+            "cute_name": "Banana",
+            "members": {
+                uuid: {
+                    "currencies": {"coin_purse": 500.0},
+                    "leveling": {"experience": 5000},
+                    "objectives": {
+                        "tutorial": [
+                            "first_join",
+                            "stat_unlock_notification_mining_fortune",
+                            "commission_milestone_reward_royal_compass",
+                            "commission_milestone_reward_mining_xp_tier_1",
+                        ]
+                    },
+                    "skill_tree": {
+                        "selected_loadout": 2,
+                        "experience": {"foraging": 15_000},
+                    },
+                    "foraging_core": {
+                        "whispers": {
+                            "forest": {"total": 5_000, "1": {"spent": 500}, "2": {"spent": 2_000}},
+                            "desert": {"total": 1_200, "3": {"spent": 400}},
+                        }
+                    },
+                    "loadout": {
+                        "armor": {"2": {"HELMET": {"data": w_helm_b64}}},
+                        "equipment": {"3": {"EQUIPMENT_SLOT_1": {"data": w_equip_b64}}},
+                    },
+                    "nether_island_player_data": {
+                        "abiphone": {"active_contacts": ["Maddox", "Elizabeth", "Sirius"]},
+                    },
+                }
+            },
+        }
+        garden_resp = {
+            "success": True,
+            "garden": {
+                "garden_experience": 1_500,
+                "unlocked_plots_ids": ["beginning"],
+                "commission_data": {"total_completed": 5, "unique_npcs_served": 3},
+                "resources_collected": {"WHEAT": 1000},
+                "greenhouse": {"slots": 4, "growth_stage": 2},
+                "composter_data": {"organic_matter": 5000, "fuel_units": 1200},
+            },
+        }
+        profile_obj["members"][uuid]["garden_player_data"] = {"copper": 350}
+
+        detail = sb_sync.build_profile_detail(
+            "TestPlayer", uuid, profile_obj, None, garden_resp, {}, {}, now_dt=now
+        )
+        self.assertEqual(detail["meta"]["last_save_ts"], 0)
+        self.assertEqual(detail["meta"]["synced_at_ts"], now_ts)
+        self.assertEqual(detail["hotm"]["commissions_milestones"], [
+            "commission_milestone_reward_royal_compass",
+            "commission_milestone_reward_mining_xp_tier_1",
+        ])
+        self.assertEqual(detail["hotf"]["forest_whispers"], {"available": 3_000, "spent": 2_000, "total": 5_000})
+        self.assertEqual(detail["hotf"]["desert_whispers"], {"available": 800, "spent": 400, "total": 1_200})
+        self.assertEqual(len(detail["gear"]["wardrobe"]), 1)
+        self.assertEqual(detail["gear"]["wardrobe"][0]["id"], "SORROW_HELMET")
+        self.assertEqual(detail["gear"]["wardrobe"][0]["wardrobe_slot"], 2)
+        self.assertEqual(len(detail["gear"]["equipment_wardrobe"]), 1)
+        self.assertEqual(detail["gear"]["equipment_wardrobe"][0]["id"], "MITHRIL_NECKLACE")
+        self.assertEqual(detail["gear"]["equipment_wardrobe"][0]["wardrobe_slot"], 3)
+        self.assertEqual(detail["garden"]["brass"], 350)
+        self.assertEqual(detail["garden"]["copper"], 350)
+        self.assertEqual(detail["garden"]["greenhouse"], {"slots": 4, "growth_stage": 2})
+        self.assertEqual(detail["garden"]["composter"], {"organic_matter": 5000, "fuel_units": 1200})
+        self.assertEqual(detail["misc"]["abiphone_contacts"], 3)
+
+        md = sb_sync.render_state_md(detail, now_dt=now)
+        self.assertIn("**Synced:** 2026-12-28 22:18 (Hypixel API v2)", md)
+        self.assertNotIn("API Saved:", md)
+        self.assertIn("Brass 350", md)
+
+        buf_gear = io.StringIO()
+        with contextlib.redirect_stdout(buf_gear):
+            sb_inspect.show_gear(detail, None)
+        gear_out = buf_gear.getvalue()
+        self.assertIn("=== Equipment Wardrobe (1) ===", gear_out)
+        self.assertIn("MITHRIL_NECKLACE", gear_out)
+
+        buf_gdn = io.StringIO()
+        with contextlib.redirect_stdout(buf_gdn):
+            sb_inspect.show_garden(detail, None)
+        gdn_out = buf_gdn.getvalue()
+        self.assertIn("Brass: 350", gdn_out)
+        self.assertIn("Greenhouse:", gdn_out)
+        self.assertIn("Composter:", gdn_out)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            st_path = Path(tmp) / "state.md"
+            st_path.write_text(
+                "## Session Delta (Overrides older API Snapshot)\n"
+                "- [2026-12-28 22:10] Old delta before sync\n"
+                "- [2026-12-28 22:18] Exact sync boundary delta\n"
+                "- [2026-12-28 22:25] Newer delta after sync\n",
+                encoding="utf-8",
+            )
+            kept = sb_sync.extract_existing_deltas(
+                st_path, detail["meta"]["last_save_ts"], detail["meta"]["synced_at_ts"]
+            )
+            self.assertEqual(kept, ["- [2026-12-28 22:25] Newer delta after sync"])
+
+    def test_auto_gap_flags_gating_king_talisman_containers_and_api_visibility(self):
+        uuid = "00000000000040008000000000000001"
+        now = datetime.datetime(2026, 12, 28, 22, 30)
+        skills_res = {
+            "skills": {
+                "ENCHANTING": {"levels": [{"level": 1, "totalExpRequired": 50}, {"level": 10, "totalExpRequired": 5_000}]},
+                "COMBAT": {"levels": [{"level": 1, "totalExpRequired": 50}, {"level": 15, "totalExpRequired": 50_000}]},
+            }
+        }
+        empty_b64 = encode_inv_b64([])
+        profile_obj = {
+            "profile_id": "pid-1",
+            "cute_name": "Banana",
+            "members": {
+                uuid: {
+                    "currencies": {"coin_purse": 100.0},
+                    "leveling": {"experience": 1000},
+                    "player_data": {"experience": {"SKILL_ENCHANTING": 100, "SKILL_COMBAT": 100}},
+                    "inventory": {
+                        "inv_contents": {"data": empty_b64},
+                        "personal_vault_contents": {"data": empty_b64},
+                    },
+                }
+            },
+        }
+        museum_resp = {"success": True, "members": {uuid: {"value": 0, "items": {}, "special": []}}}
+        detail = sb_sync.build_profile_detail(
+            "TestPlayer", uuid, profile_obj, museum_resp, None, skills_res, {}, now_dt=now
+        )
+        self.assertTrue(detail["meta"]["api_visibility"]["vault"])
+        self.assertTrue(detail["meta"]["api_visibility"]["museum"])
+
+        md = sb_sync.render_state_md(
+            detail,
+            now_dt=now,
+            daily_summary={"utc_day": "2026-12-28", "reset_in_str": "1h 30m", "experiments_superpairs": 0},
+            local_mods={"kings_met": 3, "placed_minions": [], "bazaar_orders": {}, "effects": {}},
+        )
+        self.assertNotIn("Experimentation Table", md)
+        self.assertNotIn("Catacombs 0", md)
+        self.assertIn("King Talisman (3/7 Kings met)", md)
+
+        # Put KING_TALISMAN in ender_chest and raise Enchanting>=10, Combat>=15
+        king_b64 = encode_inv_b64([make_item_nbt_compound("§aKing Talisman", "KING_TALISMAN")])
+        profile_obj["members"][uuid]["player_data"]["experience"] = {
+            "SKILL_ENCHANTING": 10_000,
+            "SKILL_COMBAT": 60_000,
+        }
+        profile_obj["members"][uuid]["inventory"]["ender_chest_contents"] = {"data": king_b64}
+        detail2 = sb_sync.build_profile_detail(
+            "TestPlayer", uuid, profile_obj, museum_resp, None, skills_res, {}, now_dt=now
+        )
+        md2 = sb_sync.render_state_md(
+            detail2,
+            now_dt=now,
+            daily_summary={"utc_day": "2026-12-28", "reset_in_str": "1h 30m", "experiments_superpairs": 0},
+            local_mods={"kings_met": 3, "placed_minions": [], "bazaar_orders": {}, "effects": {}},
+        )
+        self.assertIn("Experimentation Table (0/1 today)", md2)
+        self.assertIn("Catacombs 0", md2)
+        self.assertNotIn("King Talisman", md2)
+
+    def test_dev_api_key_expiry_notice_72h(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cfg_path = tmp_path / "config.json"
+            cfg_path.write_text(
+                json.dumps({"ign": "TestPlayer", "uuid": "00000000000040008000000000000001"}),
+                encoding="utf-8",
+            )
+            env_path = tmp_path / ".env"
+            env_path.write_text("HYPIXEL_API_KEY=expired-key\n", encoding="utf-8")
+
+            err_403 = urllib.error.HTTPError("https://api.hypixel.net", 403, "Forbidden", {}, None)
+            stderr_buf = io.StringIO()
+            with (
+                mock.patch.object(sb_sync, "CONFIG_PATH", cfg_path),
+                mock.patch.object(sb_sync, "ENV_PATH", env_path),
+                mock.patch.object(sb_sync, "fetch_json", side_effect=err_403),
+                mock.patch.object(sys, "argv", ["sb_sync.py"]),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
+                with self.assertRaises(SystemExit) as ctx:
+                    sb_sync.main()
+            self.assertEqual(ctx.exception.code, 3)
+            err_text = stderr_buf.getvalue()
+            self.assertIn("72h (3 days)", err_text)
+            self.assertNotIn("24h", err_text)
 
 
 if __name__ == "__main__":

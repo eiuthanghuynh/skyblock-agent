@@ -55,6 +55,8 @@ def fmt_item_full(it: dict) -> str:
         meta.append("Recomb")
     if it.get("hpb"):
         meta.append(f"HPB:{it['hpb']}")
+    if it.get("wardrobe_slot") is not None:
+        meta.append(f"Slot {it['wardrobe_slot']}")
     if it.get("soulbound"):
         meta.append("Soulbound")
     line = f"- {head}" + (f" ({', '.join(meta)})" if meta else "")
@@ -123,7 +125,13 @@ def show_hotf(d: dict, _flt):
 
 def show_gear(d: dict, flt):
     g = d["gear"]
-    for key, title in [("armor", "Armor"), ("equipment", "Equipment"), ("inventory", "Inventory"), ("wardrobe", "Wardrobe")]:
+    for key, title in [
+        ("armor", "Armor"),
+        ("equipment", "Equipment"),
+        ("inventory", "Inventory"),
+        ("wardrobe", "Wardrobe"),
+        ("equipment_wardrobe", "Equipment Wardrobe"),
+    ]:
         items = [it for it in g.get(key) or [] if match_filter(it["name"] + " " + it.get("id", ""), flt)]
         print(f"=== {title} ({len(items)}) ===")
         for it in items:
@@ -187,14 +195,17 @@ def show_garden(d: dict, _flt):
     print(f"=== Garden | Enabled: {g['enabled']} | Level: {g['level']} ({fmt_num(g['xp'])} XP) ===")
     if not g["enabled"]:
         return
-    print(f"Copper: {fmt_num(g['copper'])} | Visitors: {g.get('visitors_served', 0)} ({g.get('unique_visitors', 0)} unique) | Plots: {g.get('unlocked_plots', 0)}")
+    brass_val = g.get("brass", g.get("copper", 0))
+    print(f"Brass: {fmt_num(brass_val)} | Visitors: {g.get('visitors_served', 0)} ({g.get('unique_visitors', 0)} unique) | Plots: {g.get('unlocked_plots', 0)}")
     crops = g.get("crop_milestones") or {}
     if crops:
         print("Crops Collected:")
         for k, v in sorted(crops.items(), key=lambda kv: kv[1], reverse=True):
             print(f"  - {k}: {int(v):,}")
     if g.get("greenhouse"):
-        print("Greenhouse/Composter:", json.dumps(g["greenhouse"], ensure_ascii=False)[:400])
+        print("Greenhouse:", json.dumps(g["greenhouse"], ensure_ascii=False)[:400])
+    if g.get("composter"):
+        print("Composter:", json.dumps(g["composter"], ensure_ascii=False)[:400])
 
 
 def show_rift(d: dict, flt=None):

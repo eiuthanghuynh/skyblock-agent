@@ -4,15 +4,19 @@
 import base64
 import gzip
 import io
+import json
 import re
 import struct
 from typing import Any
 
 MC_COLOR_RE = re.compile(r"§[0-9a-fk-orA-FK-OR]")
+PUA_RE = re.compile(r"[\ue000-\uf8ff]")
 
 
 def strip_mc(text: Any) -> str:
-    return MC_COLOR_RE.sub("", str(text or "")).strip()
+    """Remove Minecraft § formatting codes and Private Use Area icon glyphs."""
+    cleaned = MC_COLOR_RE.sub("", str(text or ""))
+    return PUA_RE.sub("", cleaned).strip()
 
 
 class _Reader:
@@ -129,6 +133,42 @@ def extract_item_info(raw_item: dict, slot: int = -1) -> dict | None:
 
     soulbound = bool(extra.get("donated_museum")) or any("soulbound" in l.lower() for l in lore)
 
+    raw_pet = extra.get("petInfo") or ""
+    pet_info_parsed: dict | None = None
+    if isinstance(raw_pet, dict):
+        pet_info_parsed = raw_pet
+        pet_info_str = json.dumps(raw_pet)
+    elif isinstance(raw_pet, str) and raw_pet.strip():
+        pet_info_str = raw_pet
+        try:
+            parsed = json.loads(raw_pet)
+            if isinstance(parsed, dict):
+                pet_info_parsed = parsed
+        except (json.JSONDecodeError, TypeError, ValueError):
+            pet_info_parsed = None
+    else:
+        pet_info_str = ""
+
+    drill_parts = {
+        k[len("drill_part_"):]: str(v)
+        for k, v in extra.items()
+        if isinstance(k, str) and k.startswith("drill_part_") and v
+    }
+
+    raw_scrolls = extra.get("ability_scroll")
+    ability_scroll = [str(s) for s in raw_scrolls if s] if isinstance(raw_scrolls, list) else []
+
+    raw_attrs = extra.get("attributes")
+    attributes = (
+        {
+            str(k): int(v)
+            for k, v in raw_attrs.items()
+            if isinstance(v, (int, float)) and not isinstance(v, bool)
+        }
+        if isinstance(raw_attrs, dict)
+        else {}
+    )
+
     return {
         "slot": slot,
         "name": name,
@@ -141,7 +181,13 @@ def extract_item_info(raw_item: dict, slot: int = -1) -> dict | None:
         "enchants": enchants,
         "gems": gems,
         "soulbound": soulbound,
-        "pet_info": extra.get("petInfo") or "",
+        "pet_info": pet_info_str,
+        "pet_info_parsed": pet_info_parsed,
+        "drill_parts": drill_parts,
+        "ability_scroll": ability_scroll,
+        "ethermerge": bool(extra.get("ethermerge")),
+        "enrichment": str(extra.get("talisman_enrichment") or ""),
+        "attributes": attributes,
     }
 
 

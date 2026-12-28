@@ -66,6 +66,22 @@ class TestSbConstants(unittest.TestCase):
         self.assertEqual(sb_constants.ah_bin_fees(200_000_000), (5_000_000.0, 2_000_000.0))
         self.assertAlmostEqual(sb_constants.ah_bin_net_proceeds(200_000_000), 193_000_000.0)
 
+    def test_legacy_generators_admin_accessories_and_forge_overrides(self):
+        self.assertEqual(sb_constants.LEGACY_GENERATOR_TYPES, frozenset({"FISHING_GENERATOR"}))
+        self.assertEqual(sb_constants.IGNORED_ADMIN_ACCESSORIES, frozenset({"ARGOFAY_TRINKET"}))
+        self.assertEqual(
+            sb_constants.FORGE_HOTM_OVERRIDES,
+            {
+                "GOLDEN_PLATE": 3,
+                "PERFECT_JASPER_GEM": 5,
+                "PERFECT_ONYX_GEM": 7,
+                "PERFECT_AQUAMARINE_GEM": 7,
+                "PERFECT_CITRINE_GEM": 7,
+                "PERFECT_PERIDOT_GEM": 7,
+                "BASE_CAMP_TRAVEL_SCROLL": 7,
+            },
+        )
+
     def test_constants_metadata_anchors(self):
         expected_ids = {
             "garden_xp",
@@ -75,6 +91,12 @@ class TestSbConstants(unittest.TestCase):
             "accessory_power_special",
             "hotm_xp",
             "hotf_xp",
+            "garden_brass",
+            "fairy_souls_total",
+            "auto_slayer",
+            "abicase_scaling",
+            "commissions_et_reset",
+            "drain_vitality",
         }
         by_id = {entry["id"]: entry for entry in sb_constants.CONSTANTS_METADATA}
         self.assertEqual(set(by_id.keys()), expected_ids)

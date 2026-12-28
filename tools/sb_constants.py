@@ -93,6 +93,20 @@ MINION_SLOT_THRESHOLDS: list[int] = [
     650, 700,
 ]
 
+LEGACY_GENERATOR_TYPES: frozenset[str] = frozenset({"FISHING_GENERATOR"})
+
+IGNORED_ADMIN_ACCESSORIES: frozenset[str] = frozenset({"ARGOFAY_TRINKET"})
+
+FORGE_HOTM_OVERRIDES: dict[str, int] = {
+    "GOLDEN_PLATE": 3,
+    "PERFECT_JASPER_GEM": 5,
+    "PERFECT_ONYX_GEM": 7,
+    "PERFECT_AQUAMARINE_GEM": 7,
+    "PERFECT_CITRINE_GEM": 7,
+    "PERFECT_PERIDOT_GEM": 7,
+    "BASE_CAMP_TRAVEL_SCROLL": 7,
+}
+
 COSMETIC_SKILLS: set[str] = {"runecrafting", "social"}
 
 # Accessory Power (MP) by rarity — SPECIAL and VERY_SPECIAL accessories grant 0 AP
@@ -209,5 +223,47 @@ CONSTANTS_METADATA: list[dict] = [
         "verified": "2026-12-28",
         "description": "HOTF Tier 8 requires 547,000 cumulative XP.",
         "anchors": [r"547,000"],
+    },
+    {
+        "id": "garden_brass",
+        "wiki_page": "Brass",
+        "verified": "2026-12-28",
+        "description": "Garden currency was renamed from Copper to Brass.",
+        "anchors": [r"Brass\s+is\s+a\s+Currency"],
+    },
+    {
+        "id": "fairy_souls_total",
+        "wiki_page": "Fairy Souls",
+        "verified": "2026-12-28",
+        "description": "Total collectible Fairy Souls stands at 295.",
+        "anchors": [r"295\s+Fairy\s+Souls"],
+    },
+    {
+        "id": "auto_slayer",
+        "wiki_page": "Slayer",
+        "verified": "2026-12-28",
+        "description": "Auto-Slayer unlocks at Slayer VI on Zombie, Spider, and Wolf Slayers.",
+        "anchors": [r"Auto-Slayer\s*\|\s*(?:Ⅵ|VI|6)", r"Zombie,\s+Spider\s+and\s+Wolf\s+Slayers"],
+    },
+    {
+        "id": "abicase_scaling",
+        "wiki_page": "Abicases",
+        "verified": "2026-12-28",
+        "description": "Abicases grant +1 Accessory Power per 2 Abiphone Contacts.",
+        "anchors": [r"\+1\s+Accessory\s+Power\s+for\s+every\s+2\s+Abiphone\s+Contacts"],
+    },
+    {
+        "id": "commissions_et_reset",
+        "wiki_page": "Commissions",
+        "verified": "2026-12-28",
+        "description": "First 4 Daily Commissions reset at midnight Hypixel Server Time (ET).",
+        "anchors": [r"first\s+4\s+Commissions", r"midnight\s+Hypixel\s+Server\s+Time\s*\(ET\)"],
+    },
+    {
+        "id": "drain_vitality",
+        "wiki_page": "Drain",
+        "verified": "2026-12-28",
+        "description": "Drain (formerly Syphon) regenerates Vitality per hit.",
+        "anchors": [r"regenerates\s+.*Vitality", r"V\s*\|\s*2\.5"],
     },
 ]

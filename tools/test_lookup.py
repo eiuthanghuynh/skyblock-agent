@@ -701,6 +701,12 @@ class TestLookup(unittest.TestCase):
             "Accessory Power": "SPECIAL | 0\nVERY SPECIAL | 0",
             "Heart of the Mountain": "Tier 10 needs 1,247,000 HOTM XP.",
             "Heart of the Forest": "Tier 8 needs 547,000 HOTF XP.",
+            "Brass": "Brass is a Currency used within The Garden.",
+            "Fairy Souls": "There are currently 295 Fairy Souls in total.",
+            "Slayer": "Zombie, Spider and Wolf Slayers\nAuto-Slayer | Ⅵ",
+            "Abicases": "They grant +1 Accessory Power for every 2 Abiphone Contacts the Player has.",
+            "Commissions": "The first 4 Commissions reset at midnight Hypixel Server Time (ET).",
+            "Drain": "Drain regenerates Vitality.\nV | 2.5",
         }
 
         def mock_ok(page: str, refresh: bool = False) -> str:
@@ -726,6 +732,12 @@ class TestLookup(unittest.TestCase):
             "Accessory Power": "<table><tr><th>Rarity</th><th>MP</th></tr><tr><td>SPECIAL</td><td>0</td></tr></table>",
             "Heart of the Mountain": "<p>Tier 10: 1,247,000 XP.</p>",
             "Heart of the Forest": "<p>Tier 8: 547,000 XP.</p>",
+            "Brass": "<p>Brass is a Currency used within The Garden.</p>",
+            "Fairy Souls": "<p>There are currently 295 Fairy Souls in total.</p>",
+            "Slayer": "<p>Zombie, Spider and Wolf Slayers</p><table><tr><td>Auto-Slayer</td><td>Ⅵ</td></tr></table>",
+            "Abicases": "<p>They grant +1 Accessory Power for every 2 Abiphone Contacts.</p>",
+            "Commissions": "<p>The first 4 Commissions reset at midnight Hypixel Server Time (ET).</p>",
+            "Drain": "<p>Drain regenerates Vitality.</p><table><tr><td>V</td><td>2.5</td></tr></table>",
         }
 
         def fake_resolve(page: str, **kwargs):
@@ -763,6 +775,12 @@ class TestLookup(unittest.TestCase):
             "Accessory Power": "SPECIAL | 0",
             "Heart of the Mountain": "1,247,000 XP.",
             "Heart of the Forest": "547,000 XP.",
+            "Brass": "Brass is a Currency.",
+            "Fairy Souls": "295 Fairy Souls.",
+            "Slayer": "Zombie, Spider and Wolf Slayers\nAuto-Slayer | VI",
+            "Abicases": "+1 Accessory Power for every 2 Abiphone Contacts",
+            "Commissions": "first 4 Commissions at midnight Hypixel Server Time (ET)",
+            "Drain": "Drain regenerates Vitality\nV | 2.5",
         }
 
         def mock_drift(page: str, refresh: bool = False) -> str:
@@ -811,6 +829,12 @@ class TestLookup(unittest.TestCase):
                 "Accessory Power": "SPECIAL | 0",
                 "Heart of the Mountain": "1,247,000",
                 "Heart of the Forest": "547,000",
+                "Brass": "Brass is a Currency",
+                "Fairy Souls": "295 Fairy Souls",
+                "Slayer": "Zombie, Spider and Wolf Slayers\nAuto-Slayer | VI",
+                "Abicases": "+1 Accessory Power for every 2 Abiphone Contacts",
+                "Commissions": "first 4 Commissions at midnight Hypixel Server Time (ET)",
+                "Drain": "Drain regenerates Vitality\nV | 2.5",
             }[page]
 
         report = sb_lookup.audit_freshness(
