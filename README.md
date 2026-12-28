@@ -8,11 +8,11 @@ A lightweight, **Python stdlib-only** CLI toolkit for Hypixel SkyBlock progressi
 - **Official Hypixel API v2 only:** Strict API-key sync with fail-fast errors (no third-party profile mirrors).
 - **2-tier low-token output:** Writes a compact summary (`profile/state.md`) plus a full local detail cache (`tools/.cache/profile_detail.json`) queried on demand by `sb_inspect.py`.
 - **Read-only local telemetry:** Never writes to or locks your Minecraft instance directory.
-  - Parses `logs/latest.log` and `logs/*.log.gz` with UTC (`00:00 UTC`) daily reset buckets, Chat Patches repeat suffixes `(N)`, and per-profile isolation.
-  - Reads local mod JSON snapshots (SkyHanni, SkyBlockAPI `election.json`/`forge.json`/`attribute_data.json`, SkyOcean `chests.json`, MarketGuard `profit_tracker.json`) when present.
-- **Off-topic smart tips (`sb_tip.py`):** Combines curated 2026 SkyBlock tips (`tools/tips_catalog.json`) with live blind-spot detectors (`dyn_*`), cooldown tracking, `done_when` auto-skipping, 60-day stale-tip soft-guarding, and permanent dismissals in `data/ledger.db`.
+  - Parses `logs/latest.log` and `logs/*.log.gz` with per-mechanic reset windows (**ET midnight** for HOTM Commissions & Fetchur, **24h rolling** charge/cooldown for Experiments & Puzzler, and **UTC** for Starlyn/ledger buckets), Chat Patches repeat suffixes `(N)`, and per-profile isolation.
+  - Reads local mod JSON snapshots (SkyHanni, SkyBlockAPI `election.json`/`forge.json`/`attribute_data.json`, SkyOcean `chests.json`, MarketGuard `profit_tracker.json`) when present, with independent Croesus `<72h` Dungeon and Kuudra FIFO queues.
+- **Off-topic smart tips (`sb_tip.py`):** Combines curated Patch `0.28` SkyBlock tips (`tools/tips_catalog.json` with composite `all`/`any` `done_when` predicates) with live blind-spot detectors (`dyn_*`), cooldown tracking, `done_when` auto-skipping, 60-day stale-tip soft-guarding, and permanent dismissals in `data/ledger.db`.
 - **Background watcher:** Silent Windows background tailing (`pythonw.exe`) with PID lock, graceful stop, log rotation detection, and UTF-8 boundary safety.
-- **Grounded lookups:** `sb_lookup.py` queries Official Hypixel public APIs (Bazaar, Live AH including Pet level buckets, Items, Election), NEU pet/item/Rift Guide data, and 3-day cached rendered `hypixelskyblock.minecraft.wiki` sections (`--full` + `Linked pages`) & patch `History`, plus `audit-freshness` checks against canonical Patch 0.28 constants (`tools/sb_constants.py`).
+- **Grounded lookups:** `sb_lookup.py` queries Official Hypixel public APIs (Bazaar, Live AH including Pet level buckets, Items, Election), local read-only NEU/Skyblocker item repos before remote fetches, Patch `0.28` Pet lookup overrides/wiki fallbacks, and 3-day cached rendered `hypixelskyblock.minecraft.wiki` sections (`--full` + `Linked pages`) & patch `History`, plus 13-anchor `audit-freshness` checks against canonical Patch `0.28` constants (`tools/sb_constants.py`).
 
 ## Quick Start
 
@@ -39,12 +39,12 @@ A lightweight, **Python stdlib-only** CLI toolkit for Hypixel SkyBlock progressi
 ```powershell
 python tools/sb_inspect.py <section> [--filter <keyword>] [--days N] [--exclude-topic <topics>] [--no-tip]
 ```
-- **API-backed sections:** `hotm` (includes Forge slots), `hotf`, `gear`, `accessories`, `museum`, `chests`, `garden`, `rift` (Secured Timecharms, Montezuma Cats, Zone Progress, and Rift Inventory/Armor/Equipment/Enderchest — automatically merges non-transferrable Rift accessories from Skyblocker `collected_accessories.json` and future API `rift.accessories` into `Rift Inventory`), `crimson`, `minions`, `collections`, `pets`
+- **API-backed sections:** `hotm` (includes Forge slots), `hotf`, `gear` (with separated `Wardrobe` and `Equipment Wardrobe`), `accessories`, `museum`, `chests`, `garden` (reports `Brass` currency alongside legacy `copper` key and separated `Greenhouse` / `Composter`), `rift` (Secured Timecharms, Montezuma Cats, Zone Progress, and Rift Inventory/Armor/Equipment/Enderchest — automatically merges non-transferrable Rift accessories from Skyblocker `collected_accessories.json` and future API `rift.accessories` into `Rift Inventory`), `crimson`, `minions`, `collections`, `pets`
 - **Offline-live sections (no API key needed):**
-  - `briefing [--exclude-topic <topics>] [--no-tip]` — Compact session check-in: incremental log backfill, today's UTC dailies & reset countdown, active Mayor/Minister (`election.json`), Cookie/GodPot timers, offline Forge slots, Croesus `<72h` unopened chests, MarketGuard pending orders/profit, and 1 off-topic tip (omitted with `--no-tip`)
-  - `dailies` — Backfills logs and prints today's UTC checklist (HOTM Commissions, HOTF Starlyn, Experiments, Rift Infusions, Fetchur/Puzzler)
+  - `briefing [--exclude-topic <topics>] [--no-tip]` — Compact session check-in: incremental log backfill, today's ET/UTC/24h dailies & reset countdowns, active Mayor/Minister (`election.json`), Cookie/GodPot timers, offline Forge slots, Croesus `<72h` unopened Dungeon & Kuudra chests, MarketGuard pending orders/profit, and 1 off-topic tip (omitted with `--no-tip`)
+  - `dailies` — Backfills logs and prints today's daily checklist (ET midnight HOTM Commissions & Fetchur, 24h rolling Experiments & Puzzler, UTC HOTF Starlyn / Miria's Contests & Rift Infusions)
   - `history --days 7` — Multi-day UTC table plus snapshot velocity and HOTM ETA
-  - `local` — Watcher status, SkyHanni computed stats, placed minions, 7 Kings, Bazaar orders, Crystal Nucleus, Personal Compactor filters, Cookie/GodPot timers, offline SkyBlockAPI Forge slots, Croesus unopened dungeon chests (`<72h`), and MarketGuard pending orders/profit
+  - `local` — Watcher status, SkyHanni computed stats, placed minions, 7 Kings, Bazaar orders, Crystal Nucleus, Personal Compactor filters, Cookie/GodPot timers, offline SkyBlockAPI Forge slots, Croesus unopened Dungeon & Kuudra chests (`<72h` in separate queues), and MarketGuard pending orders/profit
   - `island-chests --filter minion` — Searches Private Island chests recorded by SkyOcean (empty slots automatically filtered)
 
 ### Background Log Watcher (`tools/sb_watch.py`)
@@ -73,9 +73,10 @@ python tools/sb_lookup.py rift-guide [--zone <zone>] [--query <text>] [--refresh
 python tools/sb_lookup.py history <query> [--limit 8]
 python tools/sb_lookup.py audit-freshness [--offline] [--refresh] [--stale-days 60]
 ```
+- `item` / `pet` check local read-only `skyhanni/neurepo` and Skyblocker item repos before hitting remote NEU GitHub raw files; `pet` also resolves aliases (`Iron Golem` -> `GOLEM`), falls back to the Official Wiki when `petnums.json` omits a pet (e.g., `Gold Golem`), and applies verified Patch `0.28` overrides (`Baby Yeti`, `Copper Golem`).
 - `wiki` caches rendered wiki pages for 3 days in `tools/.cache/wiki/` (`--refresh` bypasses cache); `--full` reads all content sections (skipping boilerplate and `Dialogue` unless `--include-dialogue`, default `6000` chars) and lists in-body `Linked pages` for follow-up inspection.
 - `rift-guide` lists NEU Rift Guide objectives across the 9 Rift zones with optional `--zone` and `--query` filters.
-- `audit-freshness` verifies canonical Patch 0.28 wiki anchors in `tools/sb_constants.py` against Official Wiki pages (`--offline` skips network calls; `--refresh` bypasses the 3-day wiki cache) and flags curated tips in `tools/tips_catalog.json` older than `--stale-days` (default `60`).
+- `audit-freshness` verifies **13 canonical Patch `0.28` wiki anchors** in `tools/sb_constants.py` against Official Wiki pages (`--offline` skips network calls; `--refresh` bypasses the 3-day wiki cache) and flags curated tips in `tools/tips_catalog.json` older than `--stale-days` (default `60`).
 
 ### Optimizers (`tools/sb_opt.py`)
 ```powershell
@@ -87,7 +88,10 @@ python tools/sb_opt.py rift-checklist [--area <name>] [--guides] [--show-found] 
 python tools/sb_opt.py rift-mark <done|clear> <id...> [--kind auto|guide|soul] [--refresh]
 python tools/sb_opt.py cheapest-attributes [--top 15] [--budget 10M] [--alignment Combat|Forest|Water] [--buy-mode instant|order] [--include-locked] [--refresh]
 ```
-- `rift-checklist` surfaces Secured Timecharms, deterministic `[x]`/`[~]`/`[ ]`/`[?]` NEU Rift Guide (`/riftguide`) evaluation, and missing Enigma Souls with normalized `--area` zone filtering, `--guides` live-cached Official Wiki 52 Enigma Soul obtain guides, `Unresolved API souls` delta reporting, and copy-ready SkyHanni `/shnav` navigation blocks.
+- `missing-mp` includes **Abicase contact-aware MP** (`+1` MP per 2 Abiphone Contacts, up to `+42` contact bonus / `50` total MP) and filters out legacy admin-only accessories (`ARGOFAY_TRINKET`).
+- `cheapest-minions` excludes legacy generators (`FISHING_GENERATOR`) and parses **`npc_shop` Tier XII minion recipes** (including the Patch `0.28` `COPPER_GENERATOR_12` fallback).
+- `forge-profit` enforces Patch `0.28` Forge HOTM overrides (`FORGE_HOTM_OVERRIDES`).
+- `rift-checklist` surfaces Secured Timecharms, deterministic `[x]`/`[~]`/`[ ]`/`[?]` NEU Rift Guide (`/riftguide`) evaluation (including the expanded Patch `0.28` guide tasks), Rift accessory predecessor deduplication, and missing Enigma Souls with normalized `--area` zone filtering, `--guides` live-cached Official Wiki 52 Enigma Soul obtain guides, `Unresolved API souls` delta reporting, and copy-ready SkyHanni `/shnav` navigation blocks.
 - `rift-mark` records or clears persistent SQLite overrides in `data/ledger.db` for `[?]` `/riftguide` tasks or pre-mod Enigma Souls (automatically superseded once API or mod data proves completion).
 - **Live pricing & local recipe cache (`tools/sb_prices.py`):** Uses Official Hypixel Bazaar (15-min TTL) + Official Live AH BIN scanner (5-min TTL, including per-level-bucket Pet BINs) with CoflNet historical reference fallback, and reads NEU / SkyHanni / Skyblocker mod repos strictly read-only.
 - **Offline graceful degradation:** `rift-checklist`, `rift-mark`, and `cheapest-attributes` work from local Skyblocker / SkyBlockAPI / Bazaar caches and SQLite overrides even before `profile_detail.json` is synced; the other four subcommands require a synced `profile_detail.json` (`python tools/sb_sync.py`).
@@ -127,6 +131,7 @@ skyblock-agent/
 │   ├── sb_tip.py             # Off-topic smart tip engine (2026 catalog + live blind-spots)
 │   ├── sb_watch.py           # Background log watcher & Task Scheduler CLI
 │   ├── tips_catalog.json     # Curated 2026 SkyBlock tips with done_when predicates
+│   ├── test_constants.py     # Unit tests for Patch 0.28 constants, fee formulas, and wiki anchors
 │   ├── test_local.py         # Unit tests for ledger, parser, watcher, offline views
 │   ├── test_lookup.py        # Unit tests for pet lookup, rendered wiki HTML, and patch history
 │   ├── test_opt.py           # Unit tests for optimizers
@@ -141,6 +146,7 @@ skyblock-agent/
 ## Running Tests
 
 ```powershell
+python tools/test_constants.py
 python tools/test_sync.py
 python tools/test_local.py
 python tools/test_prices.py
