@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SkyBlock Phase 2 optimizers: missing-mp, donatable-museum, cheapest-minions, forge-profit, and rift-checklist."""
+"""SkyBlock Phase 2 optimizers: missing-mp, donatable-museum, cheapest-minions, forge-profit, rift-checklist, and cheapest-attributes."""
 
 import argparse
 from collections import deque
@@ -19,7 +19,16 @@ if str(TOOLS_DIR) not in sys.path:
 
 import mc_local  # noqa: E402
 import sb_prices  # noqa: E402
+from sb_prices import attribute_level_from_syphoned  # noqa: E402
 import sb_sync  # noqa: E402
+
+HUNTING_REQ_BY_RARITY: dict[str, int] = {
+    "COMMON": 0,
+    "UNCOMMON": 5,
+    "RARE": 10,
+    "EPIC": 15,
+    "LEGENDARY": 20,
+}
 
 MP_BY_RARITY: dict[str, int] = {
     "COMMON": 3,
@@ -1838,6 +1847,395 @@ def _load_runtime_context(
     return detail, cfg, prices, island_chests, instance_dir
 
 
+def _clamp_nonneg_int(val: object) -> int:
+    try:
+        return max(0, int(val)) if val is not None else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _extract_hunting_level(detail: dict | None) -> tuple[bool, bool, int]:
+    """Return (api_loaded, skills_enabled, hunting_level) from profile detail."""
+    if not isinstance(detail, dict) or not isinstance(detail.get("leveling"), dict):
+        return False, False, 0
+    meta = detail.get("meta") if isinstance(detail.get("meta"), dict) else {}
+    vis = meta.get("api_visibility") if isinstance(meta.get("api_visibility"), dict) else {}
+    skills_enabled = vis.get("skills", True) is not False
+    skills = detail["leveling"].get("skills")
+    entry = skills.get("hunting") if isinstance(skills, dict) else None
+    if isinstance(entry, dict):
+        return True, skills_enabled, _clamp_nonneg_int(entry.get("level"))
+    if isinstance(entry, (int, float)):
+        return True, skills_enabled, _clamp_nonneg_int(entry)
+    return True, skills_enabled, 0
+
+
+def _build_attribute_chain(
+    *,
+    shard_id: str,
+    bazaar_name: str,
+    bazaar_key: str,
+    display_name: str,
+    rarity: str,
+    alignment: str,
+    hunting_req: int,
+    increments: list[int],
+    owned: int,
+    syphoned: int,
+    unit_price: float | None,
+) -> list[dict]:
+    """Build marginal +1 SB XP upgrade steps for one attribute with sequential owned deduction."""
+    current_level, partial = attribute_level_from_syphoned(syphoned, increments)
+    if current_level >= len(increments):
+        return []
+
+    owned_rem = owned
+    chain: list[dict] = []
+    for target_lvl in range(current_level + 1, len(increments) + 1):
+        inc = increments[target_lvl - 1]
+        needed_shards = max(0, inc - partial) if target_lvl == current_level + 1 else inc
+        owned_used = min(owned_rem, needed_shards)
+        owned_rem -= owned_used
+        buy_shards = needed_shards - owned_used
+        if buy_shards == 0:
+            step_cost = 0.0
+        else:
+            if not bazaar_key or unit_price is None:
+                break
+            step_cost = float(buy_shards) * float(unit_price)
+        chain.append(
+            {
+                "shard_id": shard_id,
+                "bazaar_name": bazaar_name,
+                "name": display_name,
+                "rarity": rarity,
+                "alignment": alignment,
+                "from_level": target_lvl - 1,
+                "to_level": target_lvl,
+                "xp": 1,
+                "needed_shards": needed_shards,
+                "owned_used": owned_used,
+                "buy_shards": buy_shards,
+                "unit_price": float(unit_price) if unit_price is not None else None,
+                "step_cost": step_cost,
+                "free": step_cost == 0.0,
+                "hunting_req": hunting_req,
+            }
+        )
+    return chain
+
+
+def _collapse_attribute_steps(steps: list[dict]) -> list[dict]:
+    """Aggregate marginal +1 SB XP steps per attribute into a shopping list."""
+    by_attr: dict[str, list[dict]] = {}
+    for step in steps:
+        by_attr.setdefault(step["shard_id"], []).append(step)
+
+    collapsed: list[dict] = []
+    for sid, group in by_attr.items():
+        first = group[0]
+        last = group[-1]
+        xp_gain = sum(s["xp"] for s in group)
+        buy_shards = sum(s["buy_shards"] for s in group)
+        owned_used = sum(s["owned_used"] for s in group)
+        total_cost = sum(s["step_cost"] for s in group)
+        collapsed.append(
+            {
+                "shard_id": sid,
+                "bazaar_name": first["bazaar_name"],
+                "name": first["name"],
+                "rarity": first["rarity"],
+                "alignment": first["alignment"],
+                "from_level": first["from_level"],
+                "to_level": last["to_level"],
+                "xp": xp_gain,
+                "buy_shards": buy_shards,
+                "owned_used": owned_used,
+                "total_cost": total_cost,
+                "avg_cost_per_xp": total_cost / xp_gain if xp_gain > 0 else 0.0,
+                "free": total_cost == 0.0,
+            }
+        )
+    collapsed.sort(
+        key=lambda c: (c["avg_cost_per_xp"], c["total_cost"], c["name"].lower(), c["shard_id"])
+    )
+    return collapsed
+
+
+def compute_cheapest_attributes(
+    detail: dict | None,
+    shards_catalog: dict,
+    user_attributes: dict[str, dict],
+    prices: sb_prices.MarketPrices,
+    *,
+    buy_mode: str = "instant",
+    budget: float | None = None,
+    alignment: str | None = None,
+    include_locked: bool = False,
+    top: int | None = None,
+) -> dict:
+    """Rank Hunting Attribute Shard level-ups by marginal coins per +1 SkyBlock XP."""
+    api_loaded, skills_enabled, hunting_level = _extract_hunting_level(detail)
+
+    norm_user: dict[str, dict] = {}
+    for raw_k, raw_v in (user_attributes or {}).items():
+        if not isinstance(raw_v, dict):
+            continue
+        k = str(raw_k).strip().lower().removeprefix("attribute:")
+        if k:
+            norm_user[k] = raw_v
+
+    levelling_raw = (shards_catalog or {}).get("attribute_levelling") or {}
+    levelling: dict[str, list[int]] = {
+        str(k).strip().upper(): [int(x) for x in v if int(x) > 0]
+        for k, v in levelling_raw.items()
+        if isinstance(v, list)
+    }
+    unconsumable = {
+        str(x).strip().upper()
+        for x in ((shards_catalog or {}).get("unconsumable_attributes") or [])
+        if x
+    }
+    alignment_filter = str(alignment).strip() if alignment and str(alignment).strip() else None
+    alignment_needle = alignment_filter.lower() if alignment_filter else None
+    attrs_raw = (shards_catalog or {}).get("attributes") or []
+
+    chains: list[list[dict]] = []
+    locked_all: list[dict] = []
+
+    for attr in attrs_raw:
+        if not isinstance(attr, dict):
+            continue
+        shard_id = str(attr.get("shardId") or "").strip()
+        shard_key = shard_id.lower()
+        bazaar_name = str(attr.get("bazaarName") or "").strip()
+        bazaar_key = bazaar_name.upper()
+        internal_name = str(attr.get("internalName") or "").strip().upper()
+
+        if (
+            (bazaar_key and bazaar_key in unconsumable)
+            or (internal_name and internal_name in unconsumable)
+            or (shard_key and shard_key.upper() in unconsumable)
+        ):
+            continue
+
+        attr_alignment = str(attr.get("alignment") or "").strip()
+        if alignment_needle is not None and attr_alignment.lower() != alignment_needle:
+            continue
+
+        rarity = str(attr.get("rarity") or "COMMON").strip().upper()
+        increments = levelling.get(rarity) or []
+        if not increments:
+            continue
+
+        display_name = str(
+            attr.get("displayName") or attr.get("abilityName") or shard_id or bazaar_name
+        ).strip()
+        u_entry = norm_user.get(shard_key) or {}
+        owned = _clamp_nonneg_int(u_entry.get("owned"))
+        syphoned = _clamp_nonneg_int(u_entry.get("syphoned"))
+        unit_price, _ = (
+            prices.buy_price(bazaar_key, mode=buy_mode) if bazaar_key else (None, "missing")
+        )
+        hunting_req = HUNTING_REQ_BY_RARITY.get(rarity, 0)
+
+        chain = _build_attribute_chain(
+            shard_id=shard_id,
+            bazaar_name=bazaar_name,
+            bazaar_key=bazaar_key,
+            display_name=display_name,
+            rarity=rarity,
+            alignment=attr_alignment,
+            hunting_req=hunting_req,
+            increments=increments,
+            owned=owned,
+            syphoned=syphoned,
+            unit_price=unit_price,
+        )
+        if not chain:
+            continue
+
+        if hunting_level < hunting_req:
+            locked_all.append(chain[0])
+        else:
+            chains.append(chain)
+
+    heap: list[tuple[float, str, str, int, int]] = []
+    for chain_idx, chain in enumerate(chains):
+        first = chain[0]
+        heapq.heappush(
+            heap,
+            (first["step_cost"], first["name"].lower(), first["shard_id"], chain_idx, 0),
+        )
+
+    picked_steps: list[dict] = []
+    spent = 0.0
+    while heap:
+        cost, _name, _sid, chain_idx, pos = heap[0]
+        if budget is not None and spent + cost > budget:
+            break
+        heapq.heappop(heap)
+        step = chains[chain_idx][pos]
+        picked_steps.append(step)
+        spent += cost
+        nxt_pos = pos + 1
+        if nxt_pos < len(chains[chain_idx]):
+            nxt = chains[chain_idx][nxt_pos]
+            heapq.heappush(
+                heap,
+                (nxt["step_cost"], nxt["name"].lower(), nxt["shard_id"], chain_idx, nxt_pos),
+            )
+
+    locked_all.sort(
+        key=lambda c: (c["step_cost"], c["hunting_req"], c["name"].lower(), c["shard_id"])
+    )
+
+    total_xp = sum(s["xp"] for s in picked_steps)
+    total_cost = sum(s["step_cost"] for s in picked_steps)
+
+    if budget is not None:
+        all_collapsed = _collapse_attribute_steps(picked_steps)
+        shopping_list = (
+            all_collapsed[:top] if top is not None and top > 0 else all_collapsed
+        )
+        steps_out = picked_steps
+        total_attributes = len(all_collapsed)
+    else:
+        shopping_list = []
+        steps_out = picked_steps[:top] if top is not None and top > 0 else picked_steps
+        total_attributes = len({s["shard_id"] for s in picked_steps})
+
+    return {
+        "api_loaded": api_loaded,
+        "skills_enabled": skills_enabled,
+        "hunting_level": hunting_level,
+        "buy_mode": buy_mode,
+        "budget": budget,
+        "alignment": alignment_filter,
+        "include_locked": include_locked,
+        "top": top,
+        "steps": steps_out,
+        "total_steps": len(picked_steps),
+        "shopping_list": shopping_list,
+        "total_attributes": total_attributes,
+        "total_xp": total_xp,
+        "total_cost": total_cost,
+        "locked": locked_all if include_locked else [],
+        "locked_omitted_count": 0 if include_locked else len(locked_all),
+        "catalog_empty": not bool(attrs_raw),
+        "stale_sources": list(prices.stale_sources),
+    }
+
+
+def format_cheapest_attributes(result: dict, top: int = 15) -> str:
+    """Format compute_cheapest_attributes output as a concise CLI report."""
+    align_note = f", alignment={result['alignment']}" if result.get("alignment") else ""
+    budget_note = (
+        f", budget={sb_prices.fmt_coins(result['budget'])}"
+        if result.get("budget") is not None
+        else ""
+    )
+    lines = [
+        f"Cheapest Attribute Shards (Hunting {result.get('hunting_level', 0)}, "
+        f"buy_mode={result.get('buy_mode', 'instant')}{align_note}{budget_note})"
+    ]
+    if not result.get("api_loaded"):
+        lines.append(
+            "[!] API profile not loaded (missing profile_detail.json); assuming Hunting 0 (COMMON unlocked only)."
+        )
+    elif result.get("skills_enabled") is False:
+        lines.append(
+            "[!] Skills API is OFF — assuming Hunting 0 (COMMON unlocked only)."
+        )
+    if result.get("stale_sources"):
+        lines.append(
+            f"[!] Stale price cache fallback used for: {', '.join(result['stale_sources'])}"
+        )
+
+    if result.get("catalog_empty"):
+        lines.append("No attribute shards found in catalog.")
+        return "\n".join(lines)
+
+    if result.get("budget") is not None:
+        lines.append(
+            f"Total +SB XP: +{result.get('total_xp', 0)} | "
+            f"Total Cost: {sb_prices.fmt_coins(result.get('total_cost', 0.0))} "
+            f"({result.get('total_attributes', 0)} attributes)"
+        )
+        shopping = result.get("shopping_list") or []
+        shown = shopping[:top] if top and top > 0 else shopping
+        if not shown:
+            lines.append("  (no affordable attribute upgrades under budget)")
+        else:
+            lines.append(
+                f"  {'Attribute':<24} {'Rarity':<9} {'Levels':<9} {'+XP':>4} {'Buy':>5} {'Own':>5} {'Total Cost':>11} {'Avg/XP':>10}"
+            )
+            for row in shown:
+                name = row["name"]
+                if len(name) > 24:
+                    name = name[:21] + "..."
+                lv_str = f"Lv {row['from_level']}->{row['to_level']}"
+                cost_str = "FREE" if row["total_cost"] == 0 else sb_prices.fmt_coins(row["total_cost"])
+                avg_str = "FREE" if row["avg_cost_per_xp"] == 0 else sb_prices.fmt_coins(row["avg_cost_per_xp"])
+                xp_str = f"+{row['xp']}"
+                lines.append(
+                    f"  {name:<24} {row['rarity']:<9} {lv_str:<9} "
+                    f"{xp_str:>4} {row['buy_shards']:>5} {row['owned_used']:>5} "
+                    f"{cost_str:>11} {avg_str:>10}"
+                )
+            total_attrs = result.get("total_attributes", len(shown))
+            if total_attrs > len(shown):
+                lines.append(
+                    f"  ... ({total_attrs - len(shown)} more; use --top {total_attrs} to view all)"
+                )
+    else:
+        steps = result.get("steps") or []
+        shown = steps[:top] if top and top > 0 else steps
+        total_steps = result.get("total_steps", len(steps))
+        lines.append(
+            f"Marginal +1 SB XP Steps ({len(shown)} shown of {total_steps}, "
+            f"total actionable +{result.get('total_xp', 0)} SB XP):"
+        )
+        if not shown:
+            lines.append("  (none)")
+        else:
+            lines.append(
+                f"  {'Attribute':<24} {'Rarity':<9} {'Step':<9} {'+XP':>4} {'Buy':>5} {'Own':>5} {'Cost':>11}"
+            )
+            for step in shown:
+                name = step["name"]
+                if len(name) > 24:
+                    name = name[:21] + "..."
+                lv_str = f"Lv {step['from_level']}->{step['to_level']}"
+                cost_str = "FREE" if step["step_cost"] == 0 else sb_prices.fmt_coins(step["step_cost"])
+                lines.append(
+                    f"  {name:<24} {step['rarity']:<9} {lv_str:<9} "
+                    f"{'+1':>4} {step['buy_shards']:>5} {step['owned_used']:>5} {cost_str:>11}"
+                )
+            if total_steps > len(shown):
+                lines.append(
+                    f"  ... ({total_steps - len(shown)} more; use --top {total_steps} to view all)"
+                )
+
+    locked = result.get("locked") or []
+    if result.get("include_locked"):
+        lines.append(f"Locked Attributes (unmet Hunting level: {len(locked)}):")
+        if not locked:
+            lines.append("  (none)")
+        else:
+            for cand in locked:
+                cost_str = "FREE" if cand["step_cost"] == 0 else sb_prices.fmt_coins(cand["step_cost"])
+                lines.append(
+                    f"  {cand['name']} ({cand['rarity']}) Lv {cand['from_level']}->{cand['to_level']} "
+                    f"+1 SB XP, {cost_str} [LOCKED: Hunting {cand['hunting_req']}]"
+                )
+    elif result.get("locked_omitted_count"):
+        lines.append(
+            f"({result['locked_omitted_count']} locked attributes hidden; pass --include-locked to show)"
+        )
+    return "\n".join(lines)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -1848,7 +2246,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     parser = argparse.ArgumentParser(
-        description="Hypixel SkyBlock optimizers (missing-mp, donatable-museum, cheapest-minions, forge-profit, rift-checklist)."
+        description="Hypixel SkyBlock optimizers (missing-mp, donatable-museum, cheapest-minions, forge-profit, rift-checklist, cheapest-attributes)."
     )
     parser.add_argument(
         "--refresh",
@@ -1985,6 +2383,36 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also list already-found Enigma Souls",
     )
+
+    p_attr = sub.add_parser(
+        "cheapest-attributes",
+        parents=[common],
+        help="Rank cheapest Hunting Attribute Shard level-ups per +1 SkyBlock XP",
+    )
+    p_attr.add_argument("--top", type=int, default=15, help="Max rows to display (default 15)")
+    p_attr.add_argument(
+        "--budget",
+        type=_parse_coins,
+        default=None,
+        help="Maximum coin budget (supports k/M/B suffixes); outputs collapsed shopping list",
+    )
+    p_attr.add_argument(
+        "--alignment",
+        type=str,
+        default=None,
+        help="Filter shards by alignment (Combat, Forest, or Water; case-insensitive)",
+    )
+    p_attr.add_argument(
+        "--buy-mode",
+        choices=("instant", "order"),
+        default="instant",
+        help="Bazaar buy pricing mode (default instant)",
+    )
+    p_attr.add_argument(
+        "--include-locked",
+        action="store_true",
+        help="Include separate section for Hunting-level-locked attributes",
+    )
     return parser
 
 
@@ -1997,12 +2425,36 @@ def main(argv: list[str] | None = None) -> int:
     detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
         refresh=refresh, need_prices=need_prices
     )
-    if detail is None and args.command != "rift-checklist":
+    if detail is None and args.command not in ("rift-checklist", "cheapest-attributes"):
         print(
             f"Missing {sb_sync.DETAIL_PATH}. Run tools/sb_sync.py first to sync profile data.",
             file=sys.stderr,
         )
         return 1
+
+    if args.command == "cheapest-attributes":
+        if detail is None and need_prices:
+            prices = sb_prices.load_market_prices(refresh=refresh)
+        shards_catalog = sb_prices.load_attribute_shards(instance_dir, refresh=refresh)
+        uuid, profile_name = _extract_identity(detail, cfg)
+        user_attributes = (
+            mc_local.read_skyblockapi_attributes(instance_dir, uuid, profile_name)
+            if instance_dir is not None and uuid and profile_name
+            else {}
+        )
+        res = compute_cheapest_attributes(
+            detail,
+            shards_catalog,
+            user_attributes,
+            prices,
+            buy_mode=args.buy_mode,
+            budget=args.budget,
+            alignment=args.alignment,
+            include_locked=args.include_locked,
+            top=args.top,
+        )
+        print(format_cheapest_attributes(res, top=args.top))
+        return 0
 
     if args.command == "rift-checklist":
         enigma_catalog = sb_prices.load_enigma_souls(instance_dir, refresh=refresh)

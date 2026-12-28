@@ -2386,6 +2386,395 @@ class TestOptCli(unittest.TestCase):
             self.assertEqual(rc, 1)
             self.assertIn("sb_sync.py", err.getvalue())
 
+    def test_cheapest_attributes_cli_end_to_end_with_and_without_detail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "mc_instance"
+            cfg_path = root / "config.json"
+            detail_path = root / "profile_detail.json"
+            uuid_dashless = "00000000000040008000000000000001"
+
+            shards_path = inst / "skyhanni" / "neurepo" / "constants" / "attribute_shards.json"
+            shards_path.parent.mkdir(parents=True, exist_ok=True)
+            shards_path.write_text(
+                json.dumps(
+                    {
+                        "attribute_levelling": {
+                            "COMMON": [1, 3, 5, 6, 7, 8, 10, 14, 18, 24],
+                            "UNCOMMON": [1, 2, 3, 4, 5, 6, 7, 8, 12, 16],
+                            "RARE": [1, 2, 3, 3, 4, 4, 5, 6, 8, 12],
+                            "EPIC": [1, 1, 2, 2, 3, 3, 4, 4, 5, 7],
+                            "LEGENDARY": [1, 1, 1, 2, 2, 2, 3, 3, 4, 5],
+                        },
+                        "unconsumable_attributes": ["SHARD_CHAMELEON"],
+                        "attributes": [
+                            {
+                                "shardId": "C1",
+                                "bazaarName": "SHARD_GROVE",
+                                "displayName": "Grove",
+                                "rarity": "COMMON",
+                                "alignment": "Forest",
+                            },
+                            {
+                                "shardId": "E26",
+                                "bazaarName": "SHARD_SHELLWISE",
+                                "displayName": "Shellwise",
+                                "rarity": "EPIC",
+                                "alignment": "Water",
+                            },
+                            {
+                                "shardId": "L1",
+                                "bazaarName": "SHARD_WYRM",
+                                "displayName": "Wyrm",
+                                "rarity": "LEGENDARY",
+                                "alignment": "Combat",
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            attr_data_path = inst / "config" / "skyblockapi" / "attribute_data.json"
+            attr_data_path.parent.mkdir(parents=True, exist_ok=True)
+            attr_data_path.write_text(
+                json.dumps(
+                    {
+                        "@skyblockapi:data": {
+                            uuid_dashless: {
+                                "Banana": {
+                                    "attribute:c1": {"owned": 1, "syphoned": 0, "rarity": "COMMON"},
+                                    "attribute:e26": {"owned": -1, "syphoned": 0, "rarity": "EPIC"},
+                                }
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "ign": "TestPlayer",
+                        "uuid": uuid_dashless,
+                        "profile_name": "Banana",
+                        "mc_instance_dir": str(inst),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            detail_path.write_text(
+                json.dumps(
+                    {
+                        "meta": {"uuid": uuid_dashless, "profile_name": "Banana"},
+                        "leveling": {"skills": {"hunting": {"level": 15}}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            prices = sb_prices.MarketPrices(
+                bazaar={
+                    "SHARD_GROVE": {"quick_status": {"buyPrice": 1000.0, "sellPrice": 800.0}},
+                    "SHARD_SHELLWISE": {"quick_status": {"buyPrice": 4000.0, "sellPrice": 3500.0}},
+                    "SHARD_WYRM": {"quick_status": {"buyPrice": 100.0, "sellPrice": 90.0}},
+                }
+            )
+
+            with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path), \
+                 mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path), \
+                 mock.patch.object(sb_opt.sb_prices, "load_market_prices", return_value=prices):
+                # 1. With profile_detail.json + --budget 7k + --include-locked
+                # Grove Lv 0->1 (FREE), Grove Lv 1->2 (3k), Shellwise Lv 0->1 (4k) = 7k (+3 SB XP)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = sb_opt.main(
+                        ["cheapest-attributes", "--budget", "7k", "--include-locked"]
+                    )
+                self.assertEqual(rc, 0)
+                out = buf.getvalue()
+                self.assertIn("Hunting 15", out)
+                self.assertIn("Grove", out)
+                self.assertIn("Shellwise", out)
+                self.assertIn("[LOCKED: Hunting 20]", out)
+                self.assertIn("Wyrm", out)
+                self.assertIn("Total +SB XP: +3", out)
+                self.assertIn("7.0k", out)
+
+                # 2. Case-insensitive alignment filter + --buy-mode order
+                buf_align = io.StringIO()
+                with contextlib.redirect_stdout(buf_align):
+                    rc_align = sb_opt.main(
+                        ["cheapest-attributes", "--alignment", "water", "--buy-mode", "order"]
+                    )
+                self.assertEqual(rc_align, 0)
+                out_align = buf_align.getvalue()
+                self.assertIn("buy_mode=order", out_align)
+                self.assertIn("Shellwise", out_align)
+                self.assertIn("3.5k", out_align)
+                self.assertNotIn("Grove", out_align)
+
+                # 3. Missing profile_detail.json degrades gracefully to Hunting 0
+                detail_path.unlink()
+                buf_noapi = io.StringIO()
+                with contextlib.redirect_stdout(buf_noapi):
+                    rc_noapi = sb_opt.main(
+                        ["cheapest-attributes", "--include-locked"]
+                    )
+                self.assertEqual(rc_noapi, 0)
+                out_noapi = buf_noapi.getvalue()
+                self.assertIn("Hunting 0", out_noapi)
+                self.assertIn("not loaded", out_noapi.lower())
+                self.assertIn("Grove", out_noapi)
+                self.assertIn("[LOCKED: Hunting 15]", out_noapi)
+
+
+class TestCheapestAttributes(unittest.TestCase):
+    def _sample_catalog(self) -> dict:
+        return {
+            "attribute_levelling": {
+                "COMMON": [1, 3, 5, 6, 7, 8, 10, 14, 18, 24],
+                "UNCOMMON": [1, 2, 3, 4, 5, 6, 7, 8, 12, 16],
+                "RARE": [1, 2, 3, 3, 4, 4, 5, 6, 8, 12],
+                "EPIC": [1, 1, 2, 2, 3, 3, 4, 4, 5, 7],
+                "LEGENDARY": [1, 1, 1, 2, 2, 2, 3, 3, 4, 5],
+            },
+            "unconsumable_attributes": ["SHARD_CHAMELEON"],
+            "attributes": [
+                {
+                    "shardId": "C1",
+                    "bazaarName": "SHARD_GROVE",
+                    "displayName": "Grove",
+                    "rarity": "COMMON",
+                    "alignment": "Forest",
+                },
+                {
+                    "shardId": "C2",
+                    "bazaarName": "",
+                    "displayName": "Rainbug",
+                    "rarity": "COMMON",
+                    "alignment": "Water",
+                },
+                {
+                    "shardId": "C99",
+                    "bazaarName": "SHARD_CHAMELEON",
+                    "displayName": "Chameleon",
+                    "rarity": "COMMON",
+                    "alignment": "Combat",
+                },
+                {
+                    "shardId": "E26",
+                    "bazaarName": "SHARD_SHELLWISE",
+                    "displayName": "Shellwise",
+                    "rarity": "EPIC",
+                    "alignment": "Water",
+                },
+                {
+                    "shardId": "L1",
+                    "bazaarName": "SHARD_WYRM",
+                    "displayName": "Wyrm",
+                    "rarity": "LEGENDARY",
+                    "alignment": "Combat",
+                },
+            ],
+        }
+
+    def test_constants_and_attribute_level_from_syphoned(self):
+        self.assertEqual(
+            sb_opt.HUNTING_REQ_BY_RARITY,
+            {"COMMON": 0, "UNCOMMON": 5, "RARE": 10, "EPIC": 15, "LEGENDARY": 20},
+        )
+        common = [1, 3, 5, 6, 7, 8, 10, 14, 18, 24]
+        self.assertEqual(sb_opt.attribute_level_from_syphoned(0, common), (0, 0))
+        self.assertEqual(sb_opt.attribute_level_from_syphoned(1, common), (1, 0))
+        self.assertEqual(sb_opt.attribute_level_from_syphoned(2, common), (1, 1))
+        self.assertEqual(sb_opt.attribute_level_from_syphoned(4, common), (2, 0))
+        self.assertEqual(sb_opt.attribute_level_from_syphoned(96, common), (10, 0))
+        self.assertEqual(sb_opt.attribute_level_from_syphoned(120, common), (10, 0))
+
+    def test_sequential_owned_deduction_partial_syphoned_and_negative_clamp(self):
+        catalog = self._sample_catalog()
+        detail = {"leveling": {"skills": {"hunting": {"level": 15}}}}
+        # Grove (COMMON [1,3,5,...]): syphoned=2 -> Lv 1 with 1 partial into Lv 2 (needs 2 more for Lv 2).
+        # owned=4 -> 2 used for Lv 1->2 (FREE), remaining 2 used for Lv 2->3 (needs 5 -> buy 3).
+        # Lv 3->4 needs 6 (buy 6). Owned shards must NEVER be double-spent.
+        # Shellwise (EPIC): owned=-1, syphoned=-5 must clamp to 0.
+        user_attrs = {
+            "c1": {"owned": 4, "syphoned": 2, "rarity": "COMMON"},
+            "e26": {"owned": -1, "syphoned": -5, "rarity": "EPIC"},
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "SHARD_GROVE": {"quick_status": {"buyPrice": 100.0, "sellPrice": 80.0}},
+                "SHARD_SHELLWISE": {"quick_status": {"buyPrice": 1000.0, "sellPrice": 900.0}},
+            }
+        )
+        res = sb_opt.compute_cheapest_attributes(detail, catalog, user_attrs, prices)
+        grove_steps = [s for s in res["steps"] if s["shard_id"] == "C1"]
+        self.assertEqual(grove_steps[0]["from_level"], 1)
+        self.assertEqual(grove_steps[0]["to_level"], 2)
+        self.assertEqual(grove_steps[0]["owned_used"], 2)
+        self.assertEqual(grove_steps[0]["buy_shards"], 0)
+        self.assertEqual(grove_steps[0]["step_cost"], 0.0)
+
+        self.assertEqual(grove_steps[1]["from_level"], 2)
+        self.assertEqual(grove_steps[1]["to_level"], 3)
+        self.assertEqual(grove_steps[1]["owned_used"], 2)
+        self.assertEqual(grove_steps[1]["buy_shards"], 3)
+        self.assertEqual(grove_steps[1]["step_cost"], 300.0)
+
+        self.assertEqual(grove_steps[2]["from_level"], 3)
+        self.assertEqual(grove_steps[2]["to_level"], 4)
+        self.assertEqual(grove_steps[2]["owned_used"], 0)
+        self.assertEqual(grove_steps[2]["buy_shards"], 6)
+        self.assertEqual(grove_steps[2]["step_cost"], 600.0)
+
+        e26_steps = [s for s in res["steps"] if s["shard_id"] == "E26"]
+        self.assertEqual(e26_steps[0]["from_level"], 0)
+        self.assertEqual(e26_steps[0]["owned_used"], 0)
+        self.assertEqual(e26_steps[0]["buy_shards"], 1)
+        self.assertEqual(e26_steps[0]["step_cost"], 1000.0)
+
+    def test_unconsumable_excluded_and_empty_bazaar_name_only_free_if_owned(self):
+        catalog = self._sample_catalog()
+        detail = {"leveling": {"skills": {"hunting": {"level": 15}}}}
+        # Chameleon (SHARD_CHAMELEON) must be excluded even with owned=10.
+        # Rainbug (bazaarName="") has owned=2 -> Lv 0->1 (needs 1) is FREE (owned_used=1, 1 left),
+        # Lv 1->2 needs 3 (only 1 owned left -> must buy 2 -> skipped because no bazaarName).
+        user_attrs = {
+            "c99": {"owned": 10, "syphoned": 0, "rarity": "COMMON"},
+            "c2": {"owned": 2, "syphoned": 0, "rarity": "COMMON"},
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "SHARD_CHAMELEON": {"quick_status": {"buyPrice": 1.0, "sellPrice": 1.0}},
+            }
+        )
+        res = sb_opt.compute_cheapest_attributes(detail, catalog, user_attrs, prices)
+        ids = [s["shard_id"] for s in res["steps"]]
+        self.assertNotIn("C99", ids)
+        rainbug_steps = [s for s in res["steps"] if s["shard_id"] == "C2"]
+        self.assertEqual(len(rainbug_steps), 1)
+        self.assertEqual(rainbug_steps[0]["from_level"], 0)
+        self.assertEqual(rainbug_steps[0]["to_level"], 1)
+        self.assertEqual(rainbug_steps[0]["step_cost"], 0.0)
+
+    def test_hunting_level_gating_and_locked_never_consume_budget(self):
+        catalog = self._sample_catalog()
+        detail = {"leveling": {"skills": {"hunting": {"level": 15}}}}
+        # Hunting 15 unlocks COMMON..EPIC, locks LEGENDARY (Wyrm, req Hunting 20).
+        # Make Wyrm super cheap (1 coin) so it would have been picked if not gated.
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "SHARD_GROVE": {"quick_status": {"buyPrice": 500.0, "sellPrice": 400.0}},
+                "SHARD_SHELLWISE": {"quick_status": {"buyPrice": 500.0, "sellPrice": 400.0}},
+                "SHARD_WYRM": {"quick_status": {"buyPrice": 1.0, "sellPrice": 1.0}},
+            }
+        )
+        res = sb_opt.compute_cheapest_attributes(
+            detail,
+            catalog,
+            {},
+            prices,
+            budget=1000.0,
+            include_locked=True,
+        )
+        step_ids = {s["shard_id"] for s in res["steps"]}
+        self.assertNotIn("L1", step_ids)
+        self.assertEqual(res["total_xp"], 2)
+        self.assertEqual(res["total_cost"], 1000.0)
+        self.assertEqual(len(res["locked"]), 1)
+        self.assertEqual(res["locked"][0]["shard_id"], "L1")
+        self.assertEqual(res["locked"][0]["hunting_req"], 20)
+        rendered = sb_opt.format_cheapest_attributes(res)
+        self.assertIn("Locked Attributes", rendered)
+        self.assertIn("[LOCKED: Hunting 20]", rendered)
+
+    def test_budget_collapses_shopping_list_while_no_budget_ranks_free_first(self):
+        catalog = self._sample_catalog()
+        detail = {"leveling": {"skills": {"hunting": {"level": 15}}}}
+        # Grove (COMMON [1,3,5,...]) at syphoned=0, owned=1:
+        #   Lv 0->1: FREE (0 coins)
+        #   Lv 1->2: 3 * 100 = 300
+        #   Lv 2->3: 5 * 100 = 500
+        # Shellwise (EPIC [1,1,2,2,...]) at syphoned=0, owned=0:
+        #   Lv 0->1: 1 * 400 = 400
+        #   Lv 1->2: 1 * 400 = 400
+        # Budget = 1100: picks Grove 0->1 (0), Grove 1->2 (300), Shellwise 0->1 (400), Shellwise 1->2 (400) -> 4 XP, 1100 coins.
+        user_attrs = {"c1": {"owned": 1, "syphoned": 0, "rarity": "COMMON"}}
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "SHARD_GROVE": {"quick_status": {"buyPrice": 100.0, "sellPrice": 80.0}},
+                "SHARD_SHELLWISE": {"quick_status": {"buyPrice": 400.0, "sellPrice": 350.0}},
+            }
+        )
+
+        # Without budget: marginal steps, FREE first
+        res_free = sb_opt.compute_cheapest_attributes(detail, catalog, user_attrs, prices)
+        self.assertEqual(res_free["steps"][0]["shard_id"], "C1")
+        self.assertEqual(res_free["steps"][0]["step_cost"], 0.0)
+        self.assertEqual(res_free["steps"][0]["from_level"], 0)
+        self.assertEqual(res_free["steps"][0]["to_level"], 1)
+        out_free = sb_opt.format_cheapest_attributes(res_free, top=3)
+        self.assertIn("FREE", out_free)
+        self.assertIn("Lv 0->1", out_free)
+
+        # With budget=1100: collapsed per-attribute shopping list
+        res_budget = sb_opt.compute_cheapest_attributes(
+            detail, catalog, user_attrs, prices, budget=1100.0, top=1
+        )
+        # Exact totals across ALL affordable steps (not truncated by top=1)
+        self.assertEqual(res_budget["total_xp"], 4)
+        self.assertEqual(res_budget["total_cost"], 1100.0)
+        self.assertEqual(res_budget["total_attributes"], 2)
+        self.assertEqual(len(res_budget["shopping_list"]), 1)
+        # Re-run with top=None to inspect both collapsed rows
+        res_budget_all = sb_opt.compute_cheapest_attributes(
+            detail, catalog, user_attrs, prices, budget=1100.0
+        )
+        by_id = {row["shard_id"]: row for row in res_budget_all["shopping_list"]}
+        self.assertEqual(by_id["C1"]["from_level"], 0)
+        self.assertEqual(by_id["C1"]["to_level"], 2)
+        self.assertEqual(by_id["C1"]["xp"], 2)
+        self.assertEqual(by_id["C1"]["owned_used"], 1)
+        self.assertEqual(by_id["C1"]["buy_shards"], 3)
+        self.assertEqual(by_id["C1"]["total_cost"], 300.0)
+
+        self.assertEqual(by_id["E26"]["from_level"], 0)
+        self.assertEqual(by_id["E26"]["to_level"], 2)
+        self.assertEqual(by_id["E26"]["xp"], 2)
+        self.assertEqual(by_id["E26"]["owned_used"], 0)
+        self.assertEqual(by_id["E26"]["buy_shards"], 2)
+        self.assertEqual(by_id["E26"]["total_cost"], 800.0)
+
+        out_budget = sb_opt.format_cheapest_attributes(res_budget_all)
+        self.assertIn("Lv 0->2", out_budget)
+        self.assertIn("Total +SB XP: +4", out_budget)
+
+    def test_alignment_filter_case_insensitive_and_missing_detail(self):
+        catalog = self._sample_catalog()
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "SHARD_GROVE": {"quick_status": {"buyPrice": 100.0, "sellPrice": 80.0}},
+                "SHARD_SHELLWISE": {"quick_status": {"buyPrice": 200.0, "sellPrice": 150.0}},
+                "SHARD_WYRM": {"quick_status": {"buyPrice": 50.0, "sellPrice": 40.0}},
+            }
+        )
+        res = sb_opt.compute_cheapest_attributes(
+            None,
+            catalog,
+            {},
+            prices,
+            alignment="fOrEsT",
+            include_locked=True,
+        )
+        self.assertFalse(res["api_loaded"])
+        self.assertEqual(res["hunting_level"], 0)
+        self.assertTrue(all(s["alignment"] == "Forest" for s in res["steps"]))
+        self.assertEqual({s["shard_id"] for s in res["steps"]}, {"C1"})
+        self.assertEqual(res["locked"], [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
