@@ -1,12 +1,13 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="Skyblock Agent Banner" width="100%" />
+<img src="assets/banner.jpg" alt="Skyblock Agent — Unofficial Hypixel SkyBlock Companion &amp; AI Agent Coaching" width="100%" />
 
 <p>
-  <strong>Sync your real Hypixel SkyBlock profile, track daily resets automatically, and find the cheapest upgrades — right from your terminal.</strong>
+  <strong>An unofficial Hypixel SkyBlock companion &amp; AI agent coaching toolkit — sync your real profile, track daily resets automatically, and find the cheapest upgrades right from your terminal.</strong>
 </p>
 
 <p>
+  <img src="https://img.shields.io/badge/Status-Unofficial%20Community%20Tool-64748B?style=flat-square" alt="Unofficial Community Tool" />
   <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.11+" />
   <img src="https://img.shields.io/badge/Dependencies-None%20(stdlib)-10B981?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/Hypixel%20API-Official%20v2-F59E0B?style=flat-square" alt="Official Hypixel API v2" />
@@ -28,6 +29,9 @@
 ---
 
 ## Why Skyblock Agent?
+
+> [!NOTE]
+> **Unofficial Project:** Skyblock Agent is an independent, fan-made community tool. It is **not affiliated with, endorsed by, or associated with Hypixel Inc. or Mojang AB**. All Hypixel & SkyBlock trademarks belong to their respective owners.
 
 Keeping track of SkyBlock progression usually means juggling half a dozen browser tabs, spreadsheets, outdated forum guides, and mod menus. **Skyblock Agent** brings your live profile, local Minecraft logs, market prices, and Official Wiki facts together into one lightweight Python toolkit.
 
@@ -326,7 +330,7 @@ skyblock-agent/
 │       ├── skyblock-agent/SKILL.md   # Full AI coaching & tool-grounding skill
 │       └── skyblock-lookup/SKILL.md  # Live API, market & Wiki lookup skill
 ├── assets/
-│   └── banner.svg                    # README hero banner
+│   └── banner.jpg                    # README hero banner
 ├── profile/
 │   └── config.example.json           # Template for your local profile/config.json
 ├── tools/
