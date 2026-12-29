@@ -2198,6 +2198,121 @@ class TestInspectOffline(unittest.TestCase):
         self.assertIn("0/4", out)
         self.assertIn("Pending BZ=0", out)
 
+    def test_attributes_registered_and_offline_live_with_filters(self):
+        self.assertIn("attributes", sb_inspect.HANDLERS)
+        self.assertIn("attributes", sb_inspect.LOCAL_HANDLERS)
+        self.assertFalse(self.detail_path.exists())
+
+        shards_path = self.inst_dir / "skyhanni" / "neurepo" / "constants" / "attribute_shards.json"
+        shards_path.parent.mkdir(parents=True, exist_ok=True)
+        shards_path.write_text(
+            json.dumps(
+                {
+                    "attribute_levelling": {
+                        "COMMON": [1, 3, 5, 6, 7, 8, 10, 14, 18, 24],
+                        "EPIC": [1, 1, 2, 2, 3, 3, 4, 4, 5, 7],
+                    },
+                    "attributes": [
+                        {
+                            "shardId": "E26",
+                            "bazaarName": "SHARD_SHELLWISE",
+                            "internalName": "ATTRIBUTE_SHELLWISE",
+                            "displayName": "Shellwise",
+                            "abilityName": "Shell",
+                            "rarity": "EPIC",
+                            "alignment": "Water",
+                        },
+                        {
+                            "shardId": "C1",
+                            "bazaarName": "SHARD_GROVE",
+                            "internalName": "ATTRIBUTE_GROVE",
+                            "displayName": "Grove",
+                            "abilityName": "Grove",
+                            "rarity": "COMMON",
+                            "alignment": "Forest",
+                        },
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        items_dir = self.inst_dir / "skyhanni" / "neurepo" / "items"
+        items_dir.mkdir(parents=True, exist_ok=True)
+        (items_dir / "ATTRIBUTE_SHELLWISE.json").write_text(
+            json.dumps(
+                {
+                    "internalname": "ATTRIBUTE_SHELLWISE",
+                    "lore": ["§6Shell", "§7Grants immunity to knockback."],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (items_dir / "ATTRIBUTE_GROVE.json").write_text(
+            json.dumps(
+                {
+                    "internalname": "ATTRIBUTE_GROVE",
+                    "lore": ["§6Grove", "§7Grants +1 Foraging Fortune."],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        attr_path = self.inst_dir / "config" / "skyblockapi" / "attribute_data.json"
+        attr_path.parent.mkdir(parents=True, exist_ok=True)
+        attr_path.write_text(
+            json.dumps(
+                {
+                    "@skyblockapi:data": {
+                        self.uuid_dashless: {
+                            "Banana": {
+                                "attribute:e26": {"owned": 3, "syphoned": 2, "rarity": "EPIC"},
+                            }
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with (
+            mock.patch.object(sb_inspect.sb_prices, "CACHE_DIR", self.tmp_path / "cache"),
+        ):
+            out_all = self._run_inspect_cli("attributes")
+            self.assertIn("1/2 syphoned", out_all)
+            self.assertIn("box=3 shards", out_all)
+            self.assertIn("Shellwise", out_all)
+            self.assertIn("Grove", out_all)
+            self.assertIn("Grants immunity to knockback.", out_all)
+
+            out_owned = self._run_inspect_cli("attributes", "--owned-only")
+            self.assertIn("owned-only", out_owned)
+            self.assertIn("Shellwise", out_owned)
+            self.assertNotIn("Grove", out_owned)
+
+            out_flt = self._run_inspect_cli("attributes", "--filter", "grove")
+            self.assertIn("filter='grove'", out_flt)
+            self.assertIn("Grove", out_flt)
+            self.assertNotIn("Shellwise", out_flt)
+
+    def test_attributes_degrades_gracefully_without_skyblockapi_or_catalog(self):
+        cfg_min = self.tmp_path / "profile" / "config_min.json"
+        cfg_min.write_text(json.dumps({"profile_name": "Banana"}), encoding="utf-8")
+
+        buf = io.StringIO()
+        with (
+            mock.patch.object(sb_inspect, "DETAIL_PATH", self.detail_path),
+            mock.patch.object(sb_inspect, "CONFIG_PATH", cfg_min),
+            mock.patch.object(sb_inspect, "DB_PATH", self.db_path),
+            mock.patch.object(sb_inspect, "PID_PATH", self.pid_path),
+            mock.patch.object(sb_inspect.sb_prices, "load_attribute_shards", return_value={}),
+            contextlib.redirect_stdout(buf),
+        ):
+            sb_inspect.main(["attributes"])
+        out = buf.getvalue()
+        self.assertIn("0/0 syphoned", out)
+        self.assertIn("SkyBlockAPI attribute_data.json not loaded", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

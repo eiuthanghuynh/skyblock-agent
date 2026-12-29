@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SkyBlock Phase 2 optimizers: missing-mp, donatable-museum, cheapest-minions, forge-profit, rift-checklist, and cheapest-attributes."""
+"""SkyBlock Phase 2 optimizers: missing-mp, donatable-museum, cheapest-minions, forge-profit, rift-checklist, cheapest-attributes, and shard-plan."""
 
 import argparse
 from collections import deque
@@ -29,6 +29,7 @@ import sb_lookup  # noqa: E402
 import sb_prices  # noqa: E402
 from sb_prices import attribute_level_from_syphoned  # noqa: E402
 import sb_rift_state  # noqa: E402
+import sb_shards  # noqa: E402
 import sb_sync  # noqa: E402
 
 DB_PATH = sb_ledger.DEFAULT_DB_PATH
@@ -2428,7 +2429,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     parser = argparse.ArgumentParser(
-        description="Hypixel SkyBlock optimizers (missing-mp, donatable-museum, cheapest-minions, forge-profit, rift-checklist, cheapest-attributes)."
+        description="Hypixel SkyBlock optimizers (missing-mp, donatable-museum, cheapest-minions, forge-profit, rift-checklist, cheapest-attributes, shard-plan)."
     )
     parser.add_argument(
         "--refresh",
@@ -2622,6 +2623,57 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include separate section for Hunting-level-locked attributes",
     )
+
+    p_shard = sub.add_parser(
+        "shard-plan",
+        parents=[common],
+        help="Recommend Hunting Attribute Shards for a content domain or explicit shard list",
+    )
+    p_shard.add_argument(
+        "--content",
+        type=str,
+        default=None,
+        help="Content domain or alias (e.g. dungeons, f7, slayer, mining, farming, foraging, fishing, rift, kuudra, combat)",
+    )
+    p_shard.add_argument(
+        "shards",
+        nargs="*",
+        help="Optional explicit shard names or IDs (e.g. Shellwise E26)",
+    )
+    p_shard.add_argument(
+        "--target-level",
+        type=int,
+        default=5,
+        help="Target attribute level 1-10 (default 5)",
+    )
+    p_shard.add_argument(
+        "--budget",
+        type=_parse_coins,
+        default=None,
+        help="Maximum coin budget for affordability tags (supports k/M/B suffixes)",
+    )
+    p_shard.add_argument(
+        "--buy-mode",
+        choices=("instant", "order"),
+        default="instant",
+        help="Bazaar buy pricing mode (default instant)",
+    )
+    p_shard.add_argument(
+        "--include-locked",
+        action="store_true",
+        help="Include Hunting-level-locked shards in results",
+    )
+    p_shard.add_argument(
+        "--include-maxed",
+        action="store_true",
+        help="Include already maxed (Lv 10) shards in results",
+    )
+    p_shard.add_argument(
+        "--top",
+        type=int,
+        default=15,
+        help="Max rows to display (default 15)",
+    )
     return parser
 
 
@@ -2753,10 +2805,33 @@ def main(argv: list[str] | None = None) -> int:
     refresh = bool(getattr(args, "refresh", False))
     need_prices = args.command not in ("rift-checklist", "rift-mark")
 
+    if args.command == "shard-plan":
+        valid_domains = ", ".join(sorted(sb_shards.CONTENT_DOMAINS.keys()))
+        has_content = bool(args.content and str(args.content).strip())
+        shard_queries = [str(s).strip() for s in (args.shards or []) if str(s).strip()]
+        if not has_content and not shard_queries:
+            print(
+                f"shard-plan requires --content <domain> and/or positional shard names/IDs. "
+                f"Valid domains: {valid_domains}",
+                file=sys.stderr,
+            )
+            return 2
+        if has_content and sb_shards.resolve_content_domain(args.content) is None:
+            print(
+                f"Unknown content domain '{args.content}'. Valid domains: {valid_domains}",
+                file=sys.stderr,
+            )
+            return 2
+
     detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
         refresh=refresh, need_prices=need_prices
     )
-    if detail is None and args.command not in ("rift-checklist", "rift-mark", "cheapest-attributes"):
+    if detail is None and args.command not in (
+        "rift-checklist",
+        "rift-mark",
+        "cheapest-attributes",
+        "shard-plan",
+    ):
         print(
             f"Missing {sb_sync.DETAIL_PATH}. Run tools/sb_sync.py first to sync profile data.",
             file=sys.stderr,
@@ -2827,6 +2902,43 @@ def main(argv: list[str] | None = None) -> int:
             top=args.top,
         )
         print(format_cheapest_attributes(res, top=args.top))
+        return 0
+
+    if args.command == "shard-plan":
+        if detail is None and need_prices:
+            prices = sb_prices.load_market_prices(refresh=refresh)
+        shards_catalog = sb_prices.load_attribute_shards(instance_dir, refresh=refresh)
+        lore_map, lore_loaded = sb_shards.load_shard_lore_map(
+            shards_catalog, instance_dir=instance_dir, refresh=refresh
+        )
+        uuid, profile_name = _extract_identity(detail, cfg)
+        skyblockapi_loaded = (
+            instance_dir is not None
+            and (Path(instance_dir) / "config" / "skyblockapi" / "attribute_data.json").is_file()
+        )
+        user_attributes = (
+            mc_local.read_skyblockapi_attributes(instance_dir, uuid, profile_name)
+            if instance_dir is not None and uuid and profile_name
+            else {}
+        )
+        res = sb_shards.compute_shard_plan(
+            detail,
+            shards_catalog,
+            user_attributes,
+            prices,
+            content=args.content,
+            shard_queries=list(args.shards or []),
+            lore_map=lore_map,
+            target_level=args.target_level,
+            budget=args.budget,
+            buy_mode=args.buy_mode,
+            include_locked=args.include_locked,
+            include_maxed=args.include_maxed,
+            top=args.top,
+            skyblockapi_loaded=skyblockapi_loaded,
+            lore_loaded=lore_loaded,
+        )
+        print(sb_shards.format_shard_plan(res))
         return 0
 
     if args.command == "rift-checklist":

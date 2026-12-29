@@ -3301,6 +3301,231 @@ class TestOptCli(unittest.TestCase):
                 self.assertIn("Grove", out_noapi)
                 self.assertIn("[LOCKED: Hunting 15]", out_noapi)
 
+    def test_shard_plan_cli_validation_errors_before_network(self):
+        with mock.patch.object(
+            sb_opt, "_load_runtime_context"
+        ) as mock_ctx, mock.patch.object(
+            sb_opt.sb_prices, "load_market_prices"
+        ) as mock_prices, mock.patch.object(
+            sb_opt.sb_prices, "load_attribute_shards"
+        ) as mock_shards:
+            err_empty = io.StringIO()
+            with contextlib.redirect_stderr(err_empty):
+                rc_empty = sb_opt.main(["shard-plan"])
+            self.assertEqual(rc_empty, 2)
+            self.assertIn("--content", err_empty.getvalue())
+            self.assertIn("dungeons", err_empty.getvalue())
+
+            err_bad = io.StringIO()
+            with contextlib.redirect_stderr(err_bad):
+                rc_bad = sb_opt.main(["shard-plan", "--content", "not-a-domain"])
+            self.assertEqual(rc_bad, 2)
+            self.assertIn("dungeons", err_bad.getvalue())
+            self.assertIn("not-a-domain", err_bad.getvalue())
+
+            mock_ctx.assert_not_called()
+            mock_prices.assert_not_called()
+            mock_shards.assert_not_called()
+
+    def test_shard_plan_cli_end_to_end_with_and_without_detail_and_skyblockapi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "mc_instance"
+            cache_dir = root / "cache"
+            cfg_path = root / "config.json"
+            detail_path = root / "profile_detail.json"
+            uuid_dashless = "00000000000040008000000000000001"
+
+            shards_path = inst / "skyhanni" / "neurepo" / "constants" / "attribute_shards.json"
+            shards_path.parent.mkdir(parents=True, exist_ok=True)
+            shards_path.write_text(
+                json.dumps(
+                    {
+                        "attribute_levelling": {
+                            "COMMON": [1, 3, 5, 6, 7, 8, 10, 14, 18, 24],
+                            "UNCOMMON": [1, 2, 3, 4, 5, 6, 7, 8, 12, 16],
+                            "RARE": [1, 2, 3, 3, 4, 4, 5, 6, 8, 12],
+                            "EPIC": [1, 1, 2, 2, 3, 3, 4, 4, 5, 7],
+                            "LEGENDARY": [1, 1, 1, 2, 2, 2, 3, 3, 4, 5],
+                        },
+                        "unconsumable_attributes": ["SHARD_CHAMELEON"],
+                        "attributes": [
+                            {
+                                "shardId": "E26",
+                                "bazaarName": "SHARD_SHELLWISE",
+                                "internalName": "ATTRIBUTE_SHELLWISE",
+                                "displayName": "Shellwise",
+                                "abilityName": "Shell",
+                                "rarity": "EPIC",
+                                "alignment": "Water",
+                            },
+                            {
+                                "shardId": "L1",
+                                "bazaarName": "SHARD_WYRM",
+                                "internalName": "ATTRIBUTE_WYRM",
+                                "displayName": "Wyrm",
+                                "abilityName": "Wyrm",
+                                "rarity": "LEGENDARY",
+                                "alignment": "Combat",
+                            },
+                            {
+                                "shardId": "C1",
+                                "bazaarName": "SHARD_GROVE",
+                                "internalName": "ATTRIBUTE_GROVE",
+                                "displayName": "Grove",
+                                "abilityName": "Grove",
+                                "rarity": "COMMON",
+                                "alignment": "Forest",
+                            },
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            items_dir = inst / "skyhanni" / "neurepo" / "items"
+            items_dir.mkdir(parents=True, exist_ok=True)
+            (items_dir / "ATTRIBUTE_SHELLWISE.json").write_text(
+                json.dumps(
+                    {
+                        "internalname": "ATTRIBUTE_SHELLWISE",
+                        "lore": [
+                            "§6Shell",
+                            "§7Grants immunity to knockback in dungeons.",
+                            "§8You can syphon this shard...",
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (items_dir / "ATTRIBUTE_WYRM.json").write_text(
+                json.dumps(
+                    {
+                        "internalname": "ATTRIBUTE_WYRM",
+                        "lore": [
+                            "§6Wyrm",
+                            "§7Deals +1% melee damage in Catacombs.",
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (items_dir / "ATTRIBUTE_GROVE.json").write_text(
+                json.dumps(
+                    {
+                        "internalname": "ATTRIBUTE_GROVE",
+                        "lore": [
+                            "§6Grove",
+                            "§7Grants +1 Foraging Fortune while on Foraging islands.",
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            attr_data_path = inst / "config" / "skyblockapi" / "attribute_data.json"
+            attr_data_path.parent.mkdir(parents=True, exist_ok=True)
+            attr_data_path.write_text(
+                json.dumps(
+                    {
+                        "@skyblockapi:data": {
+                            uuid_dashless: {
+                                "Banana": {
+                                    "attribute:e26": {"owned": 2, "syphoned": 1, "rarity": "EPIC"},
+                                }
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            cfg_path.write_text(
+                json.dumps(
+                    {
+                        "ign": "TestPlayer",
+                        "uuid": uuid_dashless,
+                        "profile_name": "Banana",
+                        "mc_instance_dir": str(inst),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            detail_path.write_text(
+                json.dumps(
+                    {
+                        "meta": {"uuid": uuid_dashless, "profile_name": "Banana"},
+                        "currencies": {"purse": 5_000_000.0, "bank": 5_000_000.0},
+                        "leveling": {"skills": {"hunting": {"level": 15}}},
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            prices = sb_prices.MarketPrices(
+                bazaar={
+                    "SHARD_SHELLWISE": {"quick_status": {"buyPrice": 1000.0, "sellPrice": 800.0}},
+                    "SHARD_WYRM": {"quick_status": {"buyPrice": 5000.0, "sellPrice": 4000.0}},
+                    "SHARD_GROVE": {"quick_status": {"buyPrice": 200.0, "sellPrice": 150.0}},
+                }
+            )
+
+            with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path), \
+                 mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path), \
+                 mock.patch.object(sb_opt.sb_prices, "CACHE_DIR", cache_dir), \
+                 mock.patch.object(sb_opt.sb_prices, "load_market_prices", return_value=prices):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = sb_opt.main(
+                        [
+                            "shard-plan",
+                            "--content",
+                            "f7",
+                            "--target-level",
+                            "5",
+                            "--budget",
+                            "10M",
+                            "--buy-mode",
+                            "order",
+                            "--include-locked",
+                            "--include-maxed",
+                            "--top",
+                            "5",
+                            "--refresh",
+                        ]
+                    )
+                self.assertEqual(rc, 0)
+                out = buf.getvalue()
+                self.assertIn("Domain: dungeons", out)
+                self.assertIn("Target Lv 5", out)
+                self.assertIn("buy_mode=order", out)
+                self.assertIn("Hunting 15", out)
+                self.assertIn("Cash: 10.00M", out)
+                self.assertIn("Shellwise (E26)", out)
+                self.assertIn("[LOCKED H20]", out)
+                self.assertNotIn("Grove (C1)", out)
+
+                # Explicit positional shard + top-level --refresh
+                buf_exp = io.StringIO()
+                with contextlib.redirect_stdout(buf_exp):
+                    rc_exp = sb_opt.main(["--refresh", "shard-plan", "Grove"])
+                self.assertEqual(rc_exp, 0)
+                out_exp = buf_exp.getvalue()
+                self.assertIn("Explicit Shards", out_exp)
+                self.assertIn("Grove (C1)", out_exp)
+
+                # Missing profile_detail.json and missing SkyBlockAPI attribute_data.json
+                detail_path.unlink()
+                attr_data_path.unlink()
+                buf_noapi = io.StringIO()
+                with contextlib.redirect_stdout(buf_noapi):
+                    rc_noapi = sb_opt.main(["shard-plan", "Shellwise"])
+                self.assertEqual(rc_noapi, 0)
+                out_noapi = buf_noapi.getvalue()
+                self.assertIn("Hunting 0", out_noapi)
+                self.assertIn("Profile detail not loaded", out_noapi)
+                self.assertIn("SkyBlockAPI attribute_data.json not found", out_noapi)
+
 
 class TestCheapestAttributes(unittest.TestCase):
     def _sample_catalog(self) -> dict:

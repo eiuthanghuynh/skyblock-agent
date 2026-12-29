@@ -19,6 +19,7 @@ from sb_constants import CROESUS_WINDOW_HOURS  # noqa: E402
 import sb_ledger  # noqa: E402
 import sb_prices  # noqa: E402
 import sb_rift_state  # noqa: E402
+import sb_shards  # noqa: E402
 import sb_tip  # noqa: E402
 import sb_watch  # noqa: E402
 
@@ -26,7 +27,7 @@ DETAIL_PATH = TOOLS_DIR / ".cache" / "profile_detail.json"
 CONFIG_PATH = ROOT / "profile" / "config.json"
 DB_PATH = sb_ledger.DEFAULT_DB_PATH
 PID_PATH = sb_watch.PID_PATH
-LOCAL_HANDLERS = {"dailies", "history", "local", "island-chests", "briefing"}
+LOCAL_HANDLERS = {"dailies", "history", "local", "island-chests", "briefing", "attributes"}
 
 
 def fmt_num(val) -> str:
@@ -845,6 +846,42 @@ def show_briefing(_d, flt, *, exclude_topic: str | None = None, no_tip: bool = F
         print(sb_tip.format_tip(tip))
 
 
+def show_attributes(_d, flt, *, owned_only: bool = False):
+    """Display Hunting Box (owned) and syphoned Attribute Shards from local mods + NEU catalog."""
+    _, profile_name, uuid, instance_dir = _load_config()
+    skyblockapi_loaded = (
+        instance_dir is not None
+        and (Path(instance_dir) / "config" / "skyblockapi" / "attribute_data.json").is_file()
+    )
+    user_attributes = (
+        mc_local.read_skyblockapi_attributes(instance_dir, uuid, profile_name)
+        if instance_dir is not None and uuid and profile_name
+        else {}
+    )
+    try:
+        shards_catalog = sb_prices.load_attribute_shards(instance_dir)
+    except Exception:
+        shards_catalog = {}
+    if not isinstance(shards_catalog, dict):
+        shards_catalog = {}
+    try:
+        lore_map, lore_loaded = sb_shards.load_shard_lore_map(
+            shards_catalog, instance_dir=instance_dir
+        )
+    except Exception:
+        lore_map, lore_loaded = {}, False
+    res = sb_shards.compute_attributes_overview(
+        shards_catalog,
+        user_attributes,
+        lore_map=lore_map,
+        flt=flt,
+        owned_only=owned_only,
+        skyblockapi_loaded=skyblockapi_loaded,
+        lore_loaded=lore_loaded,
+    )
+    print(sb_shards.format_attributes_overview(res))
+
+
 HANDLERS = {
     "hotm": show_hotm,
     "hotf": show_hotf,
@@ -863,6 +900,7 @@ HANDLERS = {
     "local": show_local,
     "island-chests": show_island_chests,
     "briefing": show_briefing,
+    "attributes": show_attributes,
 }
 
 
@@ -873,12 +911,15 @@ def main(argv: list[str] | None = None):
     parser.add_argument("--days", type=int, default=7, help="Number of UTC days for history (default: 7)")
     parser.add_argument("--exclude-topic", help="Comma-separated tip topic(s) to exclude in briefing")
     parser.add_argument("--no-tip", action="store_true", help="Omit off-topic tip in briefing")
+    parser.add_argument("--owned-only", action="store_true", help="Show only owned or syphoned attribute shards (for attributes)")
     args = parser.parse_args(argv)
     if args.section in LOCAL_HANDLERS:
         if args.section == "history":
             show_history(None, args.filter, days=args.days)
         elif args.section == "briefing":
             show_briefing(None, args.filter, exclude_topic=args.exclude_topic, no_tip=args.no_tip)
+        elif args.section == "attributes":
+            show_attributes(None, args.filter, owned_only=args.owned_only)
         else:
             HANDLERS[args.section](None, args.filter)
         return
