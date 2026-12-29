@@ -3455,7 +3455,11 @@ class TestOptCli(unittest.TestCase):
                 json.dumps(
                     {
                         "meta": {"uuid": uuid_dashless, "profile_name": "Banana"},
-                        "currencies": {"purse": 5_000_000.0, "bank": 5_000_000.0},
+                        "economy": {
+                            "total_cash": 25_000_000.0,
+                            "purse": 5_000_000.0,
+                            "total_bank": 20_000_000.0,
+                        },
                         "leveling": {"skills": {"hunting": {"level": 15}}},
                     }
                 ),
@@ -3505,7 +3509,7 @@ class TestOptCli(unittest.TestCase):
                 self.assertIn("[LOCKED H20]", out)
                 self.assertNotIn("Grove (C1)", out)
 
-                # Explicit positional shard + top-level --refresh
+                # Explicit positional shard + top-level --refresh (omitting --budget picks up economy.total_cash)
                 buf_exp = io.StringIO()
                 with contextlib.redirect_stdout(buf_exp):
                     rc_exp = sb_opt.main(["--refresh", "shard-plan", "Grove"])
@@ -3513,6 +3517,7 @@ class TestOptCli(unittest.TestCase):
                 out_exp = buf_exp.getvalue()
                 self.assertIn("Explicit Shards", out_exp)
                 self.assertIn("Grove (C1)", out_exp)
+                self.assertIn("Cash: 25.00M", out_exp)
 
                 # Missing profile_detail.json and missing SkyBlockAPI attribute_data.json
                 detail_path.unlink()

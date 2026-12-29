@@ -2633,7 +2633,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--content",
         type=str,
         default=None,
-        help="Content domain or alias (e.g. dungeons, f7, slayer, mining, farming, foraging, fishing, rift, kuudra, combat)",
+        help="Content domain or alias (e.g. dungeons, f7, slayer, mining, farming, foraging, fishing, kuudra, combat, hunting, magic-find)",
     )
     p_shard.add_argument(
         "shards",
@@ -2927,7 +2927,7 @@ def main(argv: list[str] | None = None) -> int:
             user_attributes,
             prices,
             content=args.content,
-            shard_queries=list(args.shards or []),
+            shard_queries=shard_queries,
             lore_map=lore_map,
             target_level=args.target_level,
             budget=args.budget,

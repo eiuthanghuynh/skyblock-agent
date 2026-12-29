@@ -233,6 +233,69 @@ class TestExtractAndCache(unittest.TestCase):
         self.assertEqual(lore, {})
         self.assertFalse(loaded)
 
+    def test_load_shard_lore_map_empty_catalog_does_not_poison_cache(self):
+        catalog = {
+            "attributes": [
+                {
+                    "shardId": "E26",
+                    "internalName": "ATTRIBUTE_SHARD_SHELL;1",
+                    "abilityName": "Shell",
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "inst"
+            items_dir = inst / "skyhanni" / "neurepo" / "items"
+            items_dir.mkdir(parents=True)
+            (items_dir / "ATTRIBUTE_SHARD_SHELL;1.json").write_text(
+                json.dumps(
+                    {
+                        "internalname": "ATTRIBUTE_SHARD_SHELL;1",
+                        "lore": [
+                            "§6Shell I",
+                            "§7Gain a +10% chance to negate knockback.",
+                            "",
+                            "§7You can Syphon this shard from",
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cache_path = root / "cache" / "shard_lore.json"
+
+            lore_empty, loaded_empty = sb_shards.load_shard_lore_map(
+                {}, instance_dir=inst, cache_path=cache_path
+            )
+            self.assertEqual(lore_empty, {})
+            self.assertFalse(loaded_empty)
+            self.assertFalse(cache_path.exists())
+
+            lore_ok, loaded_ok = sb_shards.load_shard_lore_map(
+                catalog, instance_dir=inst, cache_path=cache_path
+            )
+            self.assertTrue(loaded_ok)
+            self.assertEqual(lore_ok["e26"]["effect"], "Gain a +10% chance to negate knockback.")
+            self.assertTrue(cache_path.exists())
+
+            # Empty cached lore map on disk must not be treated as a valid cache hit
+            fp = sb_shards.sb_prices._items_dir_fingerprint(items_dir)
+            cache_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": sb_shards.SHARD_LORE_SCHEMA_VERSION,
+                        "fingerprint": fp,
+                        "lore": {},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            lore_rebuilt, loaded_rebuilt = sb_shards.load_shard_lore_map(
+                catalog, instance_dir=inst, cache_path=cache_path
+            )
+            self.assertTrue(loaded_rebuilt)
+            self.assertEqual(lore_rebuilt["e26"]["effect"], "Gain a +10% chance to negate knockback.")
+
 
 class TestDomainResolutionAndFiltering(unittest.TestCase):
     def test_resolve_content_domain_canonical_and_aliases(self):
@@ -468,6 +531,42 @@ class TestComputeShardPlanAndAffordability(unittest.TestCase):
         self.assertEqual(ids.count("E26"), 1)
         self.assertEqual(res["items"][0]["shard_id"], "E26")
         self.assertEqual(res["items"][0]["match_tier"], "Explicit")
+
+    def test_format_shard_plan_marks_unpriced_rows_in_summary(self):
+        catalog = _make_catalog()
+        lore_map = _make_lore_map()
+        detail = {
+            "economy": {"total_cash": 50_000_000},
+            "leveling": {"skills": {"hunting": {"level": 20}}},
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "SHARD_GROVE": {"quick_status": {"buyPrice": 1_000.0, "sellPrice": 800.0}},
+            }
+        )
+        res = sb_shards.compute_shard_plan(
+            detail,
+            catalog,
+            {},
+            prices,
+            shard_queries=["Grove", "Shellwise"],
+            lore_map=lore_map,
+        )
+        rendered = sb_shards.format_shard_plan(res)
+        self.assertIn("NO BZ PRICE", rendered)
+        self.assertIn("To Lv 5 = 22.0k (+1 unpriced)", rendered)
+        self.assertIn("To Max 10 = 96.0k (+1 unpriced)", rendered)
+
+        res_priced = sb_shards.compute_shard_plan(
+            detail,
+            catalog,
+            {},
+            prices,
+            shard_queries=["Grove"],
+            lore_map=lore_map,
+        )
+        rendered_priced = sb_shards.format_shard_plan(res_priced)
+        self.assertNotIn("unpriced", rendered_priced)
 
 
 class TestAttributesOverview(unittest.TestCase):

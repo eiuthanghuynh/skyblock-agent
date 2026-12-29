@@ -538,6 +538,9 @@ def load_shard_lore_map(
     refresh: bool = False,
 ) -> tuple[dict[str, dict], bool]:
     """Load level-1 shard ability/effect lore from local NEU items dir with fingerprint cache."""
+    if not (shards_catalog or {}).get("attributes"):
+        return ({}, False)
+
     items_dir, _src = sb_prices._resolve_items_dir(instance_dir)
     if items_dir is None:
         return ({}, False)
@@ -552,8 +555,9 @@ def load_shard_lore_map(
             and cached.get("schema_version") == SHARD_LORE_SCHEMA_VERSION
             and cached.get("fingerprint") == fp
             and isinstance(cached.get("lore"), dict)
+            and bool(cached.get("lore"))
         ):
-            return (cached["lore"], bool(cached["lore"]))
+            return (cached["lore"], True)
 
     lore_map: dict[str, dict] = {}
     for attr in (shards_catalog or {}).get("attributes") or []:
@@ -577,14 +581,15 @@ def load_shard_lore_map(
             "effect": effect,
         }
 
-    sb_prices._write_json_atomic(
-        target_cache,
-        {
-            "schema_version": SHARD_LORE_SCHEMA_VERSION,
-            "fingerprint": fp,
-            "lore": lore_map,
-        },
-    )
+    if lore_map:
+        sb_prices._write_json_atomic(
+            target_cache,
+            {
+                "schema_version": SHARD_LORE_SCHEMA_VERSION,
+                "fingerprint": fp,
+                "lore": lore_map,
+            },
+        )
     return (lore_map, bool(lore_map))
 
 
@@ -1137,11 +1142,15 @@ def format_shard_plan(result: dict) -> str:
                 f"{item['owned']:>4} {tgt_cell:<28} {max_cell:<28} {effect_str}"
             )
 
+    unpriced_target = sum(1 for item in items if item["target"]["cost"] is None)
+    unpriced_max = sum(1 for item in items if item["max"]["cost"] is None)
+    target_suffix = f" (+{unpriced_target} unpriced)" if unpriced_target else ""
+    max_suffix = f" (+{unpriced_max} unpriced)" if unpriced_max else ""
     lines.append("")
     lines.append(
         f"Summary ({len(items)}/{result.get('total_matched', len(items))} shown): "
-        f"To Lv {result.get('target_level', 5)} = {sb_prices.fmt_coins(result.get('total_target_cost', 0.0))} | "
-        f"To Max 10 = {sb_prices.fmt_coins(result.get('total_max_cost', 0.0))} | "
+        f"To Lv {result.get('target_level', 5)} = {sb_prices.fmt_coins(result.get('total_target_cost', 0.0))}{target_suffix} | "
+        f"To Max 10 = {sb_prices.fmt_coins(result.get('total_max_cost', 0.0))}{max_suffix} | "
         f"Free in Box: {result.get('free_in_box_count', 0)}"
     )
 
