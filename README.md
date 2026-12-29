@@ -62,7 +62,7 @@ Keeping track of SkyBlock progression usually means juggling half a dozen browse
 | :--- | :--- |
 | **Profile Sync** | Pulls purse & bank, skills, Slayers, Catacombs, HOTM/HOTF trees, Forge slots, gear & wardrobes, Museum, Garden (Brass & Greenhouse), Rift, Minions, and Collections from Official Hypixel API v2. |
 | **Daily & Mod Tracking** | Watches your Minecraft chat logs (read-only) to track ET-midnight dailies (HOTM Commissions, Fetchur), 24-hour cooldowns (Experiments, Puzzler), Starlyn Contests, Rift infusions, and unclaimed Croesus Dungeon & Kuudra chests (`<72h`). |
-| **Upgrade Optimizers** | Ranks your cheapest **Accessory Power (MP)** upgrades (including Abicase contacts), cheapest **Minion** tiers toward your next slot, **Museum** donations sitting in storage, best **Forge** coins/hr flips, and cheapest **Hunting Attribute Shards** per SkyBlock XP. |
+| **Upgrade Optimizers** | Ranks your cheapest **Accessory Power (MP)** upgrades (including Abicase contacts), cheapest **Minion** tiers toward your next slot, **Museum** donations sitting in storage, best **Forge** coins/hr flips, and **Hunting Attribute Shards** (by SkyBlock XP or content-specific activity plan). |
 | **Rift Progress Helper** | Tracks secured Timecharms, Montezuma cats, Enigma Cloak, `/riftguide` objectives, and missing Enigma Souls with Official Wiki obtain guides and copy-ready coordinates. |
 | **Live Market & Wiki Lookup** | Queries live Bazaar & Auction House BIN prices (with active listing counts), current Mayor perks, item recipes, pet stats, Official SkyBlock Wiki pages, and recent patch history. |
 | **Freshness Guard** | Checks cached wiki pages (3-day TTL), flags aging tips (60-day soft-guard), and verifies core game constants against the Official Wiki with one command. |
@@ -123,7 +123,7 @@ This repository ships with two ready-to-use **Agent Skills** under `.agents/skil
 
 | Skill | File | What It Enforces |
 | :--- | :--- | :--- |
-| **`skyblock-agent`** | [`.agents/skills/skyblock-agent/SKILL.md`](.agents/skills/skyblock-agent/SKILL.md) | Full coaching workflow: sync & inspect your real profile, run `sb_opt.py` optimizers before recommending upgrades, verify pets/items/patch history, generate 5-section Rift Pre-Entry Runbooks, and format copy-ready SkyHanni `/shnav` coordinates. |
+| **`skyblock-agent`** | [`.agents/skills/skyblock-agent/SKILL.md`](.agents/skills/skyblock-agent/SKILL.md) | Full coaching workflow: sync & inspect your real profile, run `sb_opt.py` optimizers (including content-aware Attribute Shard plans) before recommending upgrades, verify pets/items/patch history, generate 5-section Rift Pre-Entry Runbooks, and format copy-ready SkyHanni `/shnav` coordinates. |
 | **`skyblock-lookup`** | [`.agents/skills/skyblock-lookup/SKILL.md`](.agents/skills/skyblock-lookup/SKILL.md) | Anti-hallucination verification workflow: check live Mayor, Bazaar, Auction House BIN supply, NEU pet stats, and Official Wiki pages/patch history before stating any game stat or price. |
 
 **How to use them:**
@@ -148,6 +148,9 @@ python tools/sb_inspect.py hotm
 python tools/sb_inspect.py rift
 python tools/sb_inspect.py history --days 7
 
+# Check your live Hunting Box attribute shards (syphoned levels & owned counts)
+python tools/sb_inspect.py attributes --owned-only
+
 # Search items stored in your Private Island chests (requires SkyOcean mod)
 python tools/sb_inspect.py island-chests --filter "enchanted"
 ```
@@ -169,6 +172,9 @@ python tools/sb_opt.py forge-profit --max-hours 24
 
 # Cheapest Hunting Attribute Shard upgrades per +1 SkyBlock XP
 python tools/sb_opt.py cheapest-attributes --budget 5M
+
+# Content-aware Hunting Attribute Shard plan for an activity (Dungeons, Mining, Slayer, etc.)
+python tools/sb_opt.py shard-plan --content dungeons --budget 10M
 
 # Rift progress checklist + Official Wiki guides for missing Enigma Souls
 python tools/sb_opt.py rift-checklist --area "Wyld" --guides
@@ -219,8 +225,8 @@ python tools/sb_watch.py install-task   # (Windows) Auto-start at login via Task
 | `--profile <NAME>` | Override SkyBlock profile cute name (e.g., `Banana`). |
 
 #### `tools/sb_inspect.py` — Profile & Telemetry Inspector
-- **Sections:** `briefing`, `dailies`, `history`, `local`, `island-chests`, `gear`, `accessories`, `hotm`, `hotf`, `museum`, `chests`, `garden`, `rift`, `crimson`, `minions`, `collections`, `pets`
-- **Flags:** `--filter <keyword>`, `--days <N>` (default `7`), `--exclude-topic <topics>`, `--no-tip`
+- **Sections:** `briefing`, `dailies`, `history`, `local`, `island-chests`, `gear`, `accessories`, `attributes`, `hotm`, `hotf`, `museum`, `chests`, `garden`, `rift`, `crimson`, `minions`, `collections`, `pets`
+- **Flags:** `--filter <keyword>`, `--days <N>` (default `7`), `--exclude-topic <topics>`, `--no-tip`, `--owned-only` (for `attributes`)
 
 #### `tools/sb_opt.py` — Optimizers
 | Subcommand | Key Options |
@@ -232,6 +238,7 @@ python tools/sb_watch.py install-task   # (Windows) Auto-start at login via Task
 | `rift-checklist` | `--area <zone>`, `--guides`, `--show-found`, `--refresh` |
 | `rift-mark` | `done\|clear <item_id...> [--kind auto\|guide\|soul]` |
 | `cheapest-attributes` | `--top 15`, `--budget 5M`, `--alignment Combat\|Forest\|Water`, `--buy-mode instant\|order`, `--include-locked`, `--refresh` |
+| `shard-plan` | `--content <domain>`, `[SHARD ...]`, `--target-level 5`, `--budget COINS`, `--buy-mode instant\|order`, `--include-locked`, `--include-maxed`, `--top 15`, `--refresh` |
 
 #### `tools/sb_lookup.py` — Market, Wiki & Freshness Lookup
 | Subcommand | Key Options |
@@ -316,7 +323,7 @@ If `mc_instance_dir` is set, Skyblock Agent automatically reads extra data that 
 - **SkyHanni** — Croesus unclaimed Dungeon & Kuudra chests (`<72h`), placed minions, Personal Compactor filters, active Bazaar orders, Crystal Nucleus, Cookie/GodPot timers, and local NEU item repo.
 - **Skyblocker** — Collected Enigma Soul coordinates and Rift accessories.
 - **SkyOcean** — Private Island chest contents and `[x, y, z]` coordinates.
-- **SkyBlockAPI** — Offline Forge slot status and local Mayor/Election state.
+- **SkyBlockAPI** — Offline Forge slot status, local Mayor/Election state, and live Hunting Box attribute shards (`attribute_data.json`).
 - **MarketGuard** — Pending Bazaar/AH orders and profit summary.
 
 ---
@@ -343,12 +350,13 @@ skyblock-agent/
 │   ├── sb_delta.py                   # Manual in-session progress notes
 │   ├── sb_constants.py               # Verified SkyBlock tables, taxes & wiki anchors
 │   ├── sb_prices.py                  # Live Bazaar/AH pricing & recipe catalog compiler
+│   ├── sb_shards.py                  # Content-aware Hunting Attribute Shard advisor engine
 │   ├── sb_rift_state.py              # Rift guide evaluator, accessories & Enigma guides
 │   ├── sb_ledger.py                  # Local SQLite ledger (events, snapshots, overrides)
 │   ├── mc_local.py                   # Read-only log parser & mod config reader
 │   ├── nbt_parser.py                 # Pure-Python Minecraft NBT inventory decoder
 │   ├── tips_catalog.json             # Curated SkyBlock tips catalog
-│   └── test_*.py                     # Unit test suite (8 test modules)
+│   └── test_*.py                     # Unit test suite (9 test modules)
 ├── LICENSE                           # MIT License
 └── .gitignore                        # Ignores .env, data/, caches, and logs
 ```

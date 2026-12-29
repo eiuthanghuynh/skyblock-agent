@@ -19,10 +19,10 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
    - If it exits with HTTP 401/403 (expired 72h Development Key), ask the user to generate a fresh key at `https://developer.hypixel.net/dashboard` and run `python tools/sb_sync.py --set-key <KEY>` in their terminal. For offline daily/mod checks without overwriting `state.md`, use `python tools/sb_sync.py --local-only`.
 3. For deep inspection, run ONLY the section needed:
    ```bash
-   python tools/sb_inspect.py <hotm|hotf|gear|accessories|museum|chests|garden|rift|crimson|minions|collections|pets|dailies|history|local|island-chests|briefing> [--filter <kw>] [--days N] [--exclude-topic <topics>] [--no-tip]
+   python tools/sb_inspect.py <hotm|hotf|gear|accessories|attributes|museum|chests|garden|rift|crimson|minions|collections|pets|dailies|history|local|island-chests|briefing> [--filter <kw>] [--days N] [--exclude-topic <topics>] [--no-tip] [--owned-only]
    ```
    - **Quick Offline-Live Session Check-In:** `python tools/sb_inspect.py briefing [--exclude-topic <topic>] [--no-tip]` backfills logs and prints today's ET/UTC/24h dailies + reset countdowns, local Election Mayor/Minister, Cookie/GodPot timers, offline Forge slots, Croesus `<72h` (separate Dungeon & Kuudra queues), MarketGuard pending orders/profit, and 1 off-topic tip (omitted with `--no-tip`).
-   - **Offline-live sections** (`briefing`, `dailies`, `history`, `local`, `island-chests`) read `data/ledger.db` and Minecraft mod JSONs directly without requiring `profile_detail.json` or an API key.
+   - **Offline-live sections** (`briefing`, `dailies`, `history`, `local`, `island-chests`, `attributes`) read `data/ledger.db` and Minecraft mod JSONs directly without requiring `profile_detail.json` or an API key (`attributes [--filter <kw>] [--owned-only]` inspects live Hunting Box `syphoned` levels and `owned` shard counts from read-only `SkyBlockAPI`).
    - **API-backed `rift` section:** `python tools/sb_inspect.py rift [--filter <kw>]` inspects Secured Timecharms, Montezuma Cats, Zone Progress, and Rift Inventory/Armor/Equipment/Enderchest (automatically merging non-transferrable Rift accessories observed by Skyblocker `collected_accessories.json` and API `rift.accessories` into `Rift Inventory`).
    - **Background Watcher:** `python tools/sb_watch.py <status|run|stop|install-task|uninstall-task>` manages the read-only log watcher and optional Windows Task Scheduler logon task.
 
@@ -60,6 +60,8 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
     `python tools/sb_opt.py rift-mark <done|clear> <id...> [--kind auto|guide|soul]`
   - Hunting Attribute Shard SB XP upgrades (ALWAYS run before recommending Attribute Shard purchases for Hunting / SB XP):
     `python tools/sb_opt.py cheapest-attributes [--top 15] [--budget COINS] [--alignment Combat|Forest|Water] [--buy-mode instant|order] [--include-locked]`
+  - Content-aware Hunting Attribute Shard planner (live Hunting Box `syphoned` + `owned`, Lv 5 / `--target-level` & Max 10 Bazaar cost, Hunting Level locks, `%` of `purse + bank`):
+    `python tools/sb_opt.py shard-plan [--content <domain>] [SHARD ...] [--target-level 5] [--budget COINS] [--buy-mode instant|order] [--include-locked] [--include-maxed] [--top 15]`
 
 ## Step 3: Build Pragmatic Meta-First Advice (`X -> Y -> Z`)
 - **Meta-First, Profile-Second (Anti-Sycophancy):** For any build/gear/pet question:
@@ -67,6 +69,9 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
   2. Grade the player's current owned gear honestly against that standard (**Keep for now / Upgrade / Replace**) based on real performance, budget, and unlock requirements — never rationalize keeping weak gear just because it is owned.
   3. Check `Auto Gap Flags` (including Croesus `<72h` chests), `sb_opt.py` outputs, and Museum/HOTM/HOTF status before recommending donations, MP purchases, minion crafts, Forge flips, or upgrades (never suggest donating an item already listed in `sb_inspect.py museum`).
 - Separate **[Verified]** facts from **[Strategy — X -> Y -> Z]** recommendations.
+- **Content Shard Gate:** Whenever advising build, equipment, or gear preparation for any SkyBlock activity (Dungeons/F7, Slayer, Mining, Farming, Foraging, Fishing, Kuudra):
+  1. Run `python tools/sb_opt.py shard-plan --content <domain>` (and follow up with specific meta shards if needed, e.g., `python tools/sb_opt.py shard-plan "<ShardA>" "<ShardB>"`) to inspect live Hunting Box (`syphoned` + `owned`), live Bazaar cost (Lv 5 / `--target-level` & Max 10), Hunting Level locks, and `%` of `purse + bank` (check `python tools/sb_inspect.py attributes [--filter <kw>] [--owned-only]` when inspecting owned shards directly).
+  2. Include a concise **Attribute Shards** subsection grouped honestly into **Core / Worth Buying Now**, **Consider Later (Budget-Dependent)**, and **Skip / Locked for Now** — explicitly flagging any shards already free in the Hunting Box (`FREE IN BOX`).
 - **Rift Pre-Entry Runbook Gate (Zero-Alt-Tab):** Before advising any Rift progression step, quest, NPC, boss, or Timecharm:
   1. Run `python tools/sb_inspect.py rift` and `python tools/sb_lookup.py rift-guide` or `python tools/sb_opt.py rift-checklist [--area ...] [--guides]` to orient the player's current step.
   2. Run `python tools/sb_lookup.py wiki "<target>" --full` and inspect relevant Zone/Item/Mob pages listed in `Linked pages` to verify exact how-to-obtain steps and environmental/mob traversal hazards.
