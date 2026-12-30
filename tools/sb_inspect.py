@@ -20,6 +20,7 @@ import mc_local  # noqa: E402
 import sb_calendar  # noqa: E402
 from sb_constants import CROESUS_WINDOW_HOURS  # noqa: E402
 import sb_ledger  # noqa: E402
+import sb_pets  # noqa: E402
 import sb_prices  # noqa: E402
 import sb_rift_state  # noqa: E402
 import sb_shards  # noqa: E402
@@ -30,7 +31,46 @@ DETAIL_PATH = TOOLS_DIR / ".cache" / "profile_detail.json"
 CONFIG_PATH = ROOT / "profile" / "config.json"
 DB_PATH = sb_ledger.DEFAULT_DB_PATH
 PID_PATH = sb_watch.PID_PATH
-LOCAL_HANDLERS = {"dailies", "history", "local", "island-chests", "briefing", "attributes"}
+LOCAL_HANDLERS = {"dailies", "history", "local", "island-chests", "briefing", "attributes", "fairy-souls"}
+
+TOTAL_FAIRY_SOULS = 295
+BUILTIN_FAIRY_SOUL_ISLANDS: dict[str, int] = {
+    "HUB": 81,
+    "CRIMSON_ISLE": 29,
+    "DEEP_CAVERNS": 22,
+    "THE_FARMING_ISLANDS": 20,
+    "SPIDER_DEN": 19,
+    "GOLD_MINES": 15,
+    "GALATEA": 13,
+    "DWARVEN_MINES": 12,
+    "THE_END": 12,
+    "THE_PARK": 12,
+    "TORRHUS_CANYON": 12,
+    "DUNGEON_HUB": 7,
+    "LOTUS_ATOLL": 6,
+    "BACKWATER_BAYOU": 5,
+    "WINTER": 5,
+    "SAFARI": 4,
+    "GLACITE_TUNNELS": 3,
+}
+
+_NON_COORD_FAIRY_SOULS: list[tuple[str, str]] = [
+    ("Dungeons (8 souls)", "8 different Dungeon rooms — use Skyblocker Enable Fairy Soul Waypoints inside Catacombs."),
+    ("Fishing (5 souls)", "3 guaranteed from treasure catches #2, #9, and #24 anywhere; 2 from fishing in a Fairy Grotto (Crystal Hollows, 0.5% chance)."),
+    ("The Garden (2 souls)", "first accepted visitor order from Tia the Fairy (1) and Bruuh (1)."),
+    ("Glacite Mineshafts (1 soul)", "near the Vanguard Corpse in a Fairy Mineshaft."),
+    ("The Rift (1 soul)", "Fairylosophy Tower (253, 123, 90) — defeat the Fairylosopher."),
+    ("Placeable Fairy Soul (1 soul)", "click a Placeable Fairy Soul on your or another player's Private Island."),
+]
+
+_SLAYER_MOD_KEYS: dict[str, tuple[str, str]] = {
+    "zombie": ("REVENANT_HORROR", "Revenant Horror"),
+    "spider": ("TARANTULA_BROODFATHER", "Tarantula Broodfather"),
+    "wolf": ("SVEN_PACKMASTER", "Sven Packmaster"),
+    "enderman": ("VOIDGLOOM_SERAPH", "Voidgloom Seraph"),
+    "blaze": ("INFERNO_DEMONLORD", "Inferno Demonlord"),
+    "vampire": ("RIFTSTALKER_BLOODFIEND", "Riftstalker Bloodfiend"),
+}
 
 
 def fmt_num(val) -> str:
@@ -387,10 +427,59 @@ def show_collections(d: dict, flt):
 
 
 def show_pets(d: dict, flt):
-    p = d["pets"]
-    print(f"=== Pets ({p['count']} total) | Active: {p['active']} ===")
-    for pet in p.get("list") or []:
-        line = f"- {str(pet.get('tier', '')).title()} {pet.get('type')} (XP: {fmt_num(pet.get('exp'))}, Item: {pet.get('heldItem') or 'None'})" + (" [ACTIVE]" if pet.get("active") else "")
+    p = d.get("pets") or {}
+    pets_list = p.get("list") or []
+    needs_calc = p.get("pet_score") is None or any(
+        isinstance(pet, dict) and (pet.get("level") is None or pet.get("max_level") is None)
+        for pet in pets_list
+    )
+    pets_const = None
+    if needs_calc:
+        _, _, _, instance_dir = _load_config()
+        pets_const, _ = sb_pets.load_pet_leveling_constants(
+            instance_dir, cache_dir=sb_prices.CACHE_DIR, allow_network=False
+        )
+    score_info = sb_pets.compute_pet_score(pets_list, pets_const) if p.get("pet_score") is None else {}
+
+    pet_score = int(p["pet_score"]) if p.get("pet_score") is not None else score_info["pet_score"]
+    pet_mf = int(p["pet_score_mf"]) if p.get("pet_score_mf") is not None else score_info["magic_find"]
+    pet_sb_xp = int(p["pet_score_sb_xp"]) if p.get("pet_score_sb_xp") is not None else score_info["sb_xp"]
+    unique_pets = int(p["unique_pets"]) if p.get("unique_pets") is not None else score_info["unique_pets"]
+    max_level_pets = int(p["max_level_pets"]) if p.get("max_level_pets") is not None else score_info["max_level_pets"]
+    sacrificed = list(p.get("sacrificed_pets") or [])
+    milestones = p.get("pet_milestones") or {}
+
+    print(f"=== Pets ({p.get('count', len(pets_list))} total) | Active: {p.get('active', 'None')} ===")
+    sac_suffix = f" ({', '.join(str(x) for x in sacrificed)})" if sacrificed else ""
+    print(
+        f"Pet Score: {pet_score} (+{pet_mf} MF | {pet_sb_xp} SB XP) | "
+        f"Unique Pets: {unique_pets} | Max Level Pets: {max_level_pets} | "
+        f"Sacrificed (George): {len(sacrificed)}{sac_suffix}"
+    )
+    if isinstance(milestones, dict) and milestones:
+        ms_parts = ", ".join(f"{k}: {fmt_num(v)}" for k, v in sorted(milestones.items()))
+        print(f"Pet Milestones: {ms_parts}")
+
+    for pet in pets_list:
+        if not isinstance(pet, dict):
+            continue
+        lvl = pet.get("level")
+        max_lvl = pet.get("max_level")
+        if lvl is None or max_lvl is None:
+            lvl, max_lvl = sb_pets.compute_pet_level(
+                pet.get("type"), pet.get("tier"), pet.get("exp"), pets_const
+            )
+        extras = [f"XP: {fmt_num(pet.get('exp'))}", f"Item: {pet.get('heldItem') or 'None'}"]
+        candy = int(pet.get("candyUsed") or 0)
+        if candy > 0:
+            extras.append(f"Candy: {candy}")
+        if pet.get("skin"):
+            extras.append(f"Skin: {pet['skin']}")
+        tier_str = str(pet.get("tier") or "").title()
+        line = (
+            f"- [Lvl {lvl}/{max_lvl}] {tier_str} {pet.get('type')} ({', '.join(extras)})"
+            + (" [ACTIVE]" if pet.get("active") else "")
+        )
         if match_filter(line, flt):
             print(line)
 
@@ -1008,11 +1097,210 @@ def _floor_sort_key(floor_key: str) -> tuple[int, int, str]:
     return (1, 0, s)
 
 
+def _fmt_ms(ms: int | float | None) -> str:
+    """Format milliseconds into compact human duration (e.g. 03m 01s or 4.41s)."""
+    if ms is None or isinstance(ms, bool):
+        return "N/A"
+    total_ms = int(ms)
+    if total_ms < 0:
+        return "N/A"
+    if total_ms < 60_000:
+        return f"{total_ms / 1000:.2f}s"
+    total_secs = total_ms // 1000
+    hrs, rem = divmod(total_secs, 3600)
+    mins, secs = divmod(rem, 60)
+    if hrs > 0:
+        return f"{hrs}h {mins:02d}m {secs:02d}s"
+    return f"{mins:02d}m {secs:02d}s"
+
+
+def _load_fairy_soul_island_totals(instance_dir: Path | None) -> tuple[dict[str, int], str]:
+    """Load coordinate Fairy Soul island counts from SkyHanni island_graphs or built-in fallback."""
+    if instance_dir is not None:
+        graphs_dir = Path(instance_dir) / "skyhanni" / "shrepo" / "constants" / "island_graphs"
+        if graphs_dir.is_dir():
+            counts: dict[str, int] = {}
+            for p in sorted(graphs_dir.glob("*.json")):
+                data = _read_json_optional(p)
+                if not isinstance(data, dict):
+                    continue
+                nodes = data.get("nodes") if isinstance(data.get("nodes"), list) else data.values()
+                cnt = sum(
+                    1
+                    for n in nodes
+                    if isinstance(n, dict) and "fairy_soul" in (n.get("Tags") or [])
+                )
+                if cnt > 0:
+                    counts[p.stem.upper()] = cnt
+            if counts:
+                return counts, "SkyHanni island_graphs"
+    return dict(BUILTIN_FAIRY_SOUL_ISLANDS), "built-in"
+
+
+def show_fairy_souls(d: dict | None, flt):
+    """Display Fairy Soul progress (offline-capable), auto-pathfind setup, and 18 non-coord souls."""
+    _, profile_name, uuid, instance_dir = _load_config()
+    island_totals, totals_src = _load_fairy_soul_island_totals(instance_dir)
+    sh_data = (
+        mc_local.read_skyhanni_fairy_souls(instance_dir, uuid, profile_name)
+        if instance_dir is not None
+        else {}
+    )
+    if not sh_data:
+        fast_status = "UNKNOWN"
+    elif sh_data.get("fast_fairy_souls_enabled"):
+        fast_status = "ON"
+    else:
+        fast_status = "OFF"
+
+    sh_total_found = {
+        str(k).strip().upper(): int(v or 0)
+        for k, v in (sh_data.get("total_found") or {}).items()
+    }
+
+    detail = d if isinstance(d, dict) else _read_json_optional(DETAIL_PATH)
+    misc = (detail.get("misc") or {}) if isinstance(detail, dict) else {}
+    api_val = misc.get("fairy_souls")
+    if api_val is not None:
+        collected = int(api_val)
+        source_note = "API cached"
+    else:
+        collected = sum(sh_total_found.values())
+        source_note = "SkyHanni sum" if sh_total_found else "no cache/mod data"
+
+    coord_total = sum(island_totals.values())
+    coord_found = sum(sh_total_found.get(isl, 0) for isl in island_totals)
+    print(
+        f"=== Fairy Souls | Collected: {collected} / {TOTAL_FAIRY_SOULS} ({source_note}) | "
+        f"Coord Islands ({totals_src}): {coord_found}/{coord_total} ==="
+    )
+
+    rows = []
+    for isl, total in island_totals.items():
+        if not match_filter(f"{isl} {isl.replace('_', ' ')}", flt):
+            continue
+        found = sh_total_found.get(isl, 0)
+        missing = max(0, total - found)
+        rows.append((isl, found, total, missing))
+    rows.sort(key=lambda r: (-r[3], -r[2], r[0]))
+
+    print(f"Per-Island Breakdown ({len(rows)}):")
+    if not rows:
+        print("  - None matching filter")
+    else:
+        for isl, found, total, missing in rows:
+            print(f"  - {isl}: {found}/{total} ({missing} missing)")
+
+    print("\nMod Auto-Pathfind Setup:")
+    print(f"  SkyHanni Fast Fairy Souls: {fast_status}")
+    print("  - /sh -> Misc -> Fast Fairy Souls (or /shnavall Fairy Soul)")
+    print("  - /sbmenu -> Quest Log -> Fairy Souls Guide (syncs per-island found counts)")
+    print("  - /shsoulsreloadpath | /shsoulsfoundall | /shsoulsreset")
+    print(
+        "  - Skyblocker: /skyblocker config -> Helpers -> Fairy Souls Helper -> Enable Fairy Souls Helper "
+        "& Dungeons -> Secret Waypoints -> Enable Fairy Soul Waypoints"
+    )
+
+    print("\n18 Non-Coordinate / Special Fairy Souls Guide:")
+    for label, desc in _NON_COORD_FAIRY_SOULS:
+        print(f"  - {label}: {desc}")
+
+
+def show_bestiary(d: dict, flt, *, show_all: bool = False):
+    """Display Bestiary kills, families, milestone, and top/filtered mob families."""
+    b = d.get("bestiary") or {}
+    kills = b.get("kills") or {}
+    deaths = b.get("deaths") or {}
+    total_kills = int(
+        b["total_kills"]
+        if b.get("total_kills") is not None
+        else sum(int(v or 0) for v in kills.values())
+    )
+    families_count = int(
+        b["families_count"]
+        if b.get("families_count") is not None
+        else sum(1 for v in kills.values() if int(v or 0) > 0)
+    )
+    milestone = b.get("milestone") or {}
+    ms_str = ""
+    if isinstance(milestone, dict) and milestone:
+        if "last_claimed_milestone" in milestone:
+            ms_str = f" | Milestone: {milestone['last_claimed_milestone']}"
+        else:
+            ms_str = f" | Milestone: {json.dumps(milestone, ensure_ascii=False)}"
+    print(f"=== Bestiary | Total Kills: {total_kills:,} | Families: {families_count}{ms_str} ===")
+
+    rows = [
+        (str(mob), int(cnt or 0))
+        for mob, cnt in kills.items()
+        if match_filter(str(mob), flt) and (flt or show_all or int(cnt or 0) > 0)
+    ]
+    rows.sort(key=lambda kv: (-kv[1], kv[0].lower()))
+    shown = rows if (flt or show_all) else rows[:30]
+    if not shown:
+        print("  - None")
+        return
+    for mob, cnt in shown:
+        d_cnt = int(deaths.get(mob, 0) or 0)
+        d_str = f" ({d_cnt:,} deaths)" if d_cnt > 0 else ""
+        print(f"  - {mob}: {cnt:,} kills{d_str}")
+    if len(rows) > len(shown):
+        print(f"... ({len(rows) - len(shown)} more hidden; pass --filter <keyword> or --all to show all)")
+
+
+def show_essence(d: dict, flt, *, show_all: bool = False):
+    """Display Essence balances (sorted desc) and unlocked Essence Shop perks."""
+    e = d.get("essence") or {}
+    balances = {str(k): int(v or 0) for k, v in (e.get("balances") or {}).items()}
+    perks = {str(k): int(v or 0) for k, v in (e.get("perks") or {}).items()}
+    total_ess = sum(balances.values())
+    print(f"=== Essence ({len(balances)} types, {total_ess:,} total | {len(perks)} perks) ===")
+    if not balances:
+        print("Essence balances are empty in API (none recorded or Essence API unavailable).")
+    else:
+        bal_rows = [
+            (k, v)
+            for k, v in balances.items()
+            if match_filter(k, flt) and (flt or show_all or v > 0)
+        ]
+        bal_rows.sort(key=lambda kv: (-kv[1], kv[0].lower()))
+        print(f"Balances ({len(bal_rows)}):")
+        if not bal_rows:
+            msg = "None (pass --all to show zero balances)" if not flt and not show_all else "None"
+            print(f"  - {msg}")
+        else:
+            for k, v in bal_rows:
+                print(f"  - {k}: {v:,}")
+
+    perk_rows = [(k, v) for k, v in sorted(perks.items()) if match_filter(k, flt)]
+    print(f"Unlocked Perks ({len(perk_rows)}):")
+    if not perk_rows:
+        print("  - None")
+    else:
+        for k, v in perk_rows:
+            print(f"  - {k}: Lv {v}")
+
+
+def _format_floor_stat_suffix(floor_key: str, best_scores: dict, fastest_s_plus: dict) -> str:
+    parts = []
+    bs = best_scores.get(floor_key)
+    if bs is not None:
+        parts.append(f"Best: {int(bs)}")
+    ft = fastest_s_plus.get(floor_key)
+    if ft is not None:
+        parts.append(f"S+: {_fmt_ms(ft)}")
+    return f" ({', '.join(parts)})" if parts else ""
+
+
 def show_dungeons(d: dict, flt):
     c = d.get("combat") or {}
     cata_lvl = c.get("catacombs_level") if c.get("catacombs_level") is not None else 0
     cata_xp = c.get("catacombs_xp") if c.get("catacombs_xp") is not None else 0
     print(f"=== Dungeons | Catacombs Lv {cata_lvl} ({fmt_num(cata_xp)} XP) ===")
+    sel_class = c.get("selected_dungeon_class") or "None"
+    secrets = int(c.get("dungeon_secrets") or 0)
+    print(f"Selected Class: {sel_class} | Secrets: {secrets:,}")
+
     classes = c.get("classes") or {}
     matched_classes = [(k, v) for k, v in sorted(classes.items()) if match_filter(str(k), flt)]
     print(f"Classes ({len(matched_classes)}):")
@@ -1024,7 +1312,10 @@ def show_dungeons(d: dict, flt):
                 print(f"  - {cname}: Lv {info.get('level', 0)} ({fmt_num(info.get('xp', 0))} XP)")
             else:
                 print(f"  - {cname}: Lv {info}")
+
     floors = c.get("floor_completions") or {}
+    best_scores = c.get("best_score") or {}
+    fastest_s_plus = c.get("fastest_time_s_plus") or {}
     matched_floors = [
         (k, v)
         for k, v in sorted(floors.items(), key=lambda kv: _floor_sort_key(kv[0]))
@@ -1039,25 +1330,133 @@ def show_dungeons(d: dict, flt):
                 cnt_str = f"{int(cnt or 0):,}"
             except (TypeError, ValueError):
                 cnt_str = str(cnt)
-            print(f"  - {_fmt_floor_key(fk)}: {cnt_str}")
+            suffix = _format_floor_stat_suffix(fk, best_scores, fastest_s_plus)
+            print(f"  - {_fmt_floor_key(fk)}: {cnt_str}{suffix}")
+
+    master = c.get("master_catacombs") or {}
+    m_floors = master.get("floor_completions") or {}
+    if m_floors:
+        m_best = master.get("best_score") or {}
+        m_fast = master.get("fastest_time_s_plus") or {}
+        matched_master = [
+            (k, v)
+            for k, v in sorted(m_floors.items(), key=lambda kv: _floor_sort_key(kv[0]))
+            if match_filter(f"{k} M{k}", flt)
+        ]
+        print(f"Master Mode Completions ({len(matched_master)}):")
+        if not matched_master:
+            print("  - None")
+        else:
+            for fk, cnt in matched_master:
+                label = "Total" if str(fk).lower() == "total" else f"M{fk}"
+                suffix = _format_floor_stat_suffix(fk, m_best, m_fast)
+                print(f"  - {label}: {int(cnt or 0):,}{suffix}")
+
+    cfg, _, cfg_uuid, instance_dir = _load_config()
+    meta = d.get("meta") if isinstance(d.get("meta"), dict) else {}
+    uuid = str(meta.get("uuid") or cfg_uuid or "").strip()
+    profile_id = str(meta.get("profile_id") or cfg.get("profile_id") or "").strip()
+    splits: dict = {}
+    if instance_dir is not None and instance_dir.is_dir() and uuid and profile_id:
+        try:
+            splits = mc_local.read_skyblocker_dungeon_splits(instance_dir, uuid, profile_id)
+        except Exception:
+            splits = {}
+    if splits:
+        split_lines = []
+        for floor_name, floor_splits in sorted(
+            splits.items(),
+            key=lambda kv: _floor_sort_key(kv[0].lstrip("FMfm")),
+        ):
+            if not isinstance(floor_splits, dict) or not floor_splits:
+                continue
+            formatted = [
+                f"{sk.removeprefix('skyblocker.dungeons.splits.')}: {_fmt_ms(ms)}"
+                for sk, ms in sorted(floor_splits.items())
+            ]
+            line_text = f"{floor_name}: {', '.join(formatted)}"
+            if match_filter(line_text, flt):
+                split_lines.append(line_text)
+        if split_lines:
+            print(f"Skyblocker Split PBs ({len(split_lines)}):")
+            for line_text in split_lines:
+                print(f"  - {line_text}")
 
 
 def show_slayers(d: dict, flt):
-    slayers = (d.get("combat") or {}).get("slayers") or {}
+    combat = d.get("combat") or {}
+    slayers = combat.get("slayers") or {}
     order = ("zombie", "spider", "wolf", "enderman", "blaze", "vampire")
     ordered_keys = [k for k in order if k in slayers] + [k for k in sorted(slayers.keys()) if k not in order]
     matched = [(k, slayers[k]) for k in ordered_keys if match_filter(str(k), flt)]
     print(f"=== Slayers ({len(matched)}) ===")
+    quest = combat.get("active_slayer_quest")
+    if isinstance(quest, dict) and quest.get("type"):
+        qtype = str(quest.get("type"))
+        qtier = quest.get("tier", "?")
+        if match_filter(qtype, flt):
+            print(f"Active Quest: {qtype} T{qtier}")
     if not matched:
         print("  - None")
         return
+
+    cfg, cfg_profile, cfg_uuid, instance_dir = _load_config()
+    meta = d.get("meta") if isinstance(d.get("meta"), dict) else {}
+    uuid = str(meta.get("uuid") or cfg_uuid or "").strip()
+    profile_name = str(meta.get("profile_name") or cfg_profile or "").strip()
+    sbapi_slayer: dict = {}
+    sh_rng_meter: dict = {}
+    if instance_dir is not None and instance_dir.is_dir() and uuid and profile_name:
+        try:
+            raw_sbapi = mc_local.read_skyblockapi_slayer(instance_dir, uuid, profile_name)
+            sbapi_slayer = raw_sbapi if isinstance(raw_sbapi, dict) else {}
+        except Exception:
+            sbapi_slayer = {}
+        try:
+            sh_slayer = mc_local.read_skyhanni_slayer_data(instance_dir, uuid, profile_name)
+            raw_rng = sh_slayer.get("rng_meter") if isinstance(sh_slayer, dict) else None
+            sh_rng_meter = raw_rng if isinstance(raw_rng, dict) else {}
+        except Exception:
+            sh_rng_meter = {}
+
     for sname, info in matched:
-        if isinstance(info, dict):
-            lvl = int(info.get("level", 0) or 0)
-            xp = int(info.get("xp", 0) or 0)
-            print(f"  - {sname}: Lv {lvl} ({xp:,} XP)")
-        else:
+        if not isinstance(info, dict):
             print(f"  - {sname}: Lv {info}")
+            continue
+        lvl = int(info.get("level", 0) or 0)
+        xp = int(info.get("xp", 0) or 0)
+        line = f"  - {sname}: Lv {lvl} ({xp:,} XP)"
+        kills_by_tier = info.get("kills_by_tier") or {}
+        if isinstance(kills_by_tier, dict) and kills_by_tier:
+            tier_parts = " ".join(
+                f"{tk}:{int(tv or 0):,}"
+                for tk, tv in sorted(
+                    kills_by_tier.items(),
+                    key=lambda kv: (int(re.sub(r"\D", "", str(kv[0])) or 0), str(kv[0])),
+                )
+            )
+            line += f" | {tier_parts}"
+
+        sbapi_key, sh_key = _SLAYER_MOD_KEYS.get(str(sname).lower(), ("", ""))
+        sb_entry = sbapi_slayer.get(sbapi_key) if sbapi_key else None
+        sh_entry = sh_rng_meter.get(sh_key) if sh_key else None
+        meter_xp = None
+        if isinstance(sb_entry, dict) and sb_entry.get("meter_xp") is not None:
+            meter_xp = int(sb_entry["meter_xp"])
+        elif isinstance(sh_entry, dict) and isinstance(sh_entry.get("currentMeter"), (int, float)):
+            cur_m = int(sh_entry["currentMeter"])
+            if cur_m >= 0:
+                meter_xp = cur_m
+        if meter_xp is not None:
+            goal_needed = int(sh_entry.get("goalNeeded", -1) or -1) if isinstance(sh_entry, dict) else -1
+            item_goal = str(sh_entry.get("itemGoal") or "").strip() if isinstance(sh_entry, dict) else ""
+            rng_str = f"RNG Meter: {meter_xp:,}"
+            if goal_needed > 0:
+                rng_str += f"/{goal_needed:,}"
+            if item_goal and item_goal != "?":
+                rng_str += f" ({item_goal})"
+            line += f" | {rng_str}"
+        print(line)
 
 
 HANDLERS = {
@@ -1076,6 +1475,9 @@ HANDLERS = {
     "skills": show_skills,
     "dungeons": show_dungeons,
     "slayers": show_slayers,
+    "bestiary": show_bestiary,
+    "essence": show_essence,
+    "fairy-souls": show_fairy_souls,
     "dailies": show_dailies,
     "history": show_history,
     "local": show_local,
@@ -1106,8 +1508,8 @@ def main(argv: list[str] | None = None):
             HANDLERS[args.section](None, args.filter)
         return
     detail = load_detail()
-    if args.section == "chests":
-        show_chests(detail, args.filter, show_all=args.show_all)
+    if args.section in ("chests", "bestiary", "essence"):
+        HANDLERS[args.section](detail, args.filter, show_all=args.show_all)
         return
     HANDLERS[args.section](detail, args.filter)
 

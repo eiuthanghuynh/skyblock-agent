@@ -1750,6 +1750,419 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
         self.assertNotIn("Pet Score", md_empty)
         self.assertNotIn("Bestiary & Essence", md_empty)
 
+    def test_show_fairy_souls_offline_filter_and_mod_states(self):
+        self.assertIn("fairy-souls", sb_inspect.LOCAL_HANDLERS)
+        self.assertIn("fairy-souls", sb_inspect.HANDLERS)
+
+        uuid = "00000000000040008000000000000001"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            missing_cfg = root / "missing_config.json"
+            missing_detail = root / "missing_detail.json"
+
+            # 1. Completely offline without profile_detail.json or mc_instance_dir
+            with mock.patch.object(sb_inspect, "CONFIG_PATH", missing_cfg), \
+                 mock.patch.object(sb_inspect, "DETAIL_PATH", missing_detail):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    sb_inspect.main(["fairy-souls"])
+            out_off = buf.getvalue()
+            self.assertIn("0 / 295", out_off)
+            self.assertIn("SkyHanni Fast Fairy Souls: UNKNOWN", out_off)
+            self.assertIn("HUB: 0/81 (81 missing)", out_off)
+            self.assertIn("GLACITE_TUNNELS: 0/3 (3 missing)", out_off)
+            self.assertIn("TORRHUS_CANYON: 0/12 (12 missing)", out_off)
+            self.assertIn("SAFARI: 0/4 (4 missing)", out_off)
+            self.assertIn("/sh -> Misc -> Fast Fairy Souls", out_off)
+            self.assertIn("/shnavall Fairy Soul", out_off)
+            self.assertIn("/sbmenu -> Quest Log -> Fairy Souls Guide", out_off)
+            self.assertIn("/shsoulsreloadpath", out_off)
+            self.assertIn("/skyblocker config", out_off)
+            self.assertIn("Enable Fairy Souls Helper", out_off)
+            self.assertIn("Enable Fairy Soul Waypoints", out_off)
+            self.assertIn("Dungeons (8 souls)", out_off)
+            self.assertIn("Fishing (5 souls)", out_off)
+            self.assertIn("The Garden (2 souls)", out_off)
+            self.assertIn("Glacite Mineshafts (1 soul)", out_off)
+            self.assertIn("The Rift (1 soul)", out_off)
+            self.assertIn("253, 123, 90", out_off)
+            self.assertIn("Placeable Fairy Soul (1 soul)", out_off)
+
+            # 2. Live SkyHanni config ON + live island_graphs + no detail cache -> sum of total_found
+            inst = root / "mc_inst"
+            graphs_dir = inst / "skyhanni" / "shrepo" / "constants" / "island_graphs"
+            graphs_dir.mkdir(parents=True, exist_ok=True)
+            (graphs_dir / "HUB.json").write_text(
+                json.dumps({
+                    "0": {"Tags": ["area"]},
+                    "1": {"Tags": ["fairy_soul"]},
+                    "2": {"Tags": ["fairy_soul"]},
+                }),
+                encoding="utf-8",
+            )
+            sh_cfg = inst / "config" / "skyhanni" / "config.json"
+            sh_cfg.parent.mkdir(parents=True, exist_ok=True)
+            sh_cfg.write_text(
+                json.dumps({
+                    "misc": {"fastFairySouls": True},
+                    "storage": {
+                        "players": {
+                            uuid: {
+                                "profiles": {
+                                    "banana": {
+                                        "fairySouls": {
+                                            "totalFound": {"HUB": 2, "THE_END": 5},
+                                            "found": {"HUB": ["1", "2"]},
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+            cfg_path = root / "config.json"
+            cfg_path.write_text(
+                json.dumps({"uuid": uuid, "profile_name": "Banana", "mc_instance_dir": str(inst)}),
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(sb_inspect, "CONFIG_PATH", cfg_path), \
+                 mock.patch.object(sb_inspect, "DETAIL_PATH", missing_detail):
+                buf_on = io.StringIO()
+                with contextlib.redirect_stdout(buf_on):
+                    sb_inspect.main(["fairy-souls"])
+            out_on = buf_on.getvalue()
+            self.assertIn("7 / 295", out_on)
+            self.assertIn("SkyHanni Fast Fairy Souls: ON", out_on)
+            self.assertIn("HUB: 2/2 (0 missing)", out_on)
+
+            # 3. SkyHanni OFF + cached profile_detail.json overrides total collected + --filter
+            sh_data = json.loads(sh_cfg.read_text(encoding="utf-8"))
+            sh_data["misc"]["fastFairySouls"] = False
+            sh_cfg.write_text(json.dumps(sh_data), encoding="utf-8")
+            (graphs_dir / "CRIMSON_ISLE.json").write_text(
+                json.dumps({"0": {"Tags": ["fairy_soul"]}}),
+                encoding="utf-8",
+            )
+            detail_path = root / "profile_detail.json"
+            detail_path.write_text(json.dumps({"misc": {"fairy_souls": 191}}), encoding="utf-8")
+
+            with mock.patch.object(sb_inspect, "CONFIG_PATH", cfg_path), \
+                 mock.patch.object(sb_inspect, "DETAIL_PATH", detail_path):
+                buf_off_flt = io.StringIO()
+                with contextlib.redirect_stdout(buf_off_flt):
+                    sb_inspect.main(["fairy-souls", "--filter", "hub"])
+            out_flt = buf_off_flt.getvalue()
+            self.assertIn("191 / 295", out_flt)
+            self.assertIn("SkyHanni Fast Fairy Souls: OFF", out_flt)
+            self.assertIn("HUB: 2/2 (0 missing)", out_flt)
+            self.assertNotIn("CRIMSON_ISLE", out_flt)
+
+    def test_show_bestiary_and_essence_sections(self):
+        self.assertIn("bestiary", sb_inspect.HANDLERS)
+        self.assertIn("essence", sb_inspect.HANDLERS)
+
+        kills = {f"mob_{i:02d}": (i + 1) * 10 for i in range(35)}
+        kills["zero_slime"] = 0
+        detail = {
+            "bestiary": {
+                "kills": kills,
+                "deaths": {"mob_34": 4},
+                "total_kills": sum(kills.values()),
+                "families_count": 35,
+                "milestone": {"last_claimed_milestone": 42},
+            },
+            "essence": {
+                "balances": {"WITHER": 1250, "UNDEAD": 500, "ICE": 0},
+                "perks": {"forbidden_blessing": 5, "wither_siphoning": 2},
+            },
+        }
+
+        # Bestiary default (top 30 + truncation notice)
+        buf_b = io.StringIO()
+        with contextlib.redirect_stdout(buf_b):
+            sb_inspect.HANDLERS["bestiary"](detail, None)
+        out_b = buf_b.getvalue()
+        self.assertIn("mob_34: 350 kills (4 deaths)", out_b)
+        self.assertIn("42", out_b)
+        self.assertIn("--all", out_b)
+        self.assertNotIn("zero_slime", out_b)
+
+        # Bestiary --filter finds zero-kill entry too
+        buf_bf = io.StringIO()
+        with contextlib.redirect_stdout(buf_bf):
+            sb_inspect.HANDLERS["bestiary"](detail, "zero_slime")
+        self.assertIn("zero_slime: 0 kills", buf_bf.getvalue())
+
+        # Bestiary --all via main()
+        with tempfile.TemporaryDirectory() as tmp:
+            dp = Path(tmp) / "profile_detail.json"
+            dp.write_text(json.dumps(detail), encoding="utf-8")
+            with mock.patch.object(sb_inspect, "DETAIL_PATH", dp):
+                buf_ba = io.StringIO()
+                with contextlib.redirect_stdout(buf_ba):
+                    sb_inspect.main(["bestiary", "--all"])
+            out_ba = buf_ba.getvalue()
+            self.assertIn("mob_00: 10 kills", out_ba)
+            self.assertNotIn("more hidden", out_ba)
+
+        # Essence default hides 0 balance, shows non-zero sorted desc + perks
+        buf_e = io.StringIO()
+        with contextlib.redirect_stdout(buf_e):
+            sb_inspect.HANDLERS["essence"](detail, None)
+        out_e = buf_e.getvalue()
+        self.assertIn("WITHER: 1,250", out_e)
+        self.assertIn("UNDEAD: 500", out_e)
+        self.assertNotIn("ICE:", out_e)
+        self.assertIn("forbidden_blessing: Lv 5", out_e)
+
+        # Essence --filter shows matching zero balance too
+        buf_ef = io.StringIO()
+        with contextlib.redirect_stdout(buf_ef):
+            sb_inspect.HANDLERS["essence"](detail, "ice")
+        self.assertIn("ICE: 0", buf_ef.getvalue())
+
+        # Empty essence degrades cleanly
+        buf_ee = io.StringIO()
+        with contextlib.redirect_stdout(buf_ee):
+            sb_inspect.HANDLERS["essence"]({"essence": {"balances": {}, "perks": {}}}, None)
+        self.assertIn("empty", buf_ee.getvalue().lower())
+
+    def test_show_pets_upgraded_and_legacy_fallback(self):
+        detail = {
+            "pets": {
+                "active": "GOLDEN_DRAGON",
+                "count": 2,
+                "pet_score": 8,
+                "pet_score_mf": 0,
+                "pet_score_sb_xp": 24,
+                "unique_pets": 2,
+                "max_level_pets": 2,
+                "sacrificed_pets": ["ROCK", "DOLPHIN"],
+                "pet_milestones": {"ores_mined": 250_000},
+                "list": [
+                    {
+                        "type": "GOLDEN_DRAGON",
+                        "tier": "LEGENDARY",
+                        "exp": 214_023_230,
+                        "level": 200,
+                        "max_level": 200,
+                        "active": True,
+                        "heldItem": "PET_ITEM_MINOS_RELIC",
+                        "candyUsed": 3,
+                        "skin": "GOLDEN_DRAGON_ANCIENT",
+                    },
+                    {
+                        "type": "BEE",
+                        "tier": "COMMON",
+                        "exp": 5_624_785,
+                        "level": 100,
+                        "max_level": 100,
+                        "active": False,
+                        "heldItem": None,
+                        "candyUsed": 0,
+                    },
+                ],
+            }
+        }
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sb_inspect.HANDLERS["pets"](detail, None)
+        out = buf.getvalue()
+        self.assertIn("Pet Score: 8 (+0 MF | 24 SB XP)", out)
+        self.assertIn("Unique Pets: 2", out)
+        self.assertIn("Max Level Pets: 2", out)
+        self.assertIn("Sacrificed (George): 2", out)
+        self.assertIn("Pet Milestones:", out)
+        self.assertIn("[Lvl 200/200] Legendary GOLDEN_DRAGON", out)
+        self.assertIn("Candy: 3", out)
+        self.assertIn("Skin: GOLDEN_DRAGON_ANCIENT", out)
+        self.assertIn("[ACTIVE]", out)
+        self.assertIn("[Lvl 100/100] Common BEE", out)
+
+        # Legacy detail["pets"] missing level/max_level/pet_score fields
+        legacy_detail = {
+            "pets": {
+                "active": "GOLDEN_DRAGON",
+                "count": 2,
+                "list": [
+                    {"type": "GOLDEN_DRAGON", "tier": "LEGENDARY", "exp": 214_023_230, "active": True, "heldItem": "MINOS_RELIC"},
+                    {"type": "SILVERFISH", "tier": "LEGENDARY", "exp": 26_000_000, "active": False, "heldItem": None},
+                ],
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(sb_inspect, "CONFIG_PATH", Path(tmp) / "missing.json"), \
+                 mock.patch.object(sb_prices, "CACHE_DIR", Path(tmp) / "cache"):
+                buf_leg = io.StringIO()
+                with contextlib.redirect_stdout(buf_leg):
+                    sb_inspect.HANDLERS["pets"](legacy_detail, None)
+        out_leg = buf_leg.getvalue()
+        self.assertIn("Pet Score: 12 (+1 MF | 36 SB XP)", out_leg)
+        self.assertIn("[Lvl 200/200] Legendary GOLDEN_DRAGON", out_leg)
+        self.assertIn("[Lvl 100/100] Legendary SILVERFISH", out_leg)
+
+    def test_show_dungeons_upgraded_with_master_mode_and_skyblocker_splits(self):
+        uuid = "00000000000040008000000000000001"
+        pid = "11111111111141118111111111111111"
+        detail = {
+            "meta": {"uuid": uuid, "profile_id": pid},
+            "combat": {
+                "catacombs_level": 35,
+                "catacombs_xp": 50_000_000,
+                "selected_dungeon_class": "mage",
+                "dungeon_secrets": 4321,
+                "classes": {"mage": {"level": 33, "xp": 30_000_000}},
+                "floor_completions": {"0": 2, "5": 40, "7": 12, "total": 54},
+                "fastest_time_s_plus": {"5": 181_000, "7": 312_000},
+                "best_score": {"5": 312, "7": 305},
+                "master_catacombs": {
+                    "floor_completions": {"1": 10, "3": 4},
+                    "fastest_time_s_plus": {"1": 140_000},
+                    "best_score": {"1": 305},
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "mc_inst"
+            sb_dir = inst / "config" / "skyblocker"
+            sb_dir.mkdir(parents=True, exist_ok=True)
+            (sb_dir / "dungeon_split_bests.json").write_text(
+                json.dumps({
+                    uuid: {
+                        pid: {
+                            "F5": {
+                                "skyblocker.dungeons.splits.portalEntry": 4414,
+                                "skyblocker.dungeons.splits.livid": 12050,
+                            }
+                        }
+                    }
+                }),
+                encoding="utf-8",
+            )
+            cfg_path = root / "config.json"
+            cfg_path.write_text(
+                json.dumps({"uuid": uuid, "profile_id": pid, "mc_instance_dir": str(inst)}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(sb_inspect, "CONFIG_PATH", cfg_path):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    sb_inspect.HANDLERS["dungeons"](detail, None)
+        out = buf.getvalue()
+        self.assertIn("Selected Class: mage", out)
+        self.assertIn("Secrets: 4,321", out)
+        self.assertIn("F5: 40", out)
+        self.assertIn("03m 01s", out)
+        self.assertIn("Best: 312", out)
+        self.assertIn("Master Mode", out)
+        self.assertIn("M1: 10", out)
+        self.assertIn("M3: 4", out)
+        self.assertIn("Skyblocker Split PBs", out)
+        self.assertIn("portalEntry", out)
+        self.assertIn("livid", out)
+
+        # Missing config/instance degrades cleanly
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(sb_inspect, "CONFIG_PATH", Path(tmp) / "missing.json"):
+                buf_clean = io.StringIO()
+                with contextlib.redirect_stdout(buf_clean):
+                    sb_inspect.HANDLERS["dungeons"](detail, None)
+        self.assertIn("M1: 10", buf_clean.getvalue())
+
+    def test_show_slayers_upgraded_with_tiers_active_quest_and_rng_meter(self):
+        uuid = "00000000000040008000000000000001"
+        detail = {
+            "meta": {"uuid": uuid, "profile_name": "Banana"},
+            "combat": {
+                "active_slayer_quest": {"type": "zombie", "tier": 5},
+                "slayers": {
+                    "zombie": {
+                        "level": 7,
+                        "xp": 120_000,
+                        "kills_by_tier": {"T1": 5, "T4": 20, "T5": 15},
+                    },
+                    "spider": {"level": 6, "xp": 25_000, "kills_by_tier": {}},
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "mc_inst"
+            (inst / "config" / "skyblockapi").mkdir(parents=True, exist_ok=True)
+            (inst / "config" / "skyblockapi" / "slayer.json").write_text(
+                json.dumps({
+                    "@skyblockapi:data": {
+                        uuid: {
+                            "Banana": {
+                                "slayers": {
+                                    "REVENANT_HORROR": {"xp": 120000, "meterXp": 9230},
+                                    "TARANTULA_BROODFATHER": {"xp": 25000, "meterXp": 115},
+                                }
+                            }
+                        }
+                    }
+                }),
+                encoding="utf-8",
+            )
+            (inst / "config" / "skyhanni").mkdir(parents=True, exist_ok=True)
+            (inst / "config" / "skyhanni" / "config.json").write_text(
+                json.dumps({
+                    "storage": {
+                        "players": {
+                            uuid: {
+                                "profiles": {
+                                    "banana": {
+                                        "slayerRngMeter": {
+                                            "Revenant Horror": {
+                                                "currentMeter": 9230,
+                                                "goalNeeded": 50000,
+                                                "itemGoal": "Warden Heart",
+                                            },
+                                            "Tarantula Broodfather": {
+                                                "currentMeter": 115,
+                                                "goalNeeded": -1,
+                                                "itemGoal": "?",
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }),
+                encoding="utf-8",
+            )
+            cfg_path = root / "config.json"
+            cfg_path.write_text(
+                json.dumps({"uuid": uuid, "profile_name": "Banana", "mc_instance_dir": str(inst)}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(sb_inspect, "CONFIG_PATH", cfg_path):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    sb_inspect.HANDLERS["slayers"](detail, None)
+        out = buf.getvalue()
+        self.assertIn("Active Quest: zombie T5", out)
+        self.assertIn("zombie: Lv 7 (120,000 XP)", out)
+        self.assertIn("T1:5 T4:20 T5:15", out)
+        self.assertIn("9,230/50,000", out)
+        self.assertIn("Warden Heart", out)
+        self.assertIn("spider: Lv 6 (25,000 XP)", out)
+        self.assertIn("115", out)
+        self.assertNotIn("-1", out)
+
+        # Missing mod files degrade cleanly
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(sb_inspect, "CONFIG_PATH", Path(tmp) / "missing.json"):
+                buf_clean = io.StringIO()
+                with contextlib.redirect_stdout(buf_clean):
+                    sb_inspect.HANDLERS["slayers"](detail, None)
+        self.assertIn("zombie: Lv 7 (120,000 XP) | T1:5 T4:20 T5:15", buf_clean.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
