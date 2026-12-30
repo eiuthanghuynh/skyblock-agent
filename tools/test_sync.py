@@ -2163,6 +2163,151 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
                     sb_inspect.HANDLERS["slayers"](detail, None)
         self.assertIn("zombie: Lv 7 (120,000 XP) | T1:5 T4:20 T5:15", buf_clean.getvalue())
 
+    def test_v030_inspect_malformed_input_guards(self):
+        # 1. show_bestiary & show_essence malformed containers, bools, and empty bestiary notice
+        buf_empty_b = io.StringIO()
+        with contextlib.redirect_stdout(buf_empty_b):
+            sb_inspect.HANDLERS["bestiary"]({"bestiary": {}}, None)
+        self.assertIn("empty in API", buf_empty_b.getvalue())
+
+        malformed_be = {
+            "bestiary": {
+                "kills": {"zombie_1": True, "spider_1": "bad", "skeleton_1": 42},
+                "deaths": ["not-a-dict"],
+                "total_kills": True,
+                "families_count": "NaN",
+            },
+            "essence": {
+                "balances": {"WITHER": {"current": 300}, "BAD_BOOL": True, "BAD_STR": "oops"},
+                "perks": "not-a-dict",
+            },
+        }
+        buf_mbe = io.StringIO()
+        with contextlib.redirect_stdout(buf_mbe):
+            sb_inspect.HANDLERS["bestiary"](malformed_be, None)
+            sb_inspect.HANDLERS["essence"](malformed_be, None)
+        out_mbe = buf_mbe.getvalue()
+        self.assertIn("skeleton_1: 42 kills", out_mbe)
+        self.assertIn("WITHER: 300", out_mbe)
+        self.assertNotIn("WITHER: 1", out_mbe)
+
+        # Non-dict top-level bestiary / essence containers
+        buf_nondict = io.StringIO()
+        with contextlib.redirect_stdout(buf_nondict):
+            sb_inspect.HANDLERS["bestiary"]({"bestiary": ["bad"]}, None)
+            sb_inspect.HANDLERS["essence"]({"essence": "bad"}, None)
+        self.assertIn("empty in API", buf_nondict.getvalue())
+
+        # 2. show_pets partial summary dict & non-dict pets / non-list list
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(sb_inspect, "CONFIG_PATH", Path(tmp) / "missing.json"), \
+                 mock.patch.object(sb_prices, "CACHE_DIR", Path(tmp) / "cache"):
+                buf_p1 = io.StringIO()
+                with contextlib.redirect_stdout(buf_p1):
+                    sb_inspect.HANDLERS["pets"]({"pets": "bad"}, None)
+                self.assertIn("Pets (0 total)", buf_p1.getvalue())
+
+                buf_p2 = io.StringIO()
+                with contextlib.redirect_stdout(buf_p2):
+                    sb_inspect.HANDLERS["pets"](
+                        {
+                            "pets": {
+                                "pet_score": 5,
+                                "list": [
+                                    {"type": "SILVERFISH", "tier": "LEGENDARY", "exp": 26_000_000, "candyUsed": True}
+                                ],
+                            }
+                        },
+                        None,
+                    )
+                out_p2 = buf_p2.getvalue()
+                self.assertIn("Pet Score: 5 (+0 MF | 18 SB XP)", out_p2)
+                self.assertIn("Unique Pets: 1 | Max Level Pets: 1", out_p2)
+                self.assertNotIn("Candy:", out_p2)
+
+        # 3. _load_fairy_soul_island_totals with top-level list & malformed Tags
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = Path(tmp) / "mc_inst"
+            gdir = inst / "skyhanni" / "shrepo" / "constants" / "island_graphs"
+            gdir.mkdir(parents=True, exist_ok=True)
+            (gdir / "HUB.json").write_text(
+                json.dumps([
+                    {"Tags": ["fairy_soul"]},
+                    {"Tags": "fairy_soul"},
+                    {"Tags": None},
+                    {"Tags": ["fairy_soul", "area"]},
+                ]),
+                encoding="utf-8",
+            )
+            totals, src = sb_inspect._load_fairy_soul_island_totals(inst)
+            self.assertEqual(src, "SkyHanni island_graphs")
+            self.assertEqual(totals, {"HUB": 2})
+
+        # 4. show_dungeons & show_slayers defensive coercion
+        dng_bad = {
+            "combat": {
+                "dungeon_secrets": True,
+                "floor_completions": {"5": "bad"},
+                "best_score": {"5": True},
+                "fastest_time_s_plus": {"5": True},
+                "master_catacombs": {
+                    "floor_completions": {"1": "bad"},
+                    "best_score": {"1": "bad"},
+                    "fastest_time_s_plus": {"1": "bad"},
+                },
+            }
+        }
+        slayer_bad = {
+            "meta": {"uuid": "00000000000040008000000000000001", "profile_name": "Banana"},
+            "combat": {
+                "active_slayer_quest": {"type": "zombie", "tier": None},
+                "slayers": {
+                    "zombie": {"level": True, "xp": "bad", "kills_by_tier": {"T1": "bad"}}
+                },
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "mc_inst"
+            (inst / "config" / "skyhanni").mkdir(parents=True, exist_ok=True)
+            (inst / "config" / "skyhanni" / "config.json").write_text(
+                json.dumps({
+                    "storage": {
+                        "players": {
+                            "00000000000040008000000000000001": {
+                                "profiles": {
+                                    "banana": {
+                                        "slayerRngMeter": {
+                                            "Revenant Horror": {
+                                                "currentMeter": True,
+                                                "goalNeeded": "bad",
+                                                "itemGoal": "?",
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }),
+                encoding="utf-8",
+            )
+            cfg_p = root / "cfg.json"
+            cfg_p.write_text(json.dumps({"mc_instance_dir": str(inst)}), encoding="utf-8")
+            with mock.patch.object(sb_inspect, "CONFIG_PATH", cfg_p):
+                buf_ds = io.StringIO()
+                with contextlib.redirect_stdout(buf_ds):
+                    sb_inspect.HANDLERS["dungeons"](dng_bad, None)
+                    sb_inspect.HANDLERS["slayers"](slayer_bad, None)
+        out_ds = buf_ds.getvalue()
+        self.assertIn("Secrets: 0", out_ds)
+        self.assertIn("F5: 0", out_ds)
+        self.assertIn("M1: 0", out_ds)
+        self.assertIn("Active Quest: zombie T?", out_ds)
+        self.assertNotIn("TNone", out_ds)
+        self.assertIn("zombie: Lv 0 (0 XP) | T1:0", out_ds)
+        self.assertNotIn("RNG Meter:", out_ds)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
