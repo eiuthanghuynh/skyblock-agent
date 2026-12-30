@@ -547,6 +547,7 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
                 mock.patch.object(sb_sync, "DB_PATH", db_path),
                 mock.patch.object(sb_sync, "fetch_json", side_effect=fake_fetch),
                 mock.patch.object(sb_sync, "load_cached_resource", return_value={}),
+                mock.patch.object(sb_sync.sb_pets, "load_pet_leveling_constants", return_value=(None, False)),
                 mock.patch.object(sys, "argv", ["sb_sync.py"]),
                 contextlib.redirect_stdout(buf),
             ):
@@ -1566,6 +1567,188 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.code, 403)
         self.assertEqual(len(calls), 1)
+
+    def test_v030_api_v2_expansion_essence_bestiary_pets_combat_and_state_md(self):
+        uuid = "00000000000040008000000000000001"
+        now = datetime.datetime(2026, 12, 30, 12, 0)
+        profile_obj = {
+            "profile_id": "11111111111141118111111111111111",
+            "cute_name": "Banana",
+            "members": {
+                uuid: {
+                    "currencies": {
+                        "coin_purse": 1000.0,
+                        # Both dict {"current": N} and plain int shapes
+                        "essence": {
+                            "WITHER": {"current": 1250},
+                            "UNDEAD": 500,
+                            "DRAGON": {"current": 250},
+                            "CRIMSON": 100,
+                            "SPIDER": 50,
+                            "BAD_BOOL": True,
+                        },
+                    },
+                    "player_data": {
+                        "perks": {
+                            "forbidden_blessing": 5,
+                            "wither_siphoning": 2,
+                            "ignore_bool": False,
+                        }
+                    },
+                    "bestiary": {
+                        "kills": {
+                            "zombie_1": 1200,
+                            "enderman_42": 300,
+                            "zero_mob": 0,
+                            "last_killed_mob": "zombie_1",
+                        },
+                        "deaths": {"zombie_1": 3, "bad": True},
+                        "milestone": {"last_claimed_milestone": 42},
+                    },
+                    "pets_data": {
+                        "pets": [
+                            {
+                                "type": "GOLDEN_DRAGON",
+                                "tier": "LEGENDARY",
+                                "exp": 214_023_230,
+                                "active": True,
+                                "heldItem": "PET_ITEM_MINOS_RELIC",
+                                "candyUsed": 3,
+                                "skin": "GOLDEN_DRAGON_ANCIENT",
+                            },
+                            {
+                                "type": "BEE",
+                                "tier": "COMMON",
+                                "exp": 5_624_785,
+                                "active": False,
+                            },
+                        ],
+                        "pet_care": {
+                            "coins_spent": 500_000,
+                            "pet_types_sacrificed": ["ROCK", "DOLPHIN"],
+                        },
+                    },
+                    "player_stats": {
+                        "pets": {
+                            "milestone": {"ores_mined": 250_000, "sea_creatures_killed": 1_200}
+                        }
+                    },
+                    "dungeons": {
+                        "selected_dungeon_class": "mage",
+                        "secrets": 4321,
+                        "dungeon_types": {
+                            "catacombs": {
+                                "experience": 569_809_640,
+                                "tier_completions": {"5": 40, "7": 12},
+                                "fastest_time_s_plus": {"5": 181_000, "7": 312_000},
+                                "best_score": {"5": 312, "7": 305},
+                            },
+                            "master_catacombs": {
+                                "tier_completions": {"1": 10, "3": 4},
+                                "fastest_time_s_plus": {"1": 140_000},
+                                "best_score": {"1": 305},
+                            },
+                        },
+                        "player_classes": {"mage": {"experience": 100_000}},
+                    },
+                    "slayer": {
+                        "slayer_bosses": {
+                            "zombie": {
+                                "xp": 120_000,
+                                "boss_kills_tier_0": 5,
+                                "boss_kills_tier_3": 20,
+                                "boss_kills_tier_4": 15,
+                                "boss_attempts_tier_4": 17,
+                                "claimed_levels": {"level_7": True},
+                            },
+                            "enderman": {
+                                "xp": 5_000,
+                                "boss_kills_tier_1": 10,
+                            },
+                        },
+                        "slayer_quest": {
+                            "type": "zombie",
+                            "tier": 5,
+                            "start_timestamp": 1700000000000,
+                            "completion_state": 1,
+                        },
+                    },
+                }
+            },
+        }
+
+        detail = sb_sync.build_profile_detail("TestPlayer", uuid, profile_obj, None, None, {}, {}, now_dt=now)
+
+        # Essence
+        self.assertEqual(
+            detail["essence"]["balances"],
+            {"WITHER": 1250, "UNDEAD": 500, "DRAGON": 250, "CRIMSON": 100, "SPIDER": 50},
+        )
+        self.assertEqual(detail["essence"]["perks"], {"forbidden_blessing": 5, "wither_siphoning": 2})
+
+        # Bestiary
+        self.assertEqual(detail["bestiary"]["kills"], {"zombie_1": 1200, "enderman_42": 300, "zero_mob": 0})
+        self.assertEqual(detail["bestiary"]["deaths"], {"zombie_1": 3})
+        self.assertEqual(detail["bestiary"]["total_kills"], 1500)
+        self.assertEqual(detail["bestiary"]["families_count"], 2)
+        self.assertEqual(detail["bestiary"]["milestone"], {"last_claimed_milestone": 42})
+
+        # Pets
+        gdrag = detail["pets"]["list"][0]
+        self.assertEqual(gdrag["level"], 200)
+        self.assertEqual(gdrag["max_level"], 200)
+        self.assertEqual(gdrag["candyUsed"], 3)
+        self.assertEqual(gdrag["skin"], "GOLDEN_DRAGON_ANCIENT")
+        # GDrag (5+1=6) + Bee (1+1=2) = 8 Pet Score
+        self.assertEqual(detail["pets"]["pet_score"], 8)
+        self.assertEqual(detail["pets"]["pet_score_mf"], 0)
+        self.assertEqual(detail["pets"]["pet_score_sb_xp"], 24)
+        self.assertEqual(detail["pets"]["unique_pets"], 2)
+        self.assertEqual(detail["pets"]["max_level_pets"], 2)
+        self.assertEqual(detail["pets"]["sacrificed_pets"], ["ROCK", "DOLPHIN"])
+        self.assertEqual(detail["pets"]["pet_milestones"], {"ores_mined": 250_000, "sea_creatures_killed": 1_200})
+
+        # Combat (Dungeons + Master Mode + Slayers)
+        cbt = detail["combat"]
+        self.assertEqual(cbt["selected_dungeon_class"], "mage")
+        self.assertEqual(cbt["dungeon_secrets"], 4321)
+        self.assertEqual(cbt["fastest_time_s_plus"], {"5": 181_000, "7": 312_000})
+        self.assertEqual(cbt["best_score"], {"5": 312, "7": 305})
+        self.assertEqual(
+            cbt["master_catacombs"],
+            {
+                "floor_completions": {"1": 10, "3": 4},
+                "fastest_time_s_plus": {"1": 140_000},
+                "best_score": {"1": 305},
+            },
+        )
+        self.assertEqual(cbt["slayers"]["zombie"]["kills_by_tier"], {"T1": 5, "T4": 20, "T5": 15})
+        self.assertEqual(cbt["slayers"]["zombie"]["attempts_by_tier"], {"T5": 17})
+        self.assertEqual(cbt["slayers"]["zombie"]["claimed_levels"], {"level_7": True})
+        self.assertEqual(cbt["slayers"]["enderman"]["kills_by_tier"], {"T2": 10})
+        self.assertEqual(cbt["active_slayer_quest"]["type"], "zombie")
+        self.assertEqual(cbt["active_slayer_quest"]["tier"], 5)
+
+        # Tier-1 state.md compactness: Pet Score suffix + top-4 essences & bestiary line
+        md = sb_sync.render_state_md(detail, now_dt=now)
+        self.assertIn("| Pet Score 8 (+0 MF)", md)
+        self.assertIn("- **Bestiary & Essence:** Bestiary 1.5k kills (2 mobs) | Essence: Wither 1.2k, Undead 500, Dragon 250, Crimson 100", md)
+        self.assertNotIn("Spider 50", md)
+
+        # When bestiary & essence are empty and pet_score == 0, neither appears
+        detail_empty = sb_sync.build_profile_detail(
+            "TestPlayer",
+            uuid,
+            {"profile_id": "p", "cute_name": "Banana", "members": {uuid: {"currencies": {"coin_purse": 10}}}},
+            None,
+            None,
+            {},
+            {},
+            now_dt=now,
+        )
+        md_empty = sb_sync.render_state_md(detail_empty, now_dt=now)
+        self.assertNotIn("Pet Score", md_empty)
+        self.assertNotIn("Bestiary & Essence", md_empty)
 
 
 if __name__ == "__main__":

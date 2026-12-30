@@ -35,6 +35,7 @@ from sb_constants import (  # noqa: E402
     SLAYER_XP_MAP,
 )
 import sb_ledger  # noqa: E402
+import sb_pets  # noqa: E402
 
 CONFIG_PATH = ROOT / "profile" / "config.json"
 STATE_PATH = ROOT / "profile" / "state.md"
@@ -576,6 +577,17 @@ def parse_rift_and_crimson(member: dict) -> tuple[dict, dict]:
     return rift, crimson
 
 
+def _parse_tier_map(raw: dict, prefix: str) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for idx in range(5):
+        key = f"{prefix}{idx}"
+        if key in raw and raw[key] is not None:
+            val = raw[key]
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                out[f"T{idx + 1}"] = int(val)
+    return out
+
+
 def build_profile_detail(
     ign: str,
     uuid: str,
@@ -585,6 +597,7 @@ def build_profile_detail(
     skills_res: dict,
     colls_res: dict,
     now_dt: datetime.datetime | None = None,
+    pets_const: dict | None = None,
 ) -> dict:
     now = now_dt or datetime.datetime.now()
     pid = profile_obj.get("profile_id", "")
@@ -625,7 +638,9 @@ def build_profile_detail(
 
     # Dungeons
     dng = member.get("dungeons") or {}
-    cata_obj = (dng.get("dungeon_types") or {}).get("catacombs") or {}
+    dng_types = dng.get("dungeon_types") or {}
+    cata_obj = dng_types.get("catacombs") or {}
+    mcata_obj = dng_types.get("master_catacombs") or {}
     cata_xp = float(cata_obj.get("experience", 0) or 0)
     cata_lvl = xp_to_level(cata_xp, CATA_XP, base_level=0)
     classes = {}
@@ -634,11 +649,31 @@ def build_profile_detail(
         classes[cname] = {"level": xp_to_level(cxp, CATA_XP, base_level=0), "xp": round(cxp, 1)}
 
     # Slayers
-    slayer_bosses = (member.get("slayer") or {}).get("slayer_bosses") or {}
+    slayer_obj = member.get("slayer") or {}
+    slayer_bosses = slayer_obj.get("slayer_bosses") or {}
     slayers = {}
     for sname in ("zombie", "spider", "wolf", "enderman", "blaze", "vampire"):
-        sxp = float((slayer_bosses.get(sname) or {}).get("xp", 0) or 0)
-        slayers[sname] = {"level": xp_to_level(sxp, SLAYER_XP_MAP.get(sname, SLAYER_XP_DEFAULT), base_level=0), "xp": int(sxp)}
+        sdata = slayer_bosses.get(sname) or {}
+        sxp = float(sdata.get("xp", 0) or 0)
+        claimed = sdata.get("claimed_levels")
+        slayers[sname] = {
+            "level": xp_to_level(sxp, SLAYER_XP_MAP.get(sname, SLAYER_XP_DEFAULT), base_level=0),
+            "xp": int(sxp),
+            "kills_by_tier": _parse_tier_map(sdata, "boss_kills_tier_"),
+            "attempts_by_tier": _parse_tier_map(sdata, "boss_attempts_tier_"),
+            "claimed_levels": dict(claimed) if isinstance(claimed, dict) else {},
+        }
+    sq_raw = slayer_obj.get("slayer_quest")
+    active_slayer_quest = (
+        {
+            "type": sq_raw.get("type"),
+            "tier": int(sq_raw.get("tier", 0) or 0),
+            "start_timestamp": int(sq_raw.get("start_timestamp", 0) or 0),
+            "completion_state": int(sq_raw.get("completion_state", 0) or 0),
+        }
+        if isinstance(sq_raw, dict) and sq_raw
+        else None
+    )
 
     # Skill Trees (HOTM & HOTF) & Forge
     hotm, hotf = parse_skill_tree(member)
@@ -654,8 +689,44 @@ def build_profile_detail(
     # Rift & Crimson Isle
     rift, crimson = parse_rift_and_crimson(member)
 
+    # Essence & Perks
+    essence_balances: dict[str, int] = {}
+    for ek, ev in (curr.get("essence") or {}).items():
+        if isinstance(ev, dict):
+            cur_v = ev.get("current")
+            if isinstance(cur_v, (int, float)) and not isinstance(cur_v, bool):
+                essence_balances[str(ek)] = int(cur_v)
+        elif isinstance(ev, (int, float)) and not isinstance(ev, bool):
+            essence_balances[str(ek)] = int(ev)
+    essence_perks = {
+        str(pk): int(pv)
+        for pk, pv in (pdata.get("perks") or {}).items()
+        if isinstance(pv, (int, float)) and not isinstance(pv, bool)
+    }
+
+    # Bestiary
+    bestiary_raw = member.get("bestiary") or {}
+    if not isinstance(bestiary_raw, dict):
+        bestiary_raw = {}
+    bestiary_kills = {
+        str(bk): int(bv)
+        for bk, bv in (bestiary_raw.get("kills") or {}).items()
+        if isinstance(bv, (int, float)) and not isinstance(bv, bool)
+    }
+    bestiary_deaths = {
+        str(bk): int(bv)
+        for bk, bv in (bestiary_raw.get("deaths") or {}).items()
+        if isinstance(bv, (int, float)) and not isinstance(bv, bool)
+    }
+    bestiary_milestone = bestiary_raw.get("milestone")
+    if not isinstance(bestiary_milestone, dict):
+        bestiary_milestone = {}
+
     # Pets
-    pets_raw = (member.get("pets_data") or {}).get("pets") or member.get("pets") or []
+    if pets_const is None:
+        pets_const, _ = sb_pets.load_pet_leveling_constants(cache_dir=CACHE_DIR, allow_network=False)
+    pets_data = member.get("pets_data") or {}
+    pets_raw = pets_data.get("pets") or member.get("pets") or []
     active_pet_obj = next((p for p in pets_raw if p.get("active")), None)
     active_pet = (
         f"{str(active_pet_obj.get('tier', '')).title()} {str(active_pet_obj.get('type', '?')).replace('_', ' ').title()}"
@@ -663,6 +734,26 @@ def build_profile_detail(
         if active_pet_obj
         else "None"
     )
+    pets_list = []
+    for p in pets_raw:
+        p_exp = round(float(p.get("exp", 0) or 0), 1)
+        p_lvl, p_max_lvl = sb_pets.compute_pet_level(p.get("type"), p.get("tier"), p_exp, pets_const)
+        pets_list.append({
+            "type": p.get("type"),
+            "tier": p.get("tier"),
+            "exp": p_exp,
+            "heldItem": p.get("heldItem"),
+            "active": bool(p.get("active")),
+            "level": p_lvl,
+            "max_level": p_max_lvl,
+            "candyUsed": int(p.get("candyUsed", 0) or 0),
+            "skin": p.get("skin"),
+        })
+    pet_score_info = sb_pets.compute_pet_score(pets_list, pets_const)
+    pet_care = pets_data.get("pet_care") if isinstance(pets_data.get("pet_care"), dict) else {}
+    sacrificed_pets = list(pet_care.get("pet_types_sacrificed") or [])
+    pstats_pets = (member.get("player_stats") or {}).get("pets")
+    pet_milestones = dict(pstats_pets.get("milestone") or {}) if isinstance(pstats_pets, dict) and isinstance(pstats_pets.get("milestone"), dict) else {}
 
     # Minions & Collections
     minions = parse_minions(pdata.get("crafted_generators") or [])
@@ -727,9 +818,30 @@ def build_profile_detail(
             "tuning_max": mp // 10,
             "catacombs_level": cata_lvl,
             "catacombs_xp": round(cata_xp, 1),
+            "selected_dungeon_class": dng.get("selected_dungeon_class"),
+            "dungeon_secrets": int(dng.get("secrets", 0) or 0),
             "classes": classes,
             "floor_completions": cata_obj.get("tier_completions") or {},
+            "fastest_time_s_plus": cata_obj.get("fastest_time_s_plus") or {},
+            "best_score": cata_obj.get("best_score") or {},
+            "master_catacombs": {
+                "floor_completions": mcata_obj.get("tier_completions") or {},
+                "fastest_time_s_plus": mcata_obj.get("fastest_time_s_plus") or {},
+                "best_score": mcata_obj.get("best_score") or {},
+            },
             "slayers": slayers,
+            "active_slayer_quest": active_slayer_quest,
+        },
+        "essence": {
+            "balances": essence_balances,
+            "perks": essence_perks,
+        },
+        "bestiary": {
+            "kills": bestiary_kills,
+            "deaths": bestiary_deaths,
+            "total_kills": sum(bestiary_kills.values()),
+            "families_count": sum(1 for v in bestiary_kills.values() if v > 0),
+            "milestone": bestiary_milestone,
         },
         "hotm": hotm,
         "hotf": hotf,
@@ -741,17 +853,15 @@ def build_profile_detail(
         "crimson": crimson,
         "pets": {
             "active": active_pet,
-            "count": len(pets_raw),
-            "list": [
-                {
-                    "type": p.get("type"),
-                    "tier": p.get("tier"),
-                    "exp": round(float(p.get("exp", 0) or 0), 1),
-                    "heldItem": p.get("heldItem"),
-                    "active": bool(p.get("active")),
-                }
-                for p in pets_raw
-            ],
+            "count": len(pets_list),
+            "list": pets_list,
+            "pet_score": pet_score_info["pet_score"],
+            "pet_score_mf": pet_score_info["magic_find"],
+            "pet_score_sb_xp": pet_score_info["sb_xp"],
+            "unique_pets": pet_score_info["unique_pets"],
+            "max_level_pets": pet_score_info["max_level_pets"],
+            "sacrificed_pets": sacrificed_pets,
+            "pet_milestones": pet_milestones,
         },
         "minions": minions,
         "collections": collections,
@@ -1028,7 +1138,34 @@ def render_state_md(
         else ""
     )
 
+    pet_score_val = int(pets.get("pet_score", 0) or 0)
+    pet_score_mf = int(pets.get("pet_score_mf", 0) or 0)
+    pet_score_suffix = (
+        f" | Pet Score {pet_score_val} (+{pet_score_mf} MF)"
+        if pet_score_val > 0
+        else ""
+    )
+
+    bestiary = detail.get("bestiary") or {}
+    essence = detail.get("essence") or {}
+    best_kills = int(bestiary.get("total_kills", 0) or 0)
+    best_fams = int(bestiary.get("families_count", 0) or 0)
+    ess_balances = {
+        k: int(v)
+        for k, v in (essence.get("balances") or {}).items()
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and int(v) > 0
+    }
+    best_ess_parts = []
+    if best_kills > 0:
+        best_ess_parts.append(f"Bestiary {fmt_num(best_kills)} kills ({best_fams} mobs)")
+    if ess_balances:
+        top_ess = sorted(ess_balances.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+        ess_str = ", ".join(f"{k.title()} {fmt_num(v)}" for k, v in top_ess)
+        best_ess_parts.append(f"Essence: {ess_str}")
+
     extra_lines = []
+    if best_ess_parts:
+        extra_lines.append(f"- **Bestiary & Essence:** {' | '.join(best_ess_parts)}")
     if daily_summary is not None:
         extra_lines.append(_format_dailies_line(daily_summary, now))
     if local_mods is not None:
@@ -1046,7 +1183,7 @@ def render_state_md(
 - **HOTM:** Tier {hotm['tier']} ({fmt_num(hotm['xp'])} XP, Ability: {hotm['selected_ability']}, {len(hotm['nodes'])} perks) | Powder (avail/tot): Mithril {fmt_num(hotm['mithril_powder']['available'])}/{fmt_num(hotm['mithril_powder']['total'])}, Gemstone {fmt_num(hotm['gemstone_powder']['available'])}/{fmt_num(hotm['gemstone_powder']['total'])}, Glacite {fmt_num(hotm['glacite_powder']['available'])}/{fmt_num(hotm['glacite_powder']['total'])}{forge_suffix}
 - **HOTF:** Tier {hotf['tier']} ({fmt_num(hotf['xp'])} XP, {len(hotf['nodes'])} perks) | Whispers (avail/tot): Forest {fmt_num(hotf['forest_whispers']['available'])}/{fmt_num(hotf['forest_whispers']['total'])}, Desert {fmt_num(hotf['desert_whispers']['available'])}/{fmt_num(hotf['desert_whispers']['total'])}
 - **World:** Garden {gdn_str} | Rift {rft['timecharms']} Timecharms / {rft['enigma_souls']} Enigma / {fmt_num(rft['motes'])} Motes | Crimson {crm['faction']} (M:{crm['mage_rep']}/B:{crm['barbarian_rep']}, TF:{crm['trophy_fish_unique']})
-- **Museum:** {mus_str} | **Pets:** Active {pets['active']} ({pets['count']} total)
+- **Museum:** {mus_str} | **Pets:** Active {pets['active']} ({pets['count']} total){pet_score_suffix}
 - **Misc:** Minions {mns['unique_crafted']} | Fairy Souls {misc['fairy_souls']} | Colls {len(detail['collections'])} | CF P{misc['chocolate_prestige']} ({misc['chocolate_rabbits']} rabbits) | Attrs {misc['attributes_count']} / Shards {misc['shards_count']}{extra_block}
 
 ## Active Gear Summary _(run `python tools/sb_inspect.py <section>` for full enchants/perks/chests/museum)_
@@ -1260,7 +1397,12 @@ def main():
     skills_res = load_cached_resource("hypixel_skills.json", "https://api.hypixel.net/v2/resources/skyblock/skills")
     colls_res = load_cached_resource("hypixel_collections.json", "https://api.hypixel.net/v2/resources/skyblock/collections")
 
-    detail = build_profile_detail(ign, uuid, chosen, museum_resp, garden_resp, skills_res, colls_res)
+    pets_const, _ = sb_pets.load_pet_leveling_constants(
+        mc_local.get_mc_instance_dir(cfg), cache_dir=CACHE_DIR
+    )
+    detail = build_profile_detail(
+        ign, uuid, chosen, museum_resp, garden_resp, skills_res, colls_res, pets_const=pets_const
+    )
     _, daily_summary, local_mods = _sync_local_telemetry(cfg, uuid, pname, detail=detail)
     if local_mods is not None:
         detail["local_mods"] = local_mods
