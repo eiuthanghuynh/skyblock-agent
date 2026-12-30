@@ -821,12 +821,14 @@ def _format_dailies_line(daily_summary: dict, now_dt: datetime.datetime) -> str:
     starlyn = int(daily_summary.get("hotf_starlyn_daily", 0) or 0)
     exps = int(daily_summary.get("experiments_superpairs", 0) or 0)
     rift = int(daily_summary.get("rift_infusions", 0) or 0)
+    free_rift = int(daily_summary.get("rift_free_charges", 0) or 0)
+    free_rift_part = f" ({free_rift} free)" if free_rift > 0 else ""
     et_day = daily_summary.get("et_day")
     et_reset = daily_summary.get("et_reset_in_str")
     et_part = f" | ET {et_day}, reset in {et_reset}" if (et_day and et_reset) else ""
     return (
         f"- **Dailies (UTC {utc_day}, reset in {reset_in_str}{et_part}):** "
-        f"HOTM Comms {comms}/4 | HOTF Starlyn {starlyn}/3 | Experiments {exps}/1 | Rift Infusions {rift} used"
+        f"HOTM Comms {comms}/4 | HOTF Starlyn {starlyn}/3 | Experiments {exps}/1 | Rift Infusions {rift} used{free_rift_part}"
     )
 
 
@@ -1090,6 +1092,67 @@ def _sync_local_telemetry(
     return bf, daily_summary, local_mods
 
 
+def fetch_target_profile(
+    ign: str,
+    uuid: str,
+    cfg: dict,
+    *,
+    profile_override: str | None = None,
+    ign_override: str | None = None,
+    headers: dict | None = None,
+    fetcher=None,
+) -> dict:
+    """Fetch the active SkyBlock profile, preferring lightweight single-profile endpoint when pinned."""
+    fetch = fetcher or fetch_json
+    pinned_pid = str(cfg.get("profile_id") or "").strip()
+    pinned_pname = str(cfg.get("profile_name") or "").strip()
+    cfg_ign = str(cfg.get("ign") or "").strip()
+    cfg_uuid = str(cfg.get("uuid") or "").strip()
+    ign_matches = (not ign_override) or (bool(cfg_ign) and ign_override.lower() == cfg_ign.lower())
+    uuid_matches = (not cfg_uuid) or (cfg_uuid.lower().replace("-", "") == uuid.lower().replace("-", ""))
+
+    if pinned_pid and not profile_override and ign_matches and uuid_matches:
+        try:
+            single_resp = fetch(
+                f"https://api.hypixel.net/v2/skyblock/profile?profile={pinned_pid}",
+                headers=headers,
+            )
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                raise
+            single_resp = None
+        except Exception:
+            single_resp = None
+
+        if isinstance(single_resp, dict) and single_resp.get("success") and isinstance(single_resp.get("profile"), dict):
+            prof = single_resp["profile"]
+            members = prof.get("members") or {}
+            if uuid in members:
+                cute_name = str(prof.get("cute_name") or "").strip()
+                if not cute_name and pinned_pname and pinned_pname.lower() != "unknown":
+                    prof = dict(prof)
+                    prof["cute_name"] = pinned_pname
+                    cute_name = pinned_pname
+                if cute_name:
+                    return prof
+
+    prof_resp = fetch(f"https://api.hypixel.net/v2/skyblock/profiles?uuid={uuid}", headers=headers)
+    if not prof_resp.get("success"):
+        raise RuntimeError(f"Hypixel API trả về lỗi: {prof_resp.get('cause')}")
+
+    profiles = prof_resp.get("profiles") or []
+    if not profiles:
+        raise RuntimeError(f"Không tìm thấy SkyBlock profile nào cho {ign}.")
+
+    target_pname = profile_override or (cfg.get("profile_name") if ign_matches else None)
+    chosen = None
+    if target_pname:
+        chosen = next((p for p in profiles if str(p.get("cute_name", "")).lower() == str(target_pname).lower()), None)
+    if not chosen:
+        chosen = next((p for p in profiles if p.get("selected")), profiles[0])
+    return chosen
+
+
 def main():
     parser = argparse.ArgumentParser(description="Official Hypixel API v2 SkyBlock Sync")
     parser.add_argument("--set-key", help="Save HYPIXEL_API_KEY into local .env (git-ignored) and exit")
@@ -1148,7 +1211,14 @@ def main():
 
     headers = {"API-Key": api_key}
     try:
-        prof_resp = fetch_json(f"https://api.hypixel.net/v2/skyblock/profiles?uuid={uuid}", headers=headers)
+        chosen = fetch_target_profile(
+            ign,
+            uuid,
+            cfg,
+            profile_override=args.profile,
+            ign_override=args.ign,
+            headers=headers,
+        )
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
             print(
@@ -1161,22 +1231,9 @@ def main():
             )
             sys.exit(3)
         raise
-
-    if not prof_resp.get("success"):
-        print(f"[ERROR] Hypixel API trả về lỗi: {prof_resp.get('cause')}", file=sys.stderr)
+    except RuntimeError as e:
+        print(f"[ERROR] {e}", file=sys.stderr)
         sys.exit(1)
-
-    profiles = prof_resp.get("profiles") or []
-    if not profiles:
-        print(f"[ERROR] Không tìm thấy SkyBlock profile nào cho {ign}.", file=sys.stderr)
-        sys.exit(1)
-
-    target_pname = args.profile or cfg.get("profile_name")
-    chosen = None
-    if target_pname:
-        chosen = next((p for p in profiles if str(p.get("cute_name", "")).lower() == target_pname.lower()), None)
-    if not chosen:
-        chosen = next((p for p in profiles if p.get("selected")), profiles[0])
 
     pid = chosen["profile_id"]
     pname = chosen.get("cute_name", "Unknown")

@@ -20,7 +20,7 @@ import sb_ledger  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = ROOT / "profile" / "config.json"
-LOG_PARSER_VERSION = "3"
+LOG_PARSER_VERSION = "4"
 
 _MC_COLOR_RE = re.compile(r"§[0-9a-fk-orA-FK-ORzZ]")
 _LOG_TIME_RE = re.compile(r"^\[(\d{2}):(\d{2}):(\d{2})\]")
@@ -43,6 +43,7 @@ _HOTF_STARLYN_CLAIM_RE = re.compile(r"^STARLYN CONTEST REWARDS CLAIMED$")
 _EXP_SUPERPAIRS_RE = re.compile(r"^You claimed the Superpairs rewards!$")
 _EXP_ADDON_RE = re.compile(r"^You claimed the (Chronomatron|Ultrasequencer) rewards!$")
 _RIFT_INFUSION_RE = re.compile(r"^Your dimensional infusion has been consumed!$")
+_RIFT_FREE_CHARGE_RE = re.compile(r"^INFUSED!\s+Used one of your free Rift charges!$", re.IGNORECASE)
 _KING_TALKED_RE = re.compile(r"^You have met (\d+)/7 Kings\.")
 _FETCHUR_DONE_RE = re.compile(r"^\[NPC\]\s*Fetchur:\s*thanks\b", re.IGNORECASE)
 _PUZZLER_DONE_RE = re.compile(
@@ -152,6 +153,8 @@ def _match_chat_event(text: str) -> tuple[str, str] | None:
         return "experiment_addon", m.group(1)
     if _RIFT_INFUSION_RE.match(text):
         return "rift_infusion_consumed", "consumed"
+    if _RIFT_FREE_CHARGE_RE.match(text):
+        return "rift_free_charge_used", "free_charge"
     if m := _KING_TALKED_RE.match(text):
         return "king_talked", f"{m.group(1)}/7"
     if _FETCHUR_DONE_RE.match(text):

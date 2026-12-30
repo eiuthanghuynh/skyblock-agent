@@ -603,6 +603,54 @@ class TestAttributesOverview(unittest.TestCase):
         self.assertIn("SkyBlockAPI", rendered)
         self.assertIn("neurepo", rendered.lower())
 
+    def test_domain_match_ignores_display_name_false_positives_when_effect_present(self):
+        # Wither Spectre has "wither" in display_name but its effect is generic Breeze mana-cost reduction
+        tier_wither, _ = sb_shards._score_domain_match(
+            sb_shards.CONTENT_DOMAINS["dungeons"],
+            display_name="Wither Spectre",
+            ability_text="Breeze I",
+            effect_text="When you haven't been damaged in the last 5s or more, your mana costs are decreased by +1%.",
+        )
+        self.assertIsNone(tier_wither)
+
+        # Tempest has "pest" substring in display_name but grants +1 Strength (not farming)
+        tier_tempest, _ = sb_shards._score_domain_match(
+            sb_shards.CONTENT_DOMAINS["farming"],
+            display_name="Tempest",
+            ability_text="Storm Elemental I",
+            effect_text="Grants +1 Strength.",
+        )
+        self.assertIsNone(tier_tempest)
+
+        # Bayou Sludge has "bayou" in display_name but boosts Composter Speed (farming, not fishing)
+        tier_bayou, _ = sb_shards._score_domain_match(
+            sb_shards.CONTENT_DOMAINS["fishing"],
+            display_name="Bayou Sludge",
+            ability_text="Compost Speed I",
+            effect_text="Your Composter works +1% faster.",
+        )
+        self.assertIsNone(tier_bayou)
+
+        # Fallback to display_name still works when effect_text is unavailable (no neurepo)
+        tier_fallback, _ = sb_shards._score_domain_match(
+            sb_shards.CONTENT_DOMAINS["dungeons"],
+            display_name="Wither",
+            ability_text="Wither",
+            effect_text="",
+        )
+        self.assertEqual(tier_fallback, "Direct")
+
+    def test_shard_plan_cli_rejects_negative_top(self):
+        import contextlib
+        import io
+        import sb_opt
+
+        err_buf = io.StringIO()
+        with contextlib.redirect_stderr(err_buf):
+            rc = sb_opt.main(["shard-plan", "--content", "f7", "--top", "-1"])
+        self.assertEqual(rc, 2)
+        self.assertIn("--top", err_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

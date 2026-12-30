@@ -225,8 +225,8 @@ python tools/sb_watch.py install-task   # (Windows) Auto-start at login via Task
 | `--profile <NAME>` | Override SkyBlock profile cute name (e.g., `Banana`). |
 
 #### `tools/sb_inspect.py` — Profile & Telemetry Inspector
-- **Sections:** `briefing`, `dailies`, `history`, `local`, `island-chests`, `gear`, `accessories`, `attributes`, `hotm`, `hotf`, `museum`, `chests`, `garden`, `rift`, `crimson`, `minions`, `collections`, `pets`
-- **Flags:** `--filter <keyword>`, `--days <N>` (default `7`), `--exclude-topic <topics>`, `--no-tip`, `--owned-only` (for `attributes`)
+- **Sections:** `briefing`, `dailies`, `history`, `local`, `island-chests`, `gear`, `accessories`, `attributes`, `skills`, `dungeons`, `slayers`, `hotm`, `hotf`, `museum`, `chests`, `garden`, `rift`, `crimson`, `minions`, `collections`, `pets`
+- **Flags:** `--filter <keyword>`, `--days <N>` (default `7`), `--exclude-topic <topics>`, `--no-tip`, `--owned-only` (for `attributes`), `--all` (for `chests` to show all sacks without truncation)
 
 #### `tools/sb_opt.py` — Optimizers
 | Subcommand | Key Options |

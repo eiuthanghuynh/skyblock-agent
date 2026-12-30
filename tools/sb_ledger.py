@@ -25,6 +25,7 @@ _EVENT_COUNTER_MAP = {
     "experiment_superpairs": "experiments_superpairs",
     "experiment_addon": "experiments_addon",
     "rift_infusion_consumed": "rift_infusions",
+    "rift_free_charge_used": "rift_free_charges",
 }
 
 
@@ -147,6 +148,7 @@ def _empty_day_bucket() -> dict:
         "experiments_superpairs": 0,
         "experiments_addon": 0,
         "rift_infusions": 0,
+        "rift_free_charges": 0,
         "fetchur_done": False,
         "puzzler_done": False,
     }
@@ -550,7 +552,13 @@ def get_daily_summary(
 
     counts = _empty_day_bucket()
     events_today = []
-    utc_day_types = {"hotf_starlyn_daily", "hotf_starlyn_claim", "experiment_addon", "rift_infusion_consumed"}
+    utc_day_types = {
+        "hotf_starlyn_daily",
+        "hotf_starlyn_claim",
+        "experiment_addon",
+        "rift_infusion_consumed",
+        "rift_free_charge_used",
+    }
     for utc_ts, event_type, detail, source_file, occurrence_idx in rows:
         if event_type in utc_day_types:
             _tally_event(counts, event_type)

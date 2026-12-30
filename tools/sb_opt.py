@@ -2822,6 +2822,9 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+        if args.top is not None and args.top < 0:
+            print("--top must be >= 0 (use 0 to show all matched shards).", file=sys.stderr)
+            return 2
 
     detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
         refresh=refresh, need_prices=need_prices

@@ -1287,6 +1287,286 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
         _, hotf_fallback = sb_sync.parse_skill_tree(member_no_loadout)
         self.assertEqual(hotf_fallback["forest_whispers"], {"available": 4_500, "spent": 500, "total": 5_000})
 
+    def test_fmt_item_full_displays_parsed_nbt_fields(self):
+        item = {
+            "name": "Hyperion",
+            "id": "HYPERION",
+            "count": 1,
+            "reforge": "heroic",
+            "stars": 5,
+            "recomb": 1,
+            "hpb": 15,
+            "ethermerge": True,
+            "soulbound": True,
+            "enchants": {"ultimate_wise": 5},
+            "gems": {"SAPPHIRE_0": "PERFECT"},
+            "ability_scroll": ["IMPLOSION_SCROLL", "WITHER_SHIELD_SCROLL", "SHADOW_WARP_SCROLL"],
+            "drill_parts": {"engine": "AMBER_POLISHED_DRILL_ENGINE", "fuel_tank": "PERFECTLY_CUT_FUEL_TANK"},
+            "attributes": {"breeze": 5, "mana_pool": 6},
+        }
+        out = sb_inspect.fmt_item_full(item)
+        self.assertIn("Reforge:heroic", out)
+        self.assertIn("Etherwarp", out)
+        self.assertIn("Scrolls: IMPLOSION_SCROLL, WITHER_SHIELD_SCROLL, SHADOW_WARP_SCROLL", out)
+        self.assertIn("Drill Parts: engine:AMBER_POLISHED_DRILL_ENGINE, fuel_tank:PERFECTLY_CUT_FUEL_TANK", out)
+        self.assertIn("Attributes: breeze:5, mana_pool:6", out)
+
+    def test_show_accessories_enrichment_and_duplicate_warning(self):
+        detail = {
+            "combat": {
+                "mp": 520,
+                "selected_power": "silky",
+                "unlocked_powers": ["silky"],
+                "tuning_slot0": {"attack_speed": 20},
+                "tuning_spent": 20,
+                "tuning_max": 52,
+            },
+            "gear": {
+                "talisman_bag": [
+                    {"name": "Titanium Relic", "id": "TITANIUM_RELIC", "recomb": 1, "enrichment": "magic_find"},
+                    {"name": "Zombie Ring", "id": "ZOMBIE_RING", "soulbound": True},
+                    {"name": "Zombie Ring", "id": "ZOMBIE_RING"},
+                ]
+            },
+        }
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            sb_inspect.show_accessories(detail, None)
+        out = buf.getvalue()
+        self.assertIn("Enrich:magic_find", out)
+        self.assertIn("DUP", out)
+        self.assertIn("ZOMBIE_RING x2", out)
+
+        # Even with a filter matching only one duplicate entry, DUP tag still triggers
+        buf_flt = io.StringIO()
+        with contextlib.redirect_stdout(buf_flt):
+            sb_inspect.show_accessories(detail, "zombie")
+        self.assertIn("DUP", buf_flt.getvalue())
+
+    def test_show_chests_potion_bag_quiver_and_all_sacks_flag(self):
+        sacks = {f"ITEM_{i:02d}": 100 - i for i in range(30)}
+        detail = {
+            "gear": {
+                "ender_chest": [],
+                "personal_vault": [],
+                "potion_bag": [{"name": "Dungeon VII Potion", "id": "POTION", "count": 1}],
+                "quiver": [{"name": "Flint Arrow", "id": "ARROW", "count": 64}],
+                "backpacks": {},
+                "sacks": sacks,
+            }
+        }
+        buf_default = io.StringIO()
+        with contextlib.redirect_stdout(buf_default):
+            sb_inspect.show_chests(detail, None)
+        out_def = buf_default.getvalue()
+        self.assertIn("=== Potion Bag (1) ===", out_def)
+        self.assertIn("Dungeon VII Potion", out_def)
+        self.assertIn("=== Quiver (1) ===", out_def)
+        self.assertIn("Flint Arrow x64", out_def)
+        self.assertIn("ITEM_00", out_def)
+        self.assertNotIn("ITEM_29", out_def)
+
+        buf_all = io.StringIO()
+        with contextlib.redirect_stdout(buf_all):
+            sb_inspect.show_chests(detail, None, show_all=True)
+        out_all = buf_all.getvalue()
+        self.assertIn("ITEM_00", out_all)
+        self.assertIn("ITEM_29", out_all)
+
+        # CLI --all wiring
+        with mock.patch.object(sb_inspect, "load_detail", return_value=detail):
+            buf_cli = io.StringIO()
+            with contextlib.redirect_stdout(buf_cli):
+                sb_inspect.main(["chests", "--all"])
+            self.assertIn("ITEM_29", buf_cli.getvalue())
+
+    def test_show_hotm_and_hotf_surface_tokens_toggles_and_milestones(self):
+        detail = {
+            "hotm": {
+                "tier": 7,
+                "xp": 400_000,
+                "selected_ability": "mining_speed_boost",
+                "tokens_spent": 14,
+                "greater_mines_visited": True,
+                "mithril_powder": {"available": 1000, "spent": 2000, "total": 3000},
+                "gemstone_powder": {"available": 500, "spent": 500, "total": 1000},
+                "glacite_powder": {"available": 0, "spent": 0, "total": 0},
+                "nodes": {"mining_speed": 50, "great_explorer": 20},
+                "toggles": {"toggle_great_explorer": False, "toggle_mining_speed": True},
+                "commissions_milestones": [
+                    "commission_milestone_reward_mining_xp_tier_1",
+                    "commission_milestone_reward_mining_xp_tier_4",
+                ],
+            },
+            "hotf": {
+                "tier": 5,
+                "xp": 60_000,
+                "selected_ability": "maniac_miner",
+                "tokens_spent": 8,
+                "forest_whispers": {"available": 100, "spent": 200, "total": 300},
+                "desert_whispers": {"available": 0, "spent": 0, "total": 0},
+                "nodes": {"sweep": 10},
+            },
+            "forge": {"unlocked_slots": 5, "active_count": 0, "ready_count": 0, "slots": []},
+        }
+        buf_m = io.StringIO()
+        with contextlib.redirect_stdout(buf_m):
+            sb_inspect.show_hotm(detail, None)
+        out_m = buf_m.getvalue()
+        self.assertIn("Tokens Spent: 14", out_m)
+        self.assertIn("Tier 4 (2 rewards)", out_m)
+        self.assertIn("great_explorer: Lv 20 [DISABLED]", out_m)
+        self.assertNotIn("mining_speed: Lv 50 [DISABLED]", out_m)
+
+        buf_f = io.StringIO()
+        with contextlib.redirect_stdout(buf_f):
+            sb_inspect.show_hotf(detail, None)
+        self.assertIn("Tokens Spent: 8", buf_f.getvalue())
+
+    def test_show_skills_dungeons_and_slayers_sections(self):
+        detail = {
+            "meta": {"api_visibility": {"skills": True}},
+            "leveling": {
+                "sb_level": 142.5,
+                "sb_xp": 14250,
+                "skill_avg": 34.2,
+                "skills": {
+                    "mining": {"level": 45, "xp": 35_000_000},
+                    "combat": {"level": 38, "xp": 15_000_000},
+                    "hunting": {"level": 12, "xp": 50_000},
+                },
+            },
+            "combat": {
+                "catacombs_level": 24,
+                "catacombs_xp": 1_500_000,
+                "classes": {
+                    "berserk": {"level": 22, "xp": 800_000},
+                    "mage": {"level": 18, "xp": 200_000},
+                },
+                "floor_completions": {"0": 5, "1": 10, "6": 25, "7": 3, "total": 43},
+                "slayers": {
+                    "zombie": {"level": 7, "xp": 120_000},
+                    "spider": {"level": 6, "xp": 25_000},
+                    "wolf": {"level": 6, "xp": 20_000},
+                    "enderman": {"level": 5, "xp": 5_000},
+                    "blaze": {"level": 0, "xp": 0},
+                    "vampire": {"level": 4, "xp": 450},
+                },
+            },
+        }
+        self.assertIn("skills", sb_inspect.HANDLERS)
+        self.assertIn("dungeons", sb_inspect.HANDLERS)
+        self.assertIn("slayers", sb_inspect.HANDLERS)
+
+        buf_s = io.StringIO()
+        with contextlib.redirect_stdout(buf_s):
+            sb_inspect.HANDLERS["skills"](detail, None)
+        out_s = buf_s.getvalue()
+        self.assertIn("SB Level: 142.5", out_s)
+        self.assertIn("Skill Avg: 34.2", out_s)
+        self.assertIn("mining: Lv 45", out_s)
+        self.assertIn("hunting: Lv 12", out_s)
+
+        buf_d = io.StringIO()
+        with contextlib.redirect_stdout(buf_d):
+            sb_inspect.HANDLERS["dungeons"](detail, None)
+        out_d = buf_d.getvalue()
+        self.assertIn("Catacombs Lv 24", out_d)
+        self.assertIn("berserk: Lv 22", out_d)
+        self.assertIn("Entrance: 5", out_d)
+        self.assertIn("F7: 3", out_d)
+        self.assertIn("Total: 43", out_d)
+
+        buf_sl = io.StringIO()
+        with contextlib.redirect_stdout(buf_sl):
+            sb_inspect.HANDLERS["slayers"](detail, "vamp")
+        out_sl = buf_sl.getvalue()
+        self.assertIn("vampire: Lv 4 (450 XP)", out_sl)
+        self.assertNotIn("zombie", out_sl)
+
+    def test_fetch_target_profile_single_endpoint_and_fallbacks(self):
+        import urllib.error
+
+        uuid = "3168e3dcaf9b43ff98b2d3d72e12cb30"
+        pid = "35ac7a2e-8174-4ccb-8bc8-dca206fec9ee"
+        cfg = {
+            "ign": "funung",
+            "uuid": uuid,
+            "profile_id": pid,
+            "profile_name": "Banana",
+        }
+
+        # 1. Pinned profile uses lightweight /v2/skyblock/profile and preserves cute_name when API omits it
+        calls = []
+
+        def fake_single_ok(url, headers=None):
+            calls.append(url)
+            self.assertIn(f"/v2/skyblock/profile?profile={pid}", url)
+            return {"success": True, "profile": {"profile_id": pid, "members": {uuid: {"coin_purse": 100}}}}
+
+        chosen = sb_sync.fetch_target_profile(
+            "funung", uuid, cfg, headers={"API-Key": "k"}, fetcher=fake_single_ok
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(chosen["profile_id"], pid)
+        self.assertEqual(chosen["cute_name"], "Banana")
+
+        # 2. --profile override skips single-profile and fetches /v2/skyblock/profiles
+        calls.clear()
+
+        def fake_multi(url, headers=None):
+            calls.append(url)
+            return {
+                "success": True,
+                "profiles": [
+                    {"profile_id": pid, "cute_name": "Banana", "selected": True, "members": {uuid: {}}},
+                    {"profile_id": "other-pid", "cute_name": "Pineapple", "selected": False, "members": {uuid: {}}},
+                ],
+            }
+
+        chosen_override = sb_sync.fetch_target_profile(
+            "funung", uuid, cfg, profile_override="Pineapple", headers={"API-Key": "k"}, fetcher=fake_multi
+        )
+        self.assertEqual(len(calls), 1)
+        self.assertIn(f"/v2/skyblock/profiles?uuid={uuid}", calls[0])
+        self.assertEqual(chosen_override["profile_id"], "other-pid")
+
+        # 3. Single-profile missing member or non-auth failure falls back seamlessly to /v2/skyblock/profiles
+        calls.clear()
+
+        def fake_single_missing_member_then_multi(url, headers=None):
+            calls.append(url)
+            if "/v2/skyblock/profile?" in url:
+                return {"success": True, "profile": {"profile_id": pid, "members": {"someone_else": {}}}}
+            return {
+                "success": True,
+                "profiles": [
+                    {"profile_id": pid, "cute_name": "Banana", "selected": True, "members": {uuid: {}}},
+                ],
+            }
+
+        chosen_fb = sb_sync.fetch_target_profile(
+            "funung", uuid, cfg, headers={"API-Key": "k"}, fetcher=fake_single_missing_member_then_multi
+        )
+        self.assertEqual(len(calls), 2)
+        self.assertIn("/v2/skyblock/profile?", calls[0])
+        self.assertIn("/v2/skyblock/profiles?", calls[1])
+        self.assertEqual(chosen_fb["cute_name"], "Banana")
+
+        # 4. HTTP 403 on single-profile MUST re-raise immediately without fallback
+        calls.clear()
+
+        def fake_auth_fail(url, headers=None):
+            calls.append(url)
+            raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            sb_sync.fetch_target_profile(
+                "funung", uuid, cfg, headers={"API-Key": "bad"}, fetcher=fake_auth_fail
+            )
+        self.assertEqual(ctx.exception.code, 403)
+        self.assertEqual(len(calls), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

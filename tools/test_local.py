@@ -1066,7 +1066,7 @@ class TestMcLocal(unittest.TestCase):
         self.assertEqual(merged["croesus_unopened"], [])
 
     def test_log_parser_version_starlyn_claim_all_and_hotf8_whispers(self):
-        self.assertEqual(mc_local.LOG_PARSER_VERSION, "3")
+        self.assertEqual(mc_local.LOG_PARSER_VERSION, "4")
         lines = [
             # Claim All summary block without "(Daily Bonus)"
             "[12:00:00] [Render thread/INFO]: [CHAT]   STARLYN CONTEST REWARDS CLAIMED",
@@ -1096,6 +1096,43 @@ class TestMcLocal(unittest.TestCase):
         claims = [e for e in events if e["event_type"] == "hotf_starlyn_claim"]
         self.assertEqual(len(claims), 4)
         self.assertEqual(len(dailies), 4)
+
+    def test_rift_free_charge_tracked_separately_without_double_counting_infusions(self):
+        lines = [
+            "[14:00:00] [Render thread/INFO]: [CHAT] §5INFUSED! §r§dUsed one of your free Rift charges!",
+            "[14:00:12] [Render thread/INFO]: [CHAT] §5Your dimensional infusion has been consumed!",
+            "[14:30:00] [Render thread/INFO]: [CHAT] §5Your dimensional infusion has been consumed!",
+        ]
+        events, _ = mc_local.parse_chat_lines(
+            lines,
+            base_local_date=datetime.date(2026, 12, 29),
+            source_file="latest.log",
+            default_profile="Banana",
+            local_tz=self.GMT7,
+        )
+        self.assertEqual(
+            [(e["event_type"], e["detail"]) for e in events],
+            [
+                ("rift_free_charge_used", "free_charge"),
+                ("rift_infusion_consumed", "consumed"),
+                ("rift_infusion_consumed", "consumed"),
+            ],
+        )
+
+        db_path = self.tmp_path / "rift_free_charge.db"
+        conn = sb_ledger.init_db(db_path)
+        try:
+            self.assertEqual(sb_ledger.insert_events(conn, events), 3)
+            now_utc = datetime.datetime(2026, 12, 29, 8, 0, 0, tzinfo=datetime.timezone.utc)
+            summary = sb_ledger.get_daily_summary(conn, "Banana", now_utc=now_utc)
+            # Paired INFUSED! + consumed = 1 infusion (not 2!), plus 1 paid infusion = 2 total infusions, 1 free
+            self.assertEqual(summary["rift_infusions"], 2)
+            self.assertEqual(summary["rift_free_charges"], 1)
+            hist = sb_ledger.get_history(conn, "Banana", days=2, now_utc=now_utc)
+            self.assertEqual(hist[0]["rift_infusions"], 2)
+            self.assertEqual(hist[0]["rift_free_charges"], 1)
+        finally:
+            conn.close()
 
     def test_kuudra_chest_open_parsing_and_separate_croesus_queues(self):
         lines = [

@@ -2,8 +2,10 @@
 """Tier-2 deep profile inspector reading profile_detail.json and live local telemetry/mods."""
 
 import argparse
+from collections import Counter
 import datetime
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -50,12 +52,16 @@ def fmt_item_full(it: dict) -> str:
     meta = []
     if it.get("id"):
         meta.append(it["id"])
+    if it.get("reforge"):
+        meta.append(f"Reforge:{it['reforge']}")
     if it.get("stars"):
         meta.append(f"{it['stars']}*")
     if it.get("recomb"):
         meta.append("Recomb")
     if it.get("hpb"):
         meta.append(f"HPB:{it['hpb']}")
+    if it.get("ethermerge"):
+        meta.append("Etherwarp")
     if it.get("wardrobe_slot") is not None:
         meta.append(f"Slot {it['wardrobe_slot']}")
     if it.get("soulbound"):
@@ -69,6 +75,17 @@ def fmt_item_full(it: dict) -> str:
     if gems:
         g_str = ", ".join(f"{k}:{v}" for k, v in sorted(gems.items()))
         line += f"\n    Gems: {g_str}"
+    scrolls = it.get("ability_scroll") or []
+    if scrolls:
+        line += f"\n    Scrolls: {', '.join(str(s) for s in scrolls)}"
+    drill_parts = it.get("drill_parts") or {}
+    if drill_parts:
+        dp_str = ", ".join(f"{k}:{v}" for k, v in sorted(drill_parts.items()))
+        line += f"\n    Drill Parts: {dp_str}"
+    attrs = it.get("attributes") or {}
+    if attrs:
+        a_str = ", ".join(f"{k}:{v}" for k, v in sorted(attrs.items()))
+        line += f"\n    Attributes: {a_str}"
     return line
 
 
@@ -85,10 +102,30 @@ def match_filter(text: str, flt: str | None) -> bool:
     return flt.lower() in text.lower()
 
 
+def _fmt_commissions_milestones(milestones: list) -> str:
+    if not milestones:
+        return "None"
+    tiers = []
+    for entry in milestones:
+        m = re.search(r"tier_(\d+)", str(entry))
+        if m:
+            tiers.append(int(m.group(1)))
+    if tiers:
+        return f"Tier {max(tiers)} ({len(milestones)} rewards)"
+    return f"{len(milestones)} claimed"
+
+
 def show_hotm(d: dict, _flt):
     h = d["hotm"]
     print(f"=== HOTM (Tier {h['tier']} | {fmt_num(h['xp'])} XP) ===")
-    print(f"Pickaxe Ability: {h['selected_ability']} | Greater Mines visited: {h['greater_mines_visited']}")
+    tokens_spent = int(h.get("tokens_spent", 0) or 0)
+    print(
+        f"Pickaxe Ability: {h['selected_ability']} | Tokens Spent: {tokens_spent} | "
+        f"Greater Mines visited: {h['greater_mines_visited']}"
+    )
+    milestones = h.get("commissions_milestones") or []
+    if milestones:
+        print(f"Commissions Milestones: {_fmt_commissions_milestones(milestones)}")
     for pkey, label in [("mithril_powder", "Mithril"), ("gemstone_powder", "Gemstone"), ("glacite_powder", "Glacite")]:
         p = h[pkey]
         print(f"  {label} Powder: {fmt_num(p['available'])} avail + {fmt_num(p['spent'])} spent = {fmt_num(p['total'])} total")
@@ -107,21 +144,37 @@ def show_hotm(d: dict, _flt):
             started = "unknown"
         status = "READY" if slot.get("notified") else "Forging"
         print(f"  - Slot {slot_num}: {sid} | started {started} | {status}")
-    print(f"Unlocked Perks ({len(h['nodes'])}):")
-    for k, v in sorted(h["nodes"].items()):
-        print(f"  - {k}: Lv {v}")
+    toggles = h.get("toggles") or {}
+    nodes = h.get("nodes") or {}
+    disabled_extra = sorted(
+        k.removeprefix("toggle_")
+        for k, v in toggles.items()
+        if v is False and k.removeprefix("toggle_") not in nodes and k not in nodes
+    )
+    print(f"Unlocked Perks ({len(nodes)}):")
+    for k, v in sorted(nodes.items()):
+        is_disabled = toggles.get(f"toggle_{k}") is False or toggles.get(k) is False
+        suffix = " [DISABLED]" if is_disabled else ""
+        print(f"  - {k}: Lv {v}{suffix}")
+    if disabled_extra:
+        print(f"Disabled Toggles (unlisted perks): {', '.join(disabled_extra)}")
 
 
 def show_hotf(d: dict, _flt):
     h = d["hotf"]
     print(f"=== HOTF (Tier {h['tier']} | {fmt_num(h['xp'])} XP) ===")
-    print(f"Axe Ability: {h['selected_ability']}")
+    tokens_spent = int(h.get("tokens_spent", 0) or 0)
+    print(f"Axe Ability: {h['selected_ability']} | Tokens Spent: {tokens_spent}")
     for wkey, label in [("forest_whispers", "Forest"), ("desert_whispers", "Desert")]:
         w = h[wkey]
         print(f"  {label} Whispers: {fmt_num(w['available'])} avail + {fmt_num(w['spent'])} spent = {fmt_num(w['total'])} total")
-    print(f"Unlocked Perks ({len(h['nodes'])}):")
-    for k, v in sorted(h["nodes"].items()):
-        print(f"  - {k}: Lv {v}")
+    toggles = h.get("toggles") or {}
+    nodes = h.get("nodes") or {}
+    print(f"Unlocked Perks ({len(nodes)}):")
+    for k, v in sorted(nodes.items()):
+        is_disabled = toggles.get(f"toggle_{k}") is False or toggles.get(k) is False
+        suffix = " [DISABLED]" if is_disabled else ""
+        print(f"  - {k}: Lv {v}{suffix}")
 
 
 def show_gear(d: dict, flt):
@@ -141,19 +194,30 @@ def show_gear(d: dict, flt):
 
 def show_accessories(d: dict, flt):
     c = d["combat"]
-    accs = [it for it in d["gear"].get("talisman_bag") or [] if match_filter(it["name"] + " " + it.get("id", ""), flt)]
+    all_accs = d["gear"].get("talisman_bag") or []
+    id_counts = Counter(str(it.get("id") or "") for it in all_accs if it.get("id"))
+    dup_ids = sorted((iid, cnt) for iid, cnt in id_counts.items() if cnt > 1)
+    accs = [it for it in all_accs if match_filter(it["name"] + " " + it.get("id", ""), flt)]
     print(f"=== Accessories ({len(accs)} shown) | MP: {c['mp']} | Power: {c['selected_power']} ===")
     print(f"Unlocked Powers: {', '.join(c.get('unlocked_powers') or []) or 'None'}")
     tuning = {k: v for k, v in (c.get("tuning_slot0") or {}).items() if v}
     print(f"Tuning ({c['tuning_spent']}/{c['tuning_max']}): {tuning or 'None'}")
+    if dup_ids:
+        dup_str = ", ".join(f"{iid} x{cnt}" for iid, cnt in dup_ids)
+        print(f"Warning: Duplicate accessory IDs in bag (no extra MP): {dup_str}")
     for it in accs:
         tags = []
         if it.get("recomb"):
             tags.append("Recomb")
+        if it.get("enrichment"):
+            tags.append(f"Enrich:{it['enrichment']}")
         if it.get("soulbound"):
             tags.append("SB")
+        iid = str(it.get("id") or "")
+        if iid and id_counts.get(iid, 0) > 1:
+            tags.append("DUP")
         suffix = f" [{' '.join(tags)}]" if tags else ""
-        print(f"- {it['name']} ({it.get('id', '')}){suffix}")
+        print(f"- {it['name']} ({iid}){suffix}")
 
 
 def show_museum(d: dict, flt):
@@ -169,9 +233,14 @@ def show_museum(d: dict, flt):
             print(line)
 
 
-def show_chests(d: dict, flt):
+def show_chests(d: dict, flt, *, show_all: bool = False):
     g = d["gear"]
-    for key, title in [("ender_chest", "Enderchest"), ("personal_vault", "Personal Vault")]:
+    for key, title in [
+        ("ender_chest", "Enderchest"),
+        ("personal_vault", "Personal Vault"),
+        ("potion_bag", "Potion Bag"),
+        ("quiver", "Quiver"),
+    ]:
         items = [it for it in g.get(key) or [] if match_filter(it["name"] + " " + it.get("id", ""), flt)]
         print(f"=== {title} ({len(items)}) ===")
         for it in items:
@@ -185,10 +254,14 @@ def show_chests(d: dict, flt):
                 print(fmt_item_full(it))
     sacks = {k: v for k, v in (g.get("sacks") or {}).items() if match_filter(k, flt)}
     if sacks:
-        top_sacks = sorted(sacks.items(), key=lambda kv: kv[1], reverse=True)[:25]
-        print(f"=== Top Sacks ({len(sacks)} total matching) ===")
-        for k, v in top_sacks:
+        sorted_sacks = sorted(sacks.items(), key=lambda kv: kv[1], reverse=True)
+        shown_sacks = sorted_sacks if show_all else sorted_sacks[:25]
+        heading = "All Sacks" if show_all else "Top Sacks"
+        print(f"=== {heading} ({len(sacks)} total matching) ===")
+        for k, v in shown_sacks:
             print(f"- {k}: {v:,}")
+        if not show_all and len(sorted_sacks) > 25:
+            print(f"... ({len(sorted_sacks) - 25} more hidden; pass --all to show all)")
 
 
 def show_garden(d: dict, _flt):
@@ -371,12 +444,14 @@ def show_dailies(_d, flt):
     print(f"HOTM Comms: {summary['hotm_commissions']}/4 (ET)")
     print(f"HOTF Starlyn: {summary['hotf_starlyn_daily']}/3 (claims: {summary['hotf_starlyn_claims']})")
     print(f"Experiments (24h): Superpairs {summary['experiments_superpairs']}/1 | Addons: {summary['experiments_addon']}")
+    free_rift = int(summary.get("rift_free_charges", 0) or 0)
+    free_rift_part = f" ({free_rift} free)" if free_rift > 0 else ""
     rift_extra = (
         f" (last: {summary['last_rift_ago_str']} at {summary['last_rift_utc']})"
         if summary.get("last_rift_ago_str")
         else " (none recorded)"
     )
-    print(f"Rift Infusions: {summary['rift_infusions']} used today{rift_extra}")
+    print(f"Rift Infusions: {summary['rift_infusions']} used today{free_rift_part}{rift_extra}")
     fetchur = "DONE" if summary["fetchur_done"] else "Not done"
     puzzler = "DONE" if summary["puzzler_done"] else "Not done"
     print(f"Fetchur: {fetchur} (ET) | Puzzler: {puzzler} (24h)")
@@ -765,7 +840,10 @@ def show_briefing(_d, flt, *, exclude_topic: str | None = None, no_tip: bool = F
         f"HOTF Starlyn {summary['hotf_starlyn_daily']}/3 | "
         f"Exp (24h) {summary['experiments_superpairs']}/1 (+{summary['experiments_addon']} addon)"
     )
+    free_rift = int(summary.get("rift_free_charges", 0) or 0)
     rift_note = f"last {summary['last_rift_ago_str']}" if summary.get("last_rift_ago_str") else "none recorded"
+    if free_rift > 0:
+        rift_note = f"{free_rift} free, {rift_note}"
     print(
         f"NPCs & Rift: Fetchur {'DONE' if summary['fetchur_done'] else 'Todo'} (ET) | "
         f"Puzzler {'DONE' if summary['puzzler_done'] else 'Todo'} (24h) | "
@@ -882,6 +960,97 @@ def show_attributes(_d, flt, *, owned_only: bool = False):
     print(sb_shards.format_attributes_overview(res))
 
 
+def show_skills(d: dict, flt):
+    lv = d.get("leveling") or {}
+    vis = ((d.get("meta") or {}).get("api_visibility") or {})
+    sb_lvl = lv.get("sb_level", 0)
+    sb_xp = lv.get("sb_xp", 0)
+    skill_avg = lv.get("skill_avg", 0)
+    print(f"=== Skills | SB Level: {sb_lvl} ({fmt_num(sb_xp)} XP) | Skill Avg: {skill_avg} ===")
+    if vis.get("skills") is False:
+        print("Skills API is OFF — enable in SkyBlock Settings -> API Settings.")
+    skills = lv.get("skills") or {}
+    matched = [(k, v) for k, v in sorted(skills.items()) if match_filter(str(k), flt)]
+    if not matched:
+        print("  - None")
+        return
+    for name, info in matched:
+        if isinstance(info, dict):
+            lvl = info.get("level", 0)
+            xp = info.get("xp", 0)
+            print(f"  - {name}: Lv {lvl} ({fmt_num(xp)} XP)")
+        else:
+            print(f"  - {name}: Lv {info}")
+
+
+def _fmt_floor_key(floor_key: str) -> str:
+    s = str(floor_key).strip()
+    if s == "0":
+        return "Entrance"
+    if s.isdigit():
+        return f"F{s}"
+    if s.lower() == "total":
+        return "Total"
+    return s
+
+
+def _floor_sort_key(floor_key: str) -> tuple[int, int, str]:
+    s = str(floor_key).strip()
+    if s.isdigit():
+        return (0, int(s), s)
+    if s.lower() == "total":
+        return (2, 0, s)
+    return (1, 0, s)
+
+
+def show_dungeons(d: dict, flt):
+    c = d.get("combat") or {}
+    cata_lvl = c.get("catacombs_level", 0)
+    cata_xp = c.get("catacombs_xp", 0)
+    print(f"=== Dungeons | Catacombs Lv {cata_lvl} ({fmt_num(cata_xp)} XP) ===")
+    classes = c.get("classes") or {}
+    matched_classes = [(k, v) for k, v in sorted(classes.items()) if match_filter(str(k), flt)]
+    print(f"Classes ({len(matched_classes)}):")
+    if not matched_classes:
+        print("  - None")
+    else:
+        for cname, info in matched_classes:
+            if isinstance(info, dict):
+                print(f"  - {cname}: Lv {info.get('level', 0)} ({fmt_num(info.get('xp', 0))} XP)")
+            else:
+                print(f"  - {cname}: Lv {info}")
+    floors = c.get("floor_completions") or {}
+    matched_floors = [
+        (k, v)
+        for k, v in sorted(floors.items(), key=lambda kv: _floor_sort_key(kv[0]))
+        if match_filter(f"{k} {_fmt_floor_key(k)}", flt)
+    ]
+    print(f"Floor Completions ({len(matched_floors)}):")
+    if not matched_floors:
+        print("  - None")
+    else:
+        for fk, cnt in matched_floors:
+            print(f"  - {_fmt_floor_key(fk)}: {int(cnt or 0):,}")
+
+
+def show_slayers(d: dict, flt):
+    slayers = (d.get("combat") or {}).get("slayers") or {}
+    order = ("zombie", "spider", "wolf", "enderman", "blaze", "vampire")
+    ordered_keys = [k for k in order if k in slayers] + [k for k in sorted(slayers.keys()) if k not in order]
+    matched = [(k, slayers[k]) for k in ordered_keys if match_filter(str(k), flt)]
+    print(f"=== Slayers ({len(matched)}) ===")
+    if not matched:
+        print("  - None")
+        return
+    for sname, info in matched:
+        if isinstance(info, dict):
+            lvl = int(info.get("level", 0) or 0)
+            xp = int(info.get("xp", 0) or 0)
+            print(f"  - {sname}: Lv {lvl} ({xp:,} XP)")
+        else:
+            print(f"  - {sname}: Lv {info}")
+
+
 HANDLERS = {
     "hotm": show_hotm,
     "hotf": show_hotf,
@@ -895,6 +1064,9 @@ HANDLERS = {
     "minions": show_minions,
     "collections": show_collections,
     "pets": show_pets,
+    "skills": show_skills,
+    "dungeons": show_dungeons,
+    "slayers": show_slayers,
     "dailies": show_dailies,
     "history": show_history,
     "local": show_local,
@@ -912,6 +1084,7 @@ def main(argv: list[str] | None = None):
     parser.add_argument("--exclude-topic", help="Comma-separated tip topic(s) to exclude in briefing")
     parser.add_argument("--no-tip", action="store_true", help="Omit off-topic tip in briefing")
     parser.add_argument("--owned-only", action="store_true", help="Show only owned or syphoned attribute shards (for attributes)")
+    parser.add_argument("--all", dest="show_all", action="store_true", help="Show all items without truncation (e.g. all sacks in chests)")
     args = parser.parse_args(argv)
     if args.section in LOCAL_HANDLERS:
         if args.section == "history":
@@ -924,6 +1097,9 @@ def main(argv: list[str] | None = None):
             HANDLERS[args.section](None, args.filter)
         return
     detail = load_detail()
+    if args.section == "chests":
+        show_chests(detail, args.filter, show_all=args.show_all)
+        return
     HANDLERS[args.section](detail, args.filter)
 
 

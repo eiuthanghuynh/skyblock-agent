@@ -419,6 +419,8 @@ def format_status(
     total_events = int(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0])
     summary = sb_ledger.get_daily_summary(conn, profile_name, now_utc=now_utc)
 
+    free_rift = int(summary.get("rift_free_charges", 0) or 0)
+    free_rift_part = f" ({free_rift} free)" if free_rift > 0 else ""
     et_day = summary.get("et_day")
     et_reset = summary.get("et_reset_in_str")
     et_part = f" | ET {et_day}, reset in {et_reset}" if (et_day and et_reset) else ""
@@ -431,7 +433,7 @@ def format_status(
             f"HOTM Comms {summary['hotm_commissions']}/4 (ET) | "
             f"HOTF Starlyn {summary['hotf_starlyn_daily']}/3 | "
             f"Experiments (24h) {summary['experiments_superpairs']}/1 | "
-            f"Rift Infusions {summary['rift_infusions']} used"
+            f"Rift Infusions {summary['rift_infusions']} used{free_rift_part}"
         ),
     ]
     return "\n".join(lines)
