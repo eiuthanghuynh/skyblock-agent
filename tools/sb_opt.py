@@ -23,6 +23,7 @@ from sb_constants import (  # noqa: E402
     HUNTING_REQ_BY_RARITY,
     IGNORED_ADMIN_ACCESSORIES,
     LEGACY_GENERATOR_TYPES,
+    MINION_UNLOCK_INFO,
     MP_BY_RARITY,
 )
 import sb_ledger  # noqa: E402
@@ -1170,6 +1171,339 @@ def _minion_base_type(minion_key: str) -> str:
     return key[:-10] if key.endswith("_GENERATOR") else key
 
 
+_MINION_ID_RE = re.compile(r"^([A-Z0-9_]+)_GENERATOR_(\d+)$")
+_MINION_NAME_TIER_RE = re.compile(
+    r"^(.+?)(?:\s+Minion)?\s+(\d+|[IVXLCDM]+)$", re.IGNORECASE
+)
+_MINION_LABEL_SUFFIX_RE = re.compile(r"\s+[IVXLCDM]+$|\s+\d+$", re.IGNORECASE)
+_ROMAN_VALS = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
+_MINION_NAME_ALIASES: dict[str, str] = {
+    "cocoa beans": "COCOA",
+    "cave spider": "CAVESPIDER",
+    "nether wart": "NETHER_WARTS",
+    "nether warts": "NETHER_WARTS",
+}
+
+
+def _roman_to_int(token: str) -> int:
+    s = str(token or "").strip().upper()
+    if not s or any(ch not in _ROMAN_VALS for ch in s):
+        return 0
+    total = 0
+    prev = 0
+    for ch in reversed(s):
+        val = _ROMAN_VALS[ch]
+        if val < prev:
+            total -= val
+        else:
+            total += val
+            prev = val
+    return total
+
+
+def _fmt_coord_num(val: object) -> str:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return str(val)
+    if num.is_integer():
+        return str(int(num))
+    return f"{num:g}"
+
+
+def _format_xyz(pos: object) -> str | None:
+    if isinstance(pos, (list, tuple)) and len(pos) == 3:
+        return f"[{_fmt_coord_num(pos[0])}, {_fmt_coord_num(pos[1])}, {_fmt_coord_num(pos[2])}]"
+    if isinstance(pos, str) and ":" in pos:
+        parts = [p.strip() for p in pos.split(":")]
+        if len(parts) == 3:
+            return f"[{_fmt_coord_num(parts[0])}, {_fmt_coord_num(parts[1])}, {_fmt_coord_num(parts[2])}]"
+    return None
+
+
+def _fmt_coins_zero(val: float | None) -> str:
+    if val is not None and abs(float(val)) < 1e-9:
+        return "0"
+    return sb_prices.fmt_coins(val)
+
+
+def _strip_minion_tier_suffix(name: str) -> str:
+    return _MINION_LABEL_SUFFIX_RE.sub("", str(name or "").strip()).strip()
+
+
+def _build_owned_material_pool(
+    detail: dict,
+    island_chests: list[dict] | None = None,
+) -> dict[str, int]:
+    """Aggregate owned material counts across gear containers, sacks, and island chests."""
+    pool: dict[str, int] = {}
+
+    def _add(item_id: object, qty_raw: object) -> None:
+        if not item_id:
+            return
+        norm_id = str(item_id).strip().upper()
+        if not norm_id:
+            return
+        try:
+            qty = 1 if qty_raw is None else int(qty_raw)
+        except (TypeError, ValueError):
+            qty = 0
+        if qty > 0:
+            pool[norm_id] = pool.get(norm_id, 0) + qty
+
+    gear = (detail or {}).get("gear") if isinstance(detail, dict) else {}
+    if isinstance(gear, dict):
+        for container in ("inventory", "ender_chest", "personal_vault"):
+            items = gear.get(container)
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, dict):
+                        _add(item.get("id"), item.get("count"))
+
+        backpacks = gear.get("backpacks")
+        if isinstance(backpacks, dict):
+            for bp_items in backpacks.values():
+                if isinstance(bp_items, list):
+                    for item in bp_items:
+                        if isinstance(item, dict):
+                            _add(item.get("id"), item.get("count"))
+        elif isinstance(backpacks, list):
+            for item in backpacks:
+                if isinstance(item, dict):
+                    _add(item.get("id"), item.get("count"))
+
+        sacks = gear.get("sacks")
+        if isinstance(sacks, dict):
+            for item_id, qty in sacks.items():
+                _add(item_id, qty)
+        elif isinstance(sacks, list):
+            for item in sacks:
+                if isinstance(item, dict):
+                    _add(item.get("id"), item.get("count"))
+
+    if isinstance(island_chests, list):
+        for item in island_chests:
+            if isinstance(item, dict):
+                _add(item.get("id"), item.get("count"))
+
+    return pool
+
+
+def _lookup_collection_tier(raw_colls: dict, coll_key: str) -> int:
+    """Resolve collection tier from profile_detail['collections'] or nested by_id/items."""
+    containers: list[dict] = [raw_colls]
+    for sub_key in ("by_id", "items"):
+        sub = raw_colls.get(sub_key)
+        if isinstance(sub, dict):
+            containers.append(sub)
+
+    target_upper = str(coll_key).strip().upper()
+    for container in containers:
+        entry = container.get(coll_key)
+        if entry is None:
+            for k, v in container.items():
+                if str(k).strip().upper() == target_upper:
+                    entry = v
+                    break
+        if entry is None:
+            continue
+        if isinstance(entry, dict):
+            return int(entry.get("tier") or 0)
+        if isinstance(entry, (int, float)):
+            return int(entry)
+    return 0
+
+
+def _minion_unlock_status(
+    base_type: str,
+    current_tier: int,
+    detail: dict,
+) -> tuple[bool, str]:
+    """Return (unlocked, unlock_status) for a minion base type."""
+    if current_tier > 0:
+        return (True, "OK")
+
+    info = MINION_UNLOCK_INFO.get(base_type)
+    if not isinstance(info, dict):
+        return (True, "OK")
+
+    kind = str(info.get("kind") or "")
+    label = str(info.get("label") or base_type)
+    where = str(info.get("where") or "")
+    need_tier = int(info.get("tier") or 1)
+    key = str(info.get("key") or "")
+
+    if kind == "collection":
+        meta = (detail or {}).get("meta") if isinstance(detail, dict) else {}
+        vis = meta.get("api_visibility") if isinstance(meta, dict) else {}
+        raw_colls = (detail or {}).get("collections") if isinstance(detail, dict) else None
+        if (isinstance(vis, dict) and vis.get("collections") is False) or not isinstance(
+            raw_colls, dict
+        ):
+            return (True, "Unknown (API off)")
+        have_tier = _lookup_collection_tier(raw_colls, key)
+        if have_tier < need_tier:
+            msg = f"Need {label} ({where})" if where else f"Need {label}"
+            return (False, msg)
+        crimson = (detail or {}).get("crimson") if isinstance(detail, dict) else None
+        if isinstance(crimson, dict):
+            if base_type == "MYCELIUM" and int(crimson.get("mage_rep") or 0) < 500:
+                return (False, "Need 500 Mage Rep (Crimson Isle)")
+            if base_type == "RED_SAND" and int(crimson.get("barbarian_rep") or 0) < 500:
+                return (False, "Need 500 Barbarian Rep (Crimson Isle)")
+        return (True, "OK")
+
+    if kind == "slayer":
+        have_lvl = _player_slayer_level(detail, key)
+        if have_lvl < need_tier:
+            return (False, f"Need {label}")
+        return (True, "OK")
+
+    msg = f"Need {label} ({where})" if (where and where != label) else f"Need {label}"
+    return (False, msg)
+
+
+def _locate_owned_minions(
+    detail: dict,
+    catalog: dict,
+    island_chests: list[dict] | None = None,
+    placed_minions: list[dict] | None = None,
+) -> dict[str, str]:
+    """Find highest-tier owned or placed minion location per base minion_type."""
+    name_to_base: dict[str, str] = dict(_MINION_NAME_ALIASES)
+    display_by_base: dict[str, str] = {}
+    minions_cat = (catalog or {}).get("minions") or {}
+    for cat_key, tiers_map in minions_cat.items():
+        base = _minion_base_type(cat_key)
+        if isinstance(tiers_map, dict) and tiers_map:
+            sample = next(iter(tiers_map.values()))
+            if isinstance(sample, dict) and sample.get("name"):
+                stripped = _strip_minion_tier_suffix(str(sample["name"]))
+                short = re.sub(r"\s+Minion$", "", stripped, flags=re.IGNORECASE).strip()
+                if short:
+                    name_to_base.setdefault(short.lower(), base)
+                    display_by_base.setdefault(base, short)
+
+    def _disp(base: str) -> str:
+        return display_by_base.get(base) or base.replace("_", " ").title()
+
+    best: dict[str, tuple[int, int, str]] = {}
+
+    def _record(base: str, tier: int, priority: int, loc_str: str) -> None:
+        if not base or tier <= 0:
+            return
+        cur = best.get(base)
+        if cur is None or (tier, priority) > (cur[0], cur[1]):
+            label = f"{_disp(base)} {_int_to_roman(tier)} @ {loc_str}"
+            best[base] = (tier, priority, label)
+
+    if isinstance(placed_minions, list):
+        for entry in placed_minions:
+            if not isinstance(entry, dict):
+                continue
+            raw_name = str(entry.get("name") or "").strip()
+            m = _MINION_NAME_TIER_RE.match(raw_name)
+            if not m:
+                continue
+            prefix = m.group(1).strip().lower()
+            tier_tok = m.group(2).strip()
+            tier = int(tier_tok) if tier_tok.isdigit() else _roman_to_int(tier_tok)
+            base = name_to_base.get(prefix) or prefix.upper().replace(" ", "_")
+            xyz = _format_xyz(entry.get("pos"))
+            loc = f"Placed {xyz}" if xyz else "Placed"
+            _record(base, tier, 2, loc)
+
+    if isinstance(island_chests, list):
+        for item in island_chests:
+            if not isinstance(item, dict):
+                continue
+            m = _MINION_ID_RE.match(str(item.get("id") or "").strip().upper())
+            if not m:
+                continue
+            base = _minion_base_type(m.group(1))
+            tier = int(m.group(2))
+            xyz = _format_xyz(item.get("pos"))
+            loc = f"Island Chest {xyz}" if xyz else "Island Chest"
+            _record(base, tier, 1, loc)
+
+    gear = (detail or {}).get("gear") if isinstance(detail, dict) else {}
+    if isinstance(gear, dict):
+        container_labels = (
+            ("inventory", "Inventory"),
+            ("ender_chest", "Ender Chest"),
+            ("personal_vault", "Personal Vault"),
+        )
+        for key, label in container_labels:
+            items = gear.get(key)
+            if isinstance(items, list):
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    m = _MINION_ID_RE.match(str(item.get("id") or "").strip().upper())
+                    if m:
+                        _record(_minion_base_type(m.group(1)), int(m.group(2)), 0, label)
+
+        backpacks = gear.get("backpacks")
+        if isinstance(backpacks, dict):
+            for bp_slot, bp_items in backpacks.items():
+                if not isinstance(bp_items, list):
+                    continue
+                bp_label = (
+                    f"Backpack {int(bp_slot) + 1}"
+                    if str(bp_slot).isdigit()
+                    else f"Backpack {bp_slot}"
+                )
+                for item in bp_items:
+                    if not isinstance(item, dict):
+                        continue
+                    m = _MINION_ID_RE.match(str(item.get("id") or "").strip().upper())
+                    if m:
+                        _record(_minion_base_type(m.group(1)), int(m.group(2)), 0, bp_label)
+
+    return {base: info[2] for base, info in best.items()}
+
+
+def _build_grouped_minion_chains(displayed: list[dict]) -> list[dict]:
+    """Group displayed minion steps by minion_type preserving earliest rank order."""
+    order: list[str] = []
+    groups: dict[str, list[dict]] = {}
+    for cand in displayed:
+        mtype = str(cand["minion_type"])
+        if mtype not in groups:
+            order.append(mtype)
+            groups[mtype] = []
+        groups[mtype].append(cand)
+
+    chains: list[dict] = []
+    for mtype in order:
+        grp = groups[mtype]
+        first = grp[0]
+        cur_tier = int(first.get("current_tier") or 0)
+        tiers = [int(c["tier"]) for c in grp]
+        action = "Craft" if cur_tier == 0 else "Upgrade"
+        from_tier = tiers[0] if cur_tier == 0 else cur_tier
+        to_tier = tiers[-1]
+        chains.append(
+            {
+                "minion_type": mtype,
+                "label": _strip_minion_tier_suffix(str(first.get("name") or mtype)),
+                "action": action,
+                "current_tier": cur_tier,
+                "from_tier": from_tier,
+                "to_tier": to_tier,
+                "steps_count": len(grp),
+                "total_value": sum(float(c["step_cost"]) for c in grp),
+                "total_net_buy": sum(float(c["net_buy_cost"]) for c in grp),
+                "unlock_status": str(first.get("unlock_status") or "OK"),
+                "unlocked": bool(first.get("unlocked", True)),
+                "owned_location": first.get("owned_location"),
+                "in_next_slot": any(bool(c.get("in_next_slot")) for c in grp),
+                "tiers": tiers,
+            }
+        )
+    return chains
+
+
 def compute_cheapest_minions(
     detail: dict,
     catalog: dict,
@@ -1177,6 +1511,8 @@ def compute_cheapest_minions(
     *,
     buy_mode: str = "instant",
     top: int | None = None,
+    island_chests: list[dict] | None = None,
+    placed_minions: list[dict] | None = None,
 ) -> dict:
     """Rank next uncrafted minion tiers globally by marginal step cost while respecting prerequisites."""
     minions_info = detail.get("minions") or {}
@@ -1191,6 +1527,10 @@ def compute_cheapest_minions(
         if tier_val > by_type_norm.get(base, 0):
             by_type_norm[base] = tier_val
 
+    owned_locations = _locate_owned_minions(
+        detail, catalog, island_chests=island_chests, placed_minions=placed_minions
+    )
+
     minions_catalog = (catalog or {}).get("minions") or {}
     chains: list[list[dict]] = []
     for cat_key in sorted(minions_catalog):
@@ -1201,6 +1541,8 @@ def compute_cheapest_minions(
             continue
         base_type = _minion_base_type(cat_key)
         current_max = by_type_norm.get(base_type, 0)
+        unlocked, unlock_status = _minion_unlock_status(base_type, current_max, detail)
+        owned_loc = owned_locations.get(base_type)
         prev_tier = current_max
         cum_cost = 0.0
         chain: list[dict] = []
@@ -1232,6 +1574,9 @@ def compute_cheapest_minions(
                     "cumulative_cost": cum_cost,
                     "inputs": inputs,
                     "in_next_slot": False,
+                    "unlocked": unlocked,
+                    "unlock_status": unlock_status,
+                    "owned_location": owned_loc,
                 }
             )
             prev_tier = tier
@@ -1260,6 +1605,32 @@ def compute_cheapest_minions(
                 (nxt["step_cost"], nxt["minion_type"], nxt["tier"], chain_idx, nxt_pos),
             )
 
+    # Deduct shared owned materials sequentially in ranked opportunity-cost order
+    working_pool = _build_owned_material_pool(detail, island_chests=island_chests)
+    for cand in ranked:
+        owned_used: dict[str, int] = {}
+        missing_inputs: list[tuple[str, int]] = []
+        for item_id, qty in cand["inputs"]:
+            need = max(0, int(qty))
+            norm_id = str(item_id).strip().upper()
+            avail = working_pool.get(norm_id, 0)
+            take = min(avail, need)
+            if take > 0:
+                working_pool[norm_id] = avail - take
+                owned_used[norm_id] = owned_used.get(norm_id, 0) + take
+            rem = need - take
+            if rem > 0:
+                missing_inputs.append((item_id, rem))
+
+        if not missing_inputs:
+            net_buy_cost: float = 0.0
+        else:
+            priced_missing = _price_inputs(missing_inputs, prices, buy_mode)
+            net_buy_cost = float(priced_missing) if priced_missing is not None else float(cand["step_cost"])
+        cand["owned_used"] = owned_used
+        cand["missing_inputs"] = missing_inputs
+        cand["net_buy_cost"] = net_buy_cost
+
     slot_craftable_count = min(to_next_slot, len(ranked)) if to_next_slot > 0 else 0
     for idx in range(slot_craftable_count):
         ranked[idx]["in_next_slot"] = True
@@ -1267,12 +1638,16 @@ def compute_cheapest_minions(
 
     if to_next_slot <= 0:
         slot_total_cost: float | None = 0.0
+        slot_net_buy_cost: float | None = 0.0
     elif slot_craftable_count == 0:
         slot_total_cost = None
+        slot_net_buy_cost = None
     else:
         slot_total_cost = sum(c["step_cost"] for c in slot_picks)
+        slot_net_buy_cost = sum(c["net_buy_cost"] for c in slot_picks)
 
     displayed = ranked[:top] if top is not None and top > 0 else ranked
+    grouped_chains = _build_grouped_minion_chains(displayed)
 
     catalog_empty = not bool(minions_catalog)
     diagnostic: str | None = None
@@ -1289,8 +1664,10 @@ def compute_cheapest_minions(
         "to_next_slot": to_next_slot,
         "slot_craftable_count": slot_craftable_count,
         "slot_total_cost": slot_total_cost,
+        "slot_net_buy_cost": slot_net_buy_cost,
         "slot_picks": slot_picks,
         "candidates": displayed,
+        "grouped_chains": grouped_chains,
         "total_candidates": len(ranked),
         "buy_mode": buy_mode,
         "top": top,
@@ -1300,8 +1677,18 @@ def compute_cheapest_minions(
     }
 
 
-def format_cheapest_minions(result: dict) -> str:
-    """Format compute_cheapest_minions output as a scannable CLI report."""
+def _format_chain_range(chain: dict) -> str:
+    action = chain["action"]
+    from_r = _int_to_roman(int(chain["from_tier"]))
+    to_r = _int_to_roman(int(chain["to_tier"]))
+    steps = int(chain["steps_count"])
+    if action == "Craft" and int(chain["from_tier"]) == int(chain["to_tier"]):
+        return f"Craft {from_r} (+{steps})"
+    return f"{action} {from_r} -> {to_r} (+{steps})"
+
+
+def format_cheapest_minions(result: dict, *, flat: bool = False) -> str:
+    """Format compute_cheapest_minions output as compact grouped chains (default) or flat per-tier table."""
     next_slot_at = result.get("next_slot_at")
     to_next = int(result.get("to_next_slot") or 0)
     slot_label = (
@@ -1324,29 +1711,60 @@ def format_cheapest_minions(result: dict) -> str:
     if to_next > 0:
         covered = result.get("slot_craftable_count", 0)
         total_cost = sb_prices.fmt_coins(result.get("slot_total_cost"))
+        net_buy = _fmt_coins_zero(result.get("slot_net_buy_cost"))
         suffix = f" ({covered}/{to_next} craftable)" if covered < to_next else ""
-        lines.append(f"Total cost for next {to_next} crafts{suffix}: {total_cost}")
+        lines.append(
+            f"Total cost for next {to_next} crafts{suffix}: Value {total_cost} | Need Buy {net_buy}"
+        )
 
     cands = result.get("candidates") or []
-    lines.append(f"Ranked Minion Tiers ({len(cands)} shown of {result.get('total_candidates', len(cands))}):")
+    total_cands = result.get("total_candidates", len(cands))
+    if not flat:
+        chains = result.get("grouped_chains") or _build_grouped_minion_chains(cands)
+        lines.append(
+            f"Grouped Minion Chains ({len(chains)} chains across {len(cands)} of {total_cands} tiers, *=in next slot):"
+        )
+        label_w = max((len(str(c["label"])) for c in chains), default=15)
+        action_strs = [_format_chain_range(c) for c in chains]
+        act_w = max((len(s) for s in action_strs), default=16)
+        for chain, act_s in zip(chains, action_strs):
+            mark = "*" if chain.get("in_next_slot") else " "
+            val_s = sb_prices.fmt_coins(chain.get("total_value"))
+            buy_s = _fmt_coins_zero(chain.get("total_net_buy"))
+            unlock_s = str(chain.get("unlock_status") or "OK")
+            have_s = str(chain.get("owned_location") or "-")
+            lines.append(
+                f"  {mark} {chain['label']:<{label_w}} | {act_s:<{act_w}} | "
+                f"Value: {val_s:<7} | Need Buy: {buy_s:<7} | Unlock: {unlock_s} | Have: {have_s}"
+            )
+        if total_cands > len(cands):
+            lines.append(
+                f"  ... ({total_cands - len(cands)} more tiers; use --top {total_cands} to view all)"
+            )
+        return "\n".join(lines)
+
+    lines.append(f"Ranked Minion Tiers ({len(cands)} shown of {total_cands}):")
     lines.append(
-        f"  {'Minion':<24} {'Tier':>4} {'Step Cost':>11} {'Cum Cost':>11} {'Slot':>5}  Materials"
+        f"  {'Minion':<24} {'Tier':>4} {'Step Cost':>10} {'Need Buy':>10} {'Cum Cost':>10} {'Slot':>4}  {'Unlock':<30}  Materials"
     )
     for cand in cands:
         mats = ", ".join(f"{qty}x {item_id}" for item_id, qty in cand["inputs"])
-        if len(mats) > 48:
-            mats = mats[:45] + "..."
+        if len(mats) > 40:
+            mats = mats[:37] + "..."
         slot_mark = "*" if cand.get("in_next_slot") else ""
         name = cand["name"]
         if len(name) > 24:
             name = name[:21] + "..."
+        unlock_s = str(cand.get("unlock_status") or "OK")
+        if len(unlock_s) > 30:
+            unlock_s = unlock_s[:27] + "..."
         lines.append(
             f"  {name:<24} {cand['tier']:>4} "
-            f"{sb_prices.fmt_coins(cand['step_cost']):>11} "
-            f"{sb_prices.fmt_coins(cand['cumulative_cost']):>11} "
-            f"{slot_mark:>5}  {mats}"
+            f"{sb_prices.fmt_coins(cand['step_cost']):>10} "
+            f"{_fmt_coins_zero(cand.get('net_buy_cost')):>10} "
+            f"{sb_prices.fmt_coins(cand['cumulative_cost']):>10} "
+            f"{slot_mark:>4}  {unlock_s:<30}  {mats}"
         )
-    total_cands = result.get("total_candidates", len(cands))
     if total_cands > len(cands):
         lines.append(
             f"  ... ({total_cands - len(cands)} more; use --top {total_cands} to view all)"
@@ -2508,6 +2926,11 @@ def _build_parser() -> argparse.ArgumentParser:
         default="instant",
         help="Bazaar buy pricing mode (default instant)",
     )
+    p_min.add_argument(
+        "--flat",
+        action="store_true",
+        help="Show per-tier flat table instead of compact grouped chains",
+    )
 
     p_forge = sub.add_parser(
         "forge-profit",
@@ -3088,14 +3511,27 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "cheapest-minions":
         catalog = sb_prices.load_recipe_catalog(instance_dir, refresh=refresh)
+        placed_minions: list[dict] = []
+        if instance_dir is not None:
+            uuid, profile_name = _extract_identity(detail, cfg)
+            if uuid and profile_name:
+                try:
+                    sh_snap = mc_local.read_skyhanni_snapshot(
+                        instance_dir, uuid, profile_name
+                    )
+                    placed_minions = list(sh_snap.get("placed_minions") or [])
+                except Exception:
+                    placed_minions = []
         res = compute_cheapest_minions(
             detail,
             catalog,
             prices,
             buy_mode=args.buy_mode,
             top=args.top,
+            island_chests=island_chests,
+            placed_minions=placed_minions,
         )
-        print(format_cheapest_minions(res))
+        print(format_cheapest_minions(res, flat=args.flat))
         return 0
 
     if args.command == "forge-profit":

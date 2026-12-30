@@ -19,10 +19,10 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
    - If it exits with HTTP 401/403 (expired 72h Development Key), ask the user to generate a fresh key at `https://developer.hypixel.net/dashboard` and run `python tools/sb_sync.py --set-key <KEY>` in their terminal. For offline daily/mod checks without overwriting `state.md`, use `python tools/sb_sync.py --local-only`.
 3. For deep inspection, run ONLY the section needed:
    ```bash
-   python tools/sb_inspect.py <skills|dungeons|slayers|hotm|hotf|gear|accessories|attributes|museum|chests|garden|rift|crimson|minions|collections|pets|dailies|history|local|island-chests|briefing> [--filter <kw>] [--days N] [--exclude-topic <topics>] [--no-tip] [--owned-only] [--all]
+   python tools/sb_inspect.py <skills|dungeons|slayers|hotm|hotf|gear|accessories|attributes|bestiary|essence|fairy-souls|museum|chests|garden|rift|crimson|minions|collections|pets|dailies|history|local|island-chests|briefing> [--filter <kw>] [--days N] [--exclude-topic <topics>] [--no-tip] [--owned-only] [--all]
    ```
    - **Quick Offline-Live Session Check-In:** `python tools/sb_inspect.py briefing [--exclude-topic <topic>] [--no-tip]` backfills logs and prints today's ET/UTC/24h dailies + reset countdowns, local Election Mayor/Minister, Cookie/GodPot timers, offline Forge slots, Croesus `<72h` (separate Dungeon & Kuudra queues), MarketGuard pending orders/profit, and 1 off-topic tip (omitted with `--no-tip`).
-   - **Offline-live sections** (`briefing`, `dailies`, `history`, `local`, `island-chests`, `attributes`) read `data/ledger.db` and Minecraft mod JSONs directly without requiring `profile_detail.json` or an API key (`attributes [--filter <kw>] [--owned-only]` inspects live Hunting Box `syphoned` levels and `owned` shard counts from read-only `SkyBlockAPI`).
+   - **Offline-live sections** (`briefing`, `dailies`, `history`, `local`, `island-chests`, `attributes`, `fairy-souls`) read `data/ledger.db` and Minecraft mod JSONs directly without requiring `profile_detail.json` or an API key (`attributes [--filter <kw>] [--owned-only]` inspects live Hunting Box `syphoned` levels and `owned` shard counts from read-only `SkyBlockAPI`; `fairy-souls [--filter <island>]` shows per-island counts, SkyHanni Fast Fairy Souls status, mod auto-pathfind commands, and the 18 non-coordinate souls). Pass `--all` on `chests`, `bestiary`, or `essence` to inspect untruncated rows.
    - **API-backed `rift` section:** `python tools/sb_inspect.py rift [--filter <kw>]` inspects Secured Timecharms, Montezuma Cats, Zone Progress, and Rift Inventory/Armor/Equipment/Enderchest (automatically merging non-transferrable Rift accessories observed by Skyblocker `collected_accessories.json` and API `rift.accessories` into `Rift Inventory`).
    - **Background Watcher:** `python tools/sb_watch.py <status|run|stop|install-task|uninstall-task>` manages the read-only log watcher and optional Windows Task Scheduler logon task.
 
@@ -35,7 +35,7 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
 ## Step 2: Verify Live World, Pet/Item Perks, Patch History & Run Optimizers
 - **Zero-Assumption Mechanic Gate:** NEVER assert from memory that any SkyBlock feature, bag, UI, or game mechanic *"does not exist"* or still follows a legacy pre-2026 rule — ALWAYS verify via `sb_lookup.py wiki` / `history` or web search (`2026`) before making any negative or system-level claim.
 - **2026 Patch `0.26–0.28` Quick Guardrails:** Dungeonbreaker replaced Stonk (`0.23.5`); `0.26` direct enchant removal in Hex/Table & `0.26.1` **Bookshelf Power removed** + **Healing Revamp / `Drain`→`Vitality`** (`Life Steal` + `Drain` no longer mutually exclusive since Dec 14, 2026 — only `Mana Steal` conflicts); Accessory Power renamed in `0.26.1` & `SPECIAL`/`VERY_SPECIAL` = 0 AP in `0.27.3`; skill-specific Personal Compactors moved into Sacks via `/compactor`, Magic Find capped at 500, and `Divine Gift` moved to consumable in `0.27.3`; **`Copper`→`Brass` (`0.28`)**, **`Pet Luck`→`Pet Growth` (`0.28`)**, **`Clover Helmet` disabled/split (`0.28`)**, Maddox Batphone → Zombie Slayer 3 & Mining Remastered / Sven T5 (`0.28`); **ET midnight reset for Comms/Fetchur & 24h charge/cooldown for Experiments/Puzzler**.
-- Mayor/Election: `python tools/sb_lookup.py mayor`
+- Mayor/Election & Calendar: `python tools/sb_lookup.py mayor` | `python tools/sb_lookup.py calendar [--hours 24] [--all-yearly]`
 - Pets (exact current NEU perks/stats with Patch `0.28` Wiki overrides/fallbacks + optional Official Live AH Lvl 1 / Max Lvl BINs):
   `python tools/sb_lookup.py pet "<name>" [--rarity LEGENDARY] [--level 100] [--price] [--refresh]`
 - Patch Rework/Nerf Check:
@@ -50,10 +50,12 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
     `python tools/sb_opt.py missing-mp [--budget 10M] [--buy-mode instant|order] [--include-locked] [--include-unavailable] [--include-soulbound]`
   - Museum donations in storage/wardrobes/chests (live AH first, `[est]` fallback):
     `python tools/sb_opt.py donatable-museum [--max-value 2M] [--show-partial] [--include-equipped]`
-  - Next minion slot crafts (excludes legacy Fishing Minion, includes NPC Tier XII):
-    `python tools/sb_opt.py cheapest-minions [--top 15] [--buy-mode instant|order]`
+  - Next minion slot crafts (compact grouped chains with net buy cost after deducting shared owned mats, Collection/Slayer unlock status, & owned/placed `[x, y, z]` location; pass `--flat` for per-tier table; excludes legacy Fishing Minion):
+    `python tools/sb_opt.py cheapest-minions [--top 15] [--buy-mode instant|order] [--flat]`
   - Forge coins/hr (Quick Forge, tiered AH/BZ tax, & live AH liquidity-aware):
     `python tools/sb_opt.py forge-profit [--sell-mode offer|instant] [--max-hours 0] [--all-tiers] [--min-listings 1]`
+  - Bits Shop coins-per-bit ROI (Fame Rank multiplier + Booster Cookie break-even):
+    `python tools/sb_opt.py bits-roi [--top 15] [--fame-rank <RANK>] [--buy-mode instant|order] [--sell-mode offer|instant] [--include-all]`
   - Rift Timecharms, deterministic `[x]`/`[~]`/`[ ]`/`[?]` `/riftguide` progress, live-cached Official Wiki 52 Enigma Soul obtain guides, `Unresolved API souls` delta, & SkyHanni `/shnav` copy-ready blocks:
     `python tools/sb_opt.py rift-checklist [--area <name>] [--guides] [--show-found]`
   - Persistent SQLite override in `data/ledger.db` for `[?]` `/riftguide` tasks or pre-mod Enigma Souls (auto-superseded when API/mod proves done):
@@ -83,6 +85,7 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
      4. **Rift Time threshold & safe exit point**
      5. **What to do next with remaining time**
 - **Rift Emergency Mode:** When the user signals they are currently inside The Rift / stuck mid-run, skip the 5-section Runbook, preamble, and off-topic tip footer — answer immediately in **3–5 crisp lines** (immediate action + hazard counterplay + copy-ready `/shnav` command).
+- **Fairy Souls Mod-First Gate:** Before advising Fairy Soul sweeps, run `python tools/sb_inspect.py fairy-souls` and recommend mod auto-pathfinding first (SkyHanni Fast Fairy Souls via `/sh -> Misc -> Fast Fairy Souls` / `/shsoulsreloadpath`, `/sbmenu -> Quest Log -> Fairy Souls Guide` sync, and Skyblocker Fairy Souls Helper) instead of hand-listing 270+ coordinate blocks; include the 18 non-coordinate/special souls and only emit `/shnav` blocks for specific targeted coordinates.
 - **Copy-Ready In-Game Navigation Gate (SkyHanni `/shnav`):** Whenever advising ANY destination coordinates (Rift Runbooks, Emergency Mode, Enigma/Fairy Souls, multi-NPC shops, races, or zone waypoints), NEVER give bare prose `(x, y, z)` alone without a 1-click-copy fenced code block:
   - **Single destination (1 coord):** Standalone 1-line fenced code block containing ONLY `/shnav coords <x> <y> <z>` (spaces only, no commas/parens/comments).
   - **Multiple destinations (2+ coords on the same island):** Put the numbered step legend *outside* the block, emit a standalone fenced code block containing **ONLY pure `x:y:z` lines** (one per line, no labels/commas — required by SkyHanni `/shnavclipboard`), and specify **`/shnavclipboard ordered`** (sequence matters) or **`/shnavclipboard optimized`** (order-free sweep) right beneath it. Split blocks across different islands (all Rift zones share one island).

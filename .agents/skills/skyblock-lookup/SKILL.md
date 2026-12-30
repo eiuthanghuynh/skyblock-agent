@@ -11,6 +11,7 @@ Always verify facts in this priority order to stay accurate and token-efficient:
 
 1. **Live Economy & World State (Official Hypixel Public API v2):**
    - Current Mayor, Minister & election: `python tools/sb_lookup.py mayor`
+   - Live SkyBlock epoch calendar & upcoming events: `python tools/sb_lookup.py calendar [--hours 24] [--all-yearly]`
    - Live Bazaar prices: `python tools/sb_lookup.py bazaar <keyword> [--limit N]`
    - Official Live AH BIN supply & prices (5-min cached `ah_live.json`): `python tools/sb_lookup.py ah <item_id> [--refresh]`
 

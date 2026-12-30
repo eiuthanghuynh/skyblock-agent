@@ -1829,6 +1829,310 @@ class TestCheapestMinions(unittest.TestCase):
                  mock.patch("sys.stdout"):
                 self.assertEqual(sb_opt.main(["cheapest-minions", "--top", "5"]), 0)
 
+    def test_opportunity_cost_ordering_and_shared_owned_mats_deducted_once(self):
+        catalog = {
+            "source": "neurepo",
+            "forge": [],
+            "minions": {
+                "COAL_GENERATOR": {
+                    1: {
+                        "id": "COAL_GENERATOR_1",
+                        "name": "Coal Minion I",
+                        "tier": 1,
+                        "inputs": [("COAL", 80)],
+                        "requires_prev": None,
+                    },
+                    2: {
+                        "id": "COAL_GENERATOR_2",
+                        "name": "Coal Minion II",
+                        "tier": 2,
+                        "inputs": [("COAL", 160)],
+                        "requires_prev": "COAL_GENERATOR_1",
+                    },
+                },
+                "REDSTONE_GENERATOR": {
+                    1: {
+                        "id": "REDSTONE_GENERATOR_1",
+                        "name": "Redstone Minion I",
+                        "tier": 1,
+                        "inputs": [("REDSTONE", 80)],
+                        "requires_prev": None,
+                    }
+                },
+            },
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                # COAL T1 = 800, REDSTONE T1 = 2,400, COAL T2 = 1,600
+                "COAL": {"quick_status": {"buyPrice": 10.0, "sellPrice": 9.0}},
+                "REDSTONE": {"quick_status": {"buyPrice": 30.0, "sellPrice": 28.0}},
+            }
+        )
+        # Player owns all 80 REDSTONE (so Redstone Need Buy = 0!) and 100 COAL across gear + island chests.
+        # Ranking MUST remain strictly by step_cost: COAL T1 (800) -> COAL T2 (1,600) -> REDSTONE T1 (2,400).
+        # 100 COAL covers 80 for COAL T1 (Need Buy = 0) leaving 20 COAL for COAL T2 (Need Buy = 140 * 10 = 1,400).
+        detail = {
+            "minions": {
+                "unique_crafted": 10,
+                "next_slot_at": 15,
+                "to_next_slot": 3,
+                "by_type": {},
+            },
+            "gear": {
+                "inventory": [{"id": "COAL", "count": 50}],
+                "ender_chest": [{"id": "REDSTONE", "count": 40}],
+                "backpacks": {"0": [{"id": "COAL", "count": 20}]},
+                "personal_vault": [],
+                "sacks": {"REDSTONE": 40},
+            },
+        }
+        island_chests = [
+            {"id": "COAL", "name": "Coal", "count": 30, "pos": [1, 2, 3]},
+            "not-a-dict",
+        ]
+        res = sb_opt.compute_cheapest_minions(
+            detail, catalog, prices, island_chests=island_chests
+        )
+        cands = res["candidates"]
+        self.assertEqual(
+            [(c["minion_type"], c["tier"]) for c in cands],
+            [("COAL", 1), ("COAL", 2), ("REDSTONE", 1)],
+        )
+        self.assertAlmostEqual(cands[0]["net_buy_cost"], 0.0)
+        self.assertEqual(cands[0]["owned_used"], {"COAL": 80})
+        self.assertEqual(cands[0]["missing_inputs"], [])
+        self.assertAlmostEqual(cands[1]["net_buy_cost"], 1_400.0)
+        self.assertEqual(cands[1]["owned_used"], {"COAL": 20})
+        self.assertEqual(cands[1]["missing_inputs"], [("COAL", 140)])
+        self.assertAlmostEqual(cands[2]["net_buy_cost"], 0.0)
+        self.assertAlmostEqual(res["slot_total_cost"], 800.0 + 1_600.0 + 2_400.0)
+        self.assertAlmostEqual(res["slot_net_buy_cost"], 1_400.0)
+
+    def test_unlock_status_collection_slayer_and_api_off(self):
+        catalog = {
+            "source": "neurepo",
+            "forge": [],
+            "minions": {
+                "MUSHROOM_GENERATOR": {
+                    1: {
+                        "id": "MUSHROOM_GENERATOR_1",
+                        "name": "Mushroom Minion I",
+                        "tier": 1,
+                        "inputs": [("RED_MUSHROOM", 80)],
+                        "requires_prev": None,
+                    }
+                },
+                "REVENANT_GENERATOR": {
+                    1: {
+                        "id": "REVENANT_GENERATOR_1",
+                        "name": "Revenant Minion I",
+                        "tier": 1,
+                        "inputs": [("REVENANT_VISCERA", 1)],
+                        "requires_prev": None,
+                    }
+                },
+                "WHEAT_GENERATOR": {
+                    1: {
+                        "id": "WHEAT_GENERATOR_1",
+                        "name": "Wheat Minion I",
+                        "tier": 1,
+                        "inputs": [("WHEAT", 80)],
+                        "requires_prev": None,
+                    }
+                },
+            },
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "RED_MUSHROOM": {"quick_status": {"buyPrice": 5.0, "sellPrice": 4.0}},
+                "REVENANT_VISCERA": {"quick_status": {"buyPrice": 500.0, "sellPrice": 450.0}},
+                "WHEAT": {"quick_status": {"buyPrice": 10.0, "sellPrice": 8.0}},
+            }
+        )
+        detail = {
+            "meta": {"api_visibility": {"collections": True}},
+            "minions": {
+                "unique_crafted": 10,
+                "next_slot_at": 15,
+                "to_next_slot": 3,
+                "by_type": {},
+            },
+            "collections": {
+                "WHEAT": {"name": "Wheat", "tier": 3, "amount": 500},
+                "MUSHROOM_COLLECTION": {"name": "Mushroom", "tier": 0, "amount": 0},
+            },
+            "combat": {"slayers": {"zombie": {"level": 4, "xp": 2000}}},
+        }
+        res = sb_opt.compute_cheapest_minions(detail, catalog, prices)
+        by_type = {c["minion_type"]: c for c in res["candidates"]}
+        # Locked minions MUST still be included in picks toward next slot
+        self.assertEqual(len(res["slot_picks"]), 3)
+        self.assertFalse(by_type["MUSHROOM"]["unlocked"])
+        self.assertEqual(
+            by_type["MUSHROOM"]["unlock_status"],
+            "Need Mushroom I (Mushroom Desert)",
+        )
+        self.assertFalse(by_type["REVENANT"]["unlocked"])
+        self.assertIn("Need Zombie Slayer 5", by_type["REVENANT"]["unlock_status"])
+        self.assertTrue(by_type["WHEAT"]["unlocked"])
+        self.assertEqual(by_type["WHEAT"]["unlock_status"], "OK")
+
+        # Collections API off -> Unknown (API off), unlocked=True
+        detail_api_off = {
+            "meta": {"api_visibility": {"collections": False}},
+            "minions": {"unique_crafted": 10, "next_slot_at": 15, "to_next_slot": 3, "by_type": {}},
+            "collections": {},
+            "combat": {"slayers": {"zombie": {"level": 5, "xp": 5000}}},
+        }
+        res_off = sb_opt.compute_cheapest_minions(detail_api_off, catalog, prices)
+        by_type_off = {c["minion_type"]: c for c in res_off["candidates"]}
+        self.assertTrue(by_type_off["MUSHROOM"]["unlocked"])
+        self.assertEqual(by_type_off["MUSHROOM"]["unlock_status"], "Unknown (API off)")
+        self.assertTrue(by_type_off["REVENANT"]["unlocked"])
+        self.assertEqual(by_type_off["REVENANT"]["unlock_status"], "OK")
+
+        # Also accepts nested collections['by_id'] shape
+        detail_by_id = {
+            "meta": {"api_visibility": {"collections": True}},
+            "minions": {"unique_crafted": 10, "next_slot_at": 15, "to_next_slot": 1, "by_type": {}},
+            "collections": {"by_id": {"MUSHROOM_COLLECTION": {"tier": 1}}},
+        }
+        res_by_id = sb_opt.compute_cheapest_minions(detail_by_id, catalog, prices)
+        mushroom_by_id = next(c for c in res_by_id["candidates"] if c["minion_type"] == "MUSHROOM")
+        self.assertTrue(mushroom_by_id["unlocked"])
+        self.assertEqual(mushroom_by_id["unlock_status"], "OK")
+
+    def test_owned_and_placed_minion_locator_and_compact_vs_flat_formatting(self):
+        catalog = {
+            "source": "neurepo",
+            "forge": [],
+            "minions": {
+                "MUSHROOM_GENERATOR": {
+                    1: {
+                        "id": "MUSHROOM_GENERATOR_1",
+                        "name": "Mushroom Minion I",
+                        "tier": 1,
+                        "inputs": [("RED_MUSHROOM", 80)],
+                        "requires_prev": None,
+                    },
+                    2: {
+                        "id": "MUSHROOM_GENERATOR_2",
+                        "name": "Mushroom Minion II",
+                        "tier": 2,
+                        "inputs": [("RED_MUSHROOM", 160)],
+                        "requires_prev": "MUSHROOM_GENERATOR_1",
+                    },
+                    3: {
+                        "id": "MUSHROOM_GENERATOR_3",
+                        "name": "Mushroom Minion III",
+                        "tier": 3,
+                        "inputs": [("RED_MUSHROOM", 320)],
+                        "requires_prev": "MUSHROOM_GENERATOR_2",
+                    },
+                },
+                "COAL_GENERATOR": {
+                    3: {
+                        "id": "COAL_GENERATOR_3",
+                        "name": "Coal Minion III",
+                        "tier": 3,
+                        "inputs": [("COAL", 320)],
+                        "requires_prev": "COAL_GENERATOR_2",
+                    }
+                },
+                "REDSTONE_GENERATOR": {
+                    12: {
+                        "id": "REDSTONE_GENERATOR_12",
+                        "name": "Redstone Minion XII",
+                        "tier": 12,
+                        "inputs": [("ENCHANTED_REDSTONE_BLOCK", 16)],
+                        "requires_prev": "REDSTONE_GENERATOR_11",
+                    }
+                },
+            },
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "RED_MUSHROOM": {"quick_status": {"buyPrice": 10.0, "sellPrice": 9.0}},
+                "COAL": {"quick_status": {"buyPrice": 20.0, "sellPrice": 18.0}},
+                "ENCHANTED_REDSTONE_BLOCK": {"quick_status": {"buyPrice": 50_000.0, "sellPrice": 48_000.0}},
+            }
+        )
+        detail = {
+            "meta": {"api_visibility": {"collections": True}},
+            "minions": {
+                "unique_crafted": 20,
+                "next_slot_at": 25,
+                "to_next_slot": 4,
+                "by_type": {"COAL": 2, "REDSTONE": 11},
+            },
+            "collections": {
+                "COAL": {"name": "Coal", "tier": 5, "amount": 5000},
+                "REDSTONE": {"name": "Redstone Dust", "tier": 10, "amount": 100000},
+                "MUSHROOM_COLLECTION": {"name": "Mushroom", "tier": 0, "amount": 0},
+            },
+            "gear": {
+                "inventory": [],
+                "ender_chest": [{"id": "COAL_GENERATOR_1", "name": "Coal Minion I", "count": 1}],
+                "backpacks": {},
+                "personal_vault": [],
+                "sacks": {"COAL": 320},
+            },
+        }
+        island_chests = [
+            {"id": "COAL_GENERATOR_2", "name": "Coal Minion II", "count": 1, "pos": [10, 69, -5]},
+        ]
+        placed_minions = [
+            {"name": "Redstone Minion 11", "pos": "3:68:9", "last_clicked": 0},
+        ]
+
+        res = sb_opt.compute_cheapest_minions(
+            detail,
+            catalog,
+            prices,
+            island_chests=island_chests,
+            placed_minions=placed_minions,
+        )
+        chains = {c["minion_type"]: c for c in res["grouped_chains"]}
+        self.assertEqual(chains["MUSHROOM"]["action"], "Craft")
+        self.assertEqual(chains["MUSHROOM"]["from_tier"], 1)
+        self.assertEqual(chains["MUSHROOM"]["to_tier"], 3)
+        self.assertEqual(chains["MUSHROOM"]["steps_count"], 3)
+        self.assertIsNone(chains["MUSHROOM"]["owned_location"])
+
+        self.assertEqual(chains["COAL"]["action"], "Upgrade")
+        self.assertEqual(chains["COAL"]["from_tier"], 2)
+        self.assertEqual(chains["COAL"]["to_tier"], 3)
+        self.assertEqual(chains["COAL"]["steps_count"], 1)
+        self.assertEqual(chains["COAL"]["owned_location"], "Coal II @ Island Chest [10, 69, -5]")
+
+        self.assertEqual(chains["REDSTONE"]["owned_location"], "Redstone XI @ Placed [3, 68, 9]")
+
+        compact = sb_opt.format_cheapest_minions(res, flat=False)
+        self.assertIn("Craft I -> III (+3)", compact)
+        self.assertIn("Upgrade II -> III (+1)", compact)
+        self.assertIn("Need Mushroom I (Mushroom Desert)", compact)
+        self.assertIn("Coal II @ Island Chest [10, 69, -5]", compact)
+        self.assertIn("Redstone XI @ Placed [3, 68, 9]", compact)
+
+        flat = sb_opt.format_cheapest_minions(res, flat=True)
+        self.assertIn("Need Buy", flat)
+        self.assertIn("Unlock", flat)
+        self.assertIn("Mushroom Minion I", flat)
+        self.assertIn("Coal Minion III", flat)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            detail_path = Path(tmp) / "detail.json"
+            cfg_path = Path(tmp) / "cfg.json"
+            detail_path.write_text(json.dumps(detail), encoding="utf-8")
+            stdout_buf = io.StringIO()
+            with mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path), \
+                 mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path), \
+                 mock.patch.object(sb_opt.sb_prices, "load_market_prices", return_value=prices), \
+                 mock.patch.object(sb_opt.sb_prices, "load_recipe_catalog", return_value=catalog), \
+                 contextlib.redirect_stdout(stdout_buf):
+                self.assertEqual(sb_opt.main(["cheapest-minions", "--flat"]), 0)
+            self.assertIn("Ranked Minion Tiers", stdout_buf.getvalue())
+
 
 class TestForgeProfit(unittest.TestCase):
     def test_quick_forge_reduction_exact_values(self):

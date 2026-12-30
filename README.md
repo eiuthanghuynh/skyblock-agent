@@ -151,6 +151,11 @@ python tools/sb_inspect.py history --days 7
 # Check your live Hunting Box attribute shards (syphoned levels & owned counts)
 python tools/sb_inspect.py attributes --owned-only
 
+# Check Fairy Souls (offline-capable + mod auto-pathfind), Bestiary, and Essence
+python tools/sb_inspect.py fairy-souls
+python tools/sb_inspect.py bestiary
+python tools/sb_inspect.py essence
+
 # Search items stored in your Private Island chests (requires SkyOcean mod)
 python tools/sb_inspect.py island-chests --filter "enchanted"
 ```
@@ -164,8 +169,11 @@ python tools/sb_opt.py missing-mp --budget 10M
 # Un-donated Museum items and full armor sets already sitting in your storage
 python tools/sb_opt.py donatable-museum
 
-# Cheapest minion tiers to craft toward your next Minion Slot
+# Cheapest minion tiers to craft toward your next Minion Slot (compact chains by default, or --flat)
 python tools/sb_opt.py cheapest-minions --top 15
+
+# Best Bits Shop coins-per-bit ROI (Fame Rank & Booster Cookie cost aware)
+python tools/sb_opt.py bits-roi --top 15
 
 # Most profitable Forge recipes (coins/hour after tax & Quick Forge)
 python tools/sb_opt.py forge-profit --max-hours 24
@@ -183,8 +191,9 @@ python tools/sb_opt.py rift-checklist --area "Wyld" --guides
 ### Live Market, Pets & Official Wiki Lookups
 
 ```bash
-# Current Mayor, Minister, and upcoming election candidates
+# Current Mayor, Minister, upcoming election candidates & SkyBlock calendar events
 python tools/sb_lookup.py mayor
+python tools/sb_lookup.py calendar --hours 24
 
 # Live Bazaar and Auction House BIN prices
 python tools/sb_lookup.py bazaar "refined mithril"
@@ -225,16 +234,17 @@ python tools/sb_watch.py install-task   # (Windows) Auto-start at login via Task
 | `--profile <NAME>` | Override SkyBlock profile cute name (e.g., `Banana`). |
 
 #### `tools/sb_inspect.py` — Profile & Telemetry Inspector
-- **Sections:** `briefing`, `dailies`, `history`, `local`, `island-chests`, `gear`, `accessories`, `attributes`, `skills`, `dungeons`, `slayers`, `hotm`, `hotf`, `museum`, `chests`, `garden`, `rift`, `crimson`, `minions`, `collections`, `pets`
-- **Flags:** `--filter <keyword>`, `--days <N>` (default `7`), `--exclude-topic <topics>`, `--no-tip`, `--owned-only` (for `attributes`), `--all` (for `chests` to show all sacks without truncation)
+- **Sections:** `briefing`, `dailies`, `history`, `local`, `island-chests`, `gear`, `accessories`, `attributes`, `bestiary`, `essence`, `fairy-souls`, `skills`, `dungeons`, `slayers`, `hotm`, `hotf`, `museum`, `chests`, `garden`, `rift`, `crimson`, `minions`, `collections`, `pets`
+- **Flags:** `--filter <keyword>`, `--days <N>` (default `7`), `--exclude-topic <topics>`, `--no-tip`, `--owned-only` (for `attributes`), `--all` (show all items without truncation, e.g. all sacks in `chests`, all Bestiary families, all Essence balances)
 
 #### `tools/sb_opt.py` — Optimizers
 | Subcommand | Key Options |
 | :--- | :--- |
 | `missing-mp` | `--budget 10M`, `--top 15`, `--buy-mode instant\|order`, `--include-soulbound`, `--include-locked`, `--include-unavailable`, `--refresh` |
 | `donatable-museum` | `--max-value 2M`, `--show-partial`, `--include-equipped`, `--refresh` |
-| `cheapest-minions` | `--top 15`, `--buy-mode instant\|order`, `--refresh` |
+| `cheapest-minions` | `--top 15`, `--buy-mode instant\|order`, `--flat`, `--refresh` |
 | `forge-profit` | `--top 15`, `--buy-mode instant\|order`, `--sell-mode offer\|instant`, `--min-profit 0`, `--max-hours 0`, `--all-tiers`, `--min-listings 1`, `--refresh` |
+| `bits-roi` | `--top 15`, `--fame-rank <RANK>`, `--buy-mode instant\|order`, `--sell-mode offer\|instant`, `--include-all`, `--refresh` |
 | `rift-checklist` | `--area <zone>`, `--guides`, `--show-found`, `--refresh` |
 | `rift-mark` | `done\|clear <item_id...> [--kind auto\|guide\|soul]` |
 | `cheapest-attributes` | `--top 15`, `--budget 5M`, `--alignment Combat\|Forest\|Water`, `--buy-mode instant\|order`, `--include-locked`, `--refresh` |
@@ -244,6 +254,7 @@ python tools/sb_watch.py install-task   # (Windows) Auto-start at login via Task
 | Subcommand | Key Options |
 | :--- | :--- |
 | `mayor` | No flags — prints current Mayor, Minister, and election candidates. |
+| `calendar` | `--hours <N>` (default `24`), `--all-yearly` — live SkyBlock epoch time, upcoming events & Mayor/Minister modifiers. |
 | `bazaar <query>` | `--limit <N>` |
 | `ah <query>` | `--refresh` (bypasses 5-minute live AH cache) |
 | `item <query>` | Official Hypixel Items API + local NEU/Skyblocker repo (falls back to GitHub). |
