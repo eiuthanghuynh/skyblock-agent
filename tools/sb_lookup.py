@@ -24,6 +24,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import mc_local  # noqa: E402
+import sb_calendar  # noqa: E402
 import sb_constants  # noqa: E402
 import sb_prices  # noqa: E402
 import sb_tip  # noqa: E402
@@ -1610,6 +1611,32 @@ def cmd_audit_freshness(args) -> int:
     return 1 if report.get("has_drift") else 0
 
 
+def cmd_calendar(args) -> int:
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    election = None
+    election_err: str | None = None
+    try:
+        election = fetch_json("https://api.hypixel.net/v2/resources/skyblock/election", timeout=10)
+    except Exception as exc:
+        election_err = str(exc)
+
+    res = sb_calendar.compute_calendar_events(
+        now_utc,
+        election=election,
+        window_hours=float(getattr(args, "hours", 24.0)),
+        include_all_yearly=bool(getattr(args, "all_yearly", False)),
+    )
+    now_str = now_utc.strftime("%Y-%m-%d %H:%M UTC")
+    if election is not None:
+        print(f"[Verified | SkyBlock Epoch + Hypixel Election API | {now_str}]")
+    else:
+        print(
+            f"[Verified | SkyBlock Epoch (offline: live election unavailable: {election_err}) | {now_str}]"
+        )
+    print(sb_calendar.format_calendar(res))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Grounded SkyBlock Lookup CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1661,6 +1688,10 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Tip age threshold in days (default: {sb_tip.TIP_STALE_DAYS})",
     )
 
+    p_cal = sub.add_parser("calendar", help="Live SkyBlock epoch calendar, upcoming events, and Mayor/Minister modifiers")
+    p_cal.add_argument("--hours", type=float, default=24.0, help="Lookahead window in hours (default: 24.0)")
+    p_cal.add_argument("--all-yearly", action="store_true", help="Include next occurrence of all yearly events beyond --hours")
+
     args = parser.parse_args(argv)
     rc = {
         "mayor": cmd_mayor,
@@ -1672,6 +1703,7 @@ def main(argv: list[str] | None = None) -> int:
         "rift-guide": cmd_rift_guide,
         "history": cmd_history,
         "audit-freshness": cmd_audit_freshness,
+        "calendar": cmd_calendar,
     }[args.cmd](args)
     return int(rc or 0)
 

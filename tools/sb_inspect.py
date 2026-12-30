@@ -17,6 +17,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import mc_local  # noqa: E402
+import sb_calendar  # noqa: E402
 from sb_constants import CROESUS_WINDOW_HOURS  # noqa: E402
 import sb_ledger  # noqa: E402
 import sb_prices  # noqa: E402
@@ -792,6 +793,7 @@ def show_briefing(_d, flt, *, exclude_topic: str | None = None, no_tip: bool = F
     profile_id = str(cfg.get("profile_id") or "").strip()
     watcher_status = _watcher_status_text()
     has_instance = instance_dir is not None and instance_dir.is_dir()
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
 
     tip: dict | None = None
     conn = sb_ledger.init_db(DB_PATH)
@@ -811,7 +813,6 @@ def show_briefing(_d, flt, *, exclude_topic: str | None = None, no_tip: bool = F
         heartbeat = sb_ledger.get_state(conn, "last_heartbeat_utc") or "never"
 
         if not no_tip:
-            now_utc = datetime.datetime.now(datetime.timezone.utc)
             ctx = {
                 "detail": _read_json_optional(DETAIL_PATH),
                 "local_mods": snap or None,
@@ -853,10 +854,14 @@ def show_briefing(_d, flt, *, exclude_topic: str | None = None, no_tip: bool = F
     election = snap.get("local_election") or {}
     mayor_str = _fmt_election_candidate(election.get("mayor"))
     minister_str = _fmt_election_candidate(election.get("minister"))
-    now_ms = int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000)
+    now_ms = int(now_utc.timestamp() * 1000)
     next_mayor_ms = int(election.get("next_mayor_time") or 0)
     next_str = f" | next in {_fmt_duration((next_mayor_ms - now_ms) / 1000)}" if next_mayor_ms > now_ms else ""
     print(f"Election: Mayor {mayor_str} | Minister {minister_str}{next_str}")
+    cal_res = sb_calendar.compute_calendar_events(
+        now_utc, election=election or None, window_hours=2.0
+    )
+    print(sb_calendar.format_briefing_calendar_line(cal_res, horizon_hours=2.0))
 
     effects = snap.get("effects") or {}
     cookie_exp = effects.get("boosterCookieExpireTime") or 0
