@@ -760,7 +760,9 @@ def _score_domain_match(
     effect_text: str,
 ) -> tuple[str | None, int]:
     haystack = (
-        f"{ability_text} {effect_text}" if effect_text.strip() else f"{display_name} {ability_text}"
+        f"{ability_text or ''} {effect_text}"
+        if (effect_text or "").strip()
+        else f"{display_name or ''} {ability_text or ''}"
     ).lower()
     for excl in domain_cfg.get("exclude_phrases") or ():
         if excl in haystack:

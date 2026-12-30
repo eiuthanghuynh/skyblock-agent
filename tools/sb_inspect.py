@@ -75,15 +75,15 @@ def fmt_item_full(it: dict) -> str:
     if gems:
         g_str = ", ".join(f"{k}:{v}" for k, v in sorted(gems.items()))
         line += f"\n    Gems: {g_str}"
-    scrolls = it.get("ability_scroll") or []
-    if scrolls:
+    scrolls = it.get("ability_scroll")
+    if isinstance(scrolls, list) and scrolls:
         line += f"\n    Scrolls: {', '.join(str(s) for s in scrolls)}"
-    drill_parts = it.get("drill_parts") or {}
-    if drill_parts:
+    drill_parts = it.get("drill_parts")
+    if isinstance(drill_parts, dict) and drill_parts:
         dp_str = ", ".join(f"{k}:{v}" for k, v in sorted(drill_parts.items()))
         line += f"\n    Drill Parts: {dp_str}"
-    attrs = it.get("attributes") or {}
-    if attrs:
+    attrs = it.get("attributes")
+    if isinstance(attrs, dict) and attrs:
         a_str = ", ".join(f"{k}:{v}" for k, v in sorted(attrs.items()))
         line += f"\n    Attributes: {a_str}"
     return line
@@ -963,9 +963,9 @@ def show_attributes(_d, flt, *, owned_only: bool = False):
 def show_skills(d: dict, flt):
     lv = d.get("leveling") or {}
     vis = ((d.get("meta") or {}).get("api_visibility") or {})
-    sb_lvl = lv.get("sb_level", 0)
-    sb_xp = lv.get("sb_xp", 0)
-    skill_avg = lv.get("skill_avg", 0)
+    sb_lvl = lv.get("sb_level") if lv.get("sb_level") is not None else 0
+    sb_xp = lv.get("sb_xp") if lv.get("sb_xp") is not None else 0
+    skill_avg = lv.get("skill_avg") if lv.get("skill_avg") is not None else 0
     print(f"=== Skills | SB Level: {sb_lvl} ({fmt_num(sb_xp)} XP) | Skill Avg: {skill_avg} ===")
     if vis.get("skills") is False:
         print("Skills API is OFF — enable in SkyBlock Settings -> API Settings.")
@@ -1005,8 +1005,8 @@ def _floor_sort_key(floor_key: str) -> tuple[int, int, str]:
 
 def show_dungeons(d: dict, flt):
     c = d.get("combat") or {}
-    cata_lvl = c.get("catacombs_level", 0)
-    cata_xp = c.get("catacombs_xp", 0)
+    cata_lvl = c.get("catacombs_level") if c.get("catacombs_level") is not None else 0
+    cata_xp = c.get("catacombs_xp") if c.get("catacombs_xp") is not None else 0
     print(f"=== Dungeons | Catacombs Lv {cata_lvl} ({fmt_num(cata_xp)} XP) ===")
     classes = c.get("classes") or {}
     matched_classes = [(k, v) for k, v in sorted(classes.items()) if match_filter(str(k), flt)]
@@ -1030,7 +1030,11 @@ def show_dungeons(d: dict, flt):
         print("  - None")
     else:
         for fk, cnt in matched_floors:
-            print(f"  - {_fmt_floor_key(fk)}: {int(cnt or 0):,}")
+            try:
+                cnt_str = f"{int(cnt or 0):,}"
+            except (TypeError, ValueError):
+                cnt_str = str(cnt)
+            print(f"  - {_fmt_floor_key(fk)}: {cnt_str}")
 
 
 def show_slayers(d: dict, flt):

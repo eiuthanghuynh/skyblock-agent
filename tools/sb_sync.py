@@ -9,6 +9,7 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -1113,12 +1114,13 @@ def fetch_target_profile(
 
     if pinned_pid and not profile_override and ign_matches and uuid_matches:
         try:
+            quoted_pid = urllib.parse.quote(pinned_pid, safe="")
             single_resp = fetch(
-                f"https://api.hypixel.net/v2/skyblock/profile?profile={pinned_pid}",
+                f"https://api.hypixel.net/v2/skyblock/profile?profile={quoted_pid}",
                 headers=headers,
             )
         except urllib.error.HTTPError as e:
-            if e.code in (401, 403):
+            if e.code in (401, 403, 429):
                 raise
             single_resp = None
         except Exception:
@@ -1129,10 +1131,14 @@ def fetch_target_profile(
             members = prof.get("members") or {}
             if uuid in members:
                 cute_name = str(prof.get("cute_name") or "").strip()
+                prof_id = str(prof.get("profile_id") or "").strip()
                 if not cute_name and pinned_pname and pinned_pname.lower() != "unknown":
                     prof = dict(prof)
                     prof["cute_name"] = pinned_pname
                     cute_name = pinned_pname
+                if not prof_id:
+                    prof = dict(prof)
+                    prof["profile_id"] = pinned_pid
                 if cute_name:
                     return prof
 
