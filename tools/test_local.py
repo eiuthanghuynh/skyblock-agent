@@ -1066,7 +1066,7 @@ class TestMcLocal(unittest.TestCase):
         self.assertEqual(merged["croesus_unopened"], [])
 
     def test_log_parser_version_starlyn_claim_all_and_hotf8_whispers(self):
-        self.assertEqual(mc_local.LOG_PARSER_VERSION, "4")
+        self.assertEqual(mc_local.LOG_PARSER_VERSION, "5")
         lines = [
             # Claim All summary block without "(Daily Bonus)"
             "[12:00:00] [Render thread/INFO]: [CHAT]   STARLYN CONTEST REWARDS CLAIMED",
@@ -1343,6 +1343,248 @@ class TestMcLocal(unittest.TestCase):
         self.assertEqual(res4["recombobulated"], [])
         self.assertEqual(len(res4["errors"]), 1)
         self.assertIn("collected_accessories.json", res4["errors"][0])
+
+    def test_v5_chat_events_and_player_chat_negatives(self):
+        sbe_escaped = (
+            "---------------------------------\\n\\n"
+            "            The Catacombs - F5\\n\\n"
+            "         Defeated Livid in 03m 01s\\n"
+            "               Score: 312 (S+)\\n"
+            "+6,821.3 Cata EXP  +4,617.5 Berserk EXP"
+        )
+        sbe_m5_nodur = (
+            "---------------------------------\n\n"
+            "            The Catacombs - M5\n\n"
+            "               Score: 300 (S)"
+        )
+        sbe_entrance = "The Catacombs - Entrance\\nDefeated The Watcher in 01m 12s\\nScore: 280 (S)"
+        lines = [
+            f"[12:00:00] [Render thread/INFO]: [CHAT] {sbe_escaped}",
+            f"[12:05:00] [Render thread/INFO]: [CHAT] {sbe_m5_nodur}",
+            f"[12:06:00] [Render thread/INFO]: [CHAT] {sbe_entrance}",
+            "[12:10:00] [Render thread/INFO]: [CHAT] §eTeam Score: §a305 §7(§d§lS+§7)",
+            "[12:15:00] [Render thread/INFO]: [CHAT]   NICE! SLAYER BOSS SLAIN!",
+            "[12:20:00] [Render thread/INFO]: [CHAT] RARE DROP! Glacite Jewel (+42\ue01a Magic Find)",
+            "[12:20:00] [Render thread/INFO]: [CHAT] RARE DROP! Glacite Jewel (+42\ue01a Magic Find) (2)",
+            "[12:21:00] [Render thread/INFO]: [CHAT] CRAZY RARE DROP! (Nature Spirit) (+119 Magic Find)",
+            "[12:22:00] [Render thread/INFO]: [CHAT] VERY RARE DROP! Ender Pearl",
+            "[12:23:00] [Render thread/INFO]: [CHAT] PRAY RNGESUS DROP! Overflux Capacitor (+150 Magic Find)",
+            "[12:24:00] [Render thread/INFO]: [CHAT] PET DROP! Baby Yeti (+88\ue01a Magic Find)",
+            "[12:25:00] [Render thread/INFO]: [CHAT] INSANE DROP! Necron's Handle\ue01a (+200\ue01a Magic Find)",
+            "[12:30:00] [Render thread/INFO]: [CHAT] §6§lBESTIARY §r§b§lCrypt Dreadlord §7§8XVI §8➡§b §bXVII",
+            "[12:35:00] [Render thread/INFO]: [CHAT]   §b§lSKILL LEVEL UP §3Mining §8XXVIII➜§3XXIX",
+            # Negative: player chat must NEVER match
+            "[12:40:00] [Render thread/INFO]: [CHAT] [MVP+] Foo: RARE DROP! Necron's Handle",
+            "[12:41:00] [Render thread/INFO]: [CHAT] [515] ⚜ ♲ [MVP+] MrEnes0: CRAZY RARE DROP! (Nature Spirit) (+119 Magic Find)",
+            "[12:42:00] [Render thread/INFO]: [CHAT] [MVP+] Bob: NICE! SLAYER BOSS SLAIN!",
+            "[12:43:00] [Render thread/INFO]: [CHAT] [MVP+] Bob: Team Score: 312 (S+)",
+            "[12:44:00] [Render thread/INFO]: [CHAT] [MVP+] Bob: The Catacombs - F5 Score: 312 (S+)",
+            "[12:45:00] [Render thread/INFO]: [CHAT] [MVP+] Bob: SKILL LEVEL UP Mining XXVIII➜XXIX",
+            "[12:46:00] [Render thread/INFO]: [CHAT] [MVP+] Bob: BESTIARY Crypt Dreadlord XVI ➡ XVII",
+        ]
+        events, _ = mc_local.parse_chat_lines(
+            lines,
+            base_local_date=datetime.date(2026, 12, 30),
+            source_file="latest.log",
+            default_profile="Banana",
+            local_tz=self.GMT7,
+        )
+        got = [(e["event_type"], e["detail"], e["occurrence_idx"]) for e in events]
+        self.assertEqual(
+            got,
+            [
+                ("dungeon_run_complete", "F5 Score 312 (S+) 03m 01s", 0),
+                ("dungeon_run_complete", "M5 Score 300 (S)", 0),
+                ("dungeon_run_complete", "Entrance Score 280 (S) 01m 12s", 0),
+                ("dungeon_run_complete", "Score 305 (S+)", 0),
+                ("slayer_boss_slain", "slain", 0),
+                ("rare_drop", "Glacite Jewel", 0),
+                ("rare_drop", "Glacite Jewel", 1),
+                ("rare_drop", "(Nature Spirit)", 0),
+                ("rare_drop", "Ender Pearl", 0),
+                ("rare_drop", "Overflux Capacitor", 0),
+                ("rare_drop", "Baby Yeti", 0),
+                ("rare_drop", "Necron's Handle", 0),
+                ("bestiary_level_up", "Crypt Dreadlord XVI->XVII", 0),
+                ("skill_level_up", "Mining XXVIII->XXIX", 0),
+            ],
+        )
+
+        # Ledger counters + milestones verification
+        db_path = self.tmp_path / "v5_events.db"
+        conn = sb_ledger.init_db(db_path)
+        try:
+            self.assertEqual(sb_ledger.insert_events(conn, events), 14)
+            now_utc = datetime.datetime(2026, 12, 30, 8, 0, 0, tzinfo=datetime.timezone.utc)
+            summary = sb_ledger.get_daily_summary(conn, "Banana", now_utc=now_utc)
+            self.assertEqual(summary["dungeon_runs"], 4)
+            self.assertEqual(summary["slayer_bosses"], 1)
+            self.assertEqual(summary["rare_drops"], 7)
+            self.assertTrue(
+                any(ev["event_type"] == "rare_drop" and ev["detail"] == "Necron's Handle" for ev in summary["events_today"])
+            )
+
+            hist = sb_ledger.get_history(conn, "Banana", days=2, now_utc=now_utc)
+            self.assertEqual(len(hist), 1)
+            self.assertEqual(hist[0]["dungeon_runs"], 4)
+            self.assertEqual(hist[0]["slayer_bosses"], 1)
+            self.assertEqual(hist[0]["rare_drops"], 7)
+            self.assertIn("Skill Mining XXVIII->XXIX", hist[0]["milestones"])
+            self.assertIn("Bestiary Crypt Dreadlord XVI->XVII", hist[0]["milestones"])
+            self.assertFalse(any("Glacite Jewel" in m or "Necron's Handle" in m for m in hist[0]["milestones"]))
+        finally:
+            conn.close()
+
+    def test_v5_modpack_readers_degradation_and_snapshot_wiring(self):
+        uuid_dashless = "3168e3dcaf9b43ff98b2d3d72e12cb30"
+        uuid_dashed = "3168e3dc-af9b-43ff-98b2-d3d72e12cb30"
+        profile_id = "35ac7a2e-8174-4ccb-8bc8-dca206fec9ee"
+
+        # 1. Missing directory / None degrades cleanly to {}
+        missing_inst = self.tmp_path / "missing_inst"
+        self.assertEqual(mc_local.read_skyblockapi_slayer(None, uuid_dashless, "Banana"), {})
+        self.assertEqual(mc_local.read_skyblockapi_slayer(missing_inst, uuid_dashless, "Banana"), {})
+        self.assertEqual(mc_local.read_skyblocker_dungeon_splits(None, uuid_dashless, profile_id), {})
+        self.assertEqual(mc_local.read_skyblocker_dungeon_splits(missing_inst, uuid_dashless, profile_id), {})
+        self.assertEqual(mc_local.read_skyhanni_fairy_souls(None, uuid_dashless, "Banana"), {})
+        self.assertEqual(mc_local.read_skyhanni_fairy_souls(missing_inst, uuid_dashless, "Banana"), {})
+        self.assertEqual(mc_local.read_skyhanni_slayer_data(None, uuid_dashless, "Banana"), {})
+        self.assertEqual(mc_local.read_skyhanni_slayer_data(missing_inst, uuid_dashless, "Banana"), {})
+
+        # 2. Corrupt JSON degrades cleanly to {}
+        corrupt_inst = self.tmp_path / "corrupt_inst"
+        (corrupt_inst / "config" / "skyblockapi").mkdir(parents=True, exist_ok=True)
+        (corrupt_inst / "config" / "skyblockapi" / "slayer.json").write_text("{bad", encoding="utf-8")
+        (corrupt_inst / "config" / "skyblocker").mkdir(parents=True, exist_ok=True)
+        (corrupt_inst / "config" / "skyblocker" / "dungeon_split_bests.json").write_text("{bad", encoding="utf-8")
+        (corrupt_inst / "config" / "skyhanni").mkdir(parents=True, exist_ok=True)
+        (corrupt_inst / "config" / "skyhanni" / "config.json").write_text("{bad", encoding="utf-8")
+        self.assertEqual(mc_local.read_skyblockapi_slayer(corrupt_inst, uuid_dashless, "Banana"), {})
+        self.assertEqual(mc_local.read_skyblocker_dungeon_splits(corrupt_inst, uuid_dashless, profile_id), {})
+        self.assertEqual(mc_local.read_skyhanni_fairy_souls(corrupt_inst, uuid_dashless, "Banana"), {})
+        self.assertEqual(mc_local.read_skyhanni_slayer_data(corrupt_inst, uuid_dashless, "Banana"), {})
+
+        # 3. Valid files with mixed UUID/profile casing
+        inst = self.tmp_path / "valid_v5_inst"
+        (inst / "config" / "skyblockapi").mkdir(parents=True, exist_ok=True)
+        (inst / "config" / "skyblockapi" / "slayer.json").write_text(
+            json.dumps(
+                {
+                    "@skyblockapi:version": 1,
+                    "@skyblockapi:data": {
+                        uuid_dashed: {
+                            "BANANA": {
+                                "slayers": {
+                                    "REVENANT_HORROR": {"xp": 9260, "meterXp": 9230},
+                                    "TARANTULA_BROODFATHER": {"xp": 277, "meterXp": 115},
+                                }
+                            }
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        (inst / "config" / "skyblocker").mkdir(parents=True, exist_ok=True)
+        (inst / "config" / "skyblocker" / "dungeon_split_bests.json").write_text(
+            json.dumps(
+                {
+                    uuid_dashless: {
+                        profile_id: {
+                            "F1": {
+                                "skyblocker.dungeons.splits.portalEntry": 4414,
+                                "skyblocker.dungeons.splits.bonzo": 8049,
+                            },
+                            "F5": {
+                                "skyblocker.dungeons.splits.livid": 12050,
+                            },
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        (inst / "config" / "skyhanni").mkdir(parents=True, exist_ok=True)
+        (inst / "config" / "skyhanni" / "config.json").write_text(
+            json.dumps(
+                {
+                    "misc": {"fastFairySouls": True},
+                    "storage": {
+                        "players": {
+                            uuid_dashed: {
+                                "profiles": {
+                                    "banana": {
+                                        "fairySouls": {
+                                            "totalFound": {"HUB": 81, "THE_END": 0},
+                                            "found": {"HUB": ["1,2,3", "4,5,6"], "GOLD_MINES": ["7,8,9"]},
+                                        },
+                                        "slayerRngMeter": {
+                                            "Revenant Horror": {"currentMeter": 9230, "gainPerBoss": 500, "goalNeeded": -1, "itemGoal": "?"},
+                                            "": {"currentMeter": -1, "gainPerBoss": -1, "goalNeeded": -1, "itemGoal": "?"},
+                                            "Sven Packmaster": {"currentMeter": -1, "gainPerBoss": 250},
+                                        },
+                                        "slayerProfitData": {
+                                            "Revenant Horror IV": {"slayerSpawnCost": 50000, "slayerCompletedCount": 18, "migrated": True},
+                                            "": {"slayerSpawnCost": 0, "slayerCompletedCount": 0, "migrated": False},
+                                        },
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        self.assertEqual(
+            mc_local.read_skyblockapi_slayer(inst, uuid_dashless, "Banana"),
+            {
+                "REVENANT_HORROR": {"xp": 9260, "meter_xp": 9230},
+                "TARANTULA_BROODFATHER": {"xp": 277, "meter_xp": 115},
+            },
+        )
+        self.assertEqual(
+            mc_local.read_skyblocker_dungeon_splits(inst, uuid_dashed, profile_id.replace("-", "")),
+            {
+                "F1": {
+                    "skyblocker.dungeons.splits.portalEntry": 4414,
+                    "skyblocker.dungeons.splits.bonzo": 8049,
+                },
+                "F5": {
+                    "skyblocker.dungeons.splits.livid": 12050,
+                },
+            },
+        )
+        self.assertEqual(
+            mc_local.read_skyhanni_fairy_souls(inst, uuid_dashless, "Banana"),
+            {
+                "fast_fairy_souls_enabled": True,
+                "total_found": {"HUB": 81, "THE_END": 0},
+                "found_coords_count": {"HUB": 2, "GOLD_MINES": 1},
+            },
+        )
+        self.assertEqual(
+            mc_local.read_skyhanni_slayer_data(inst, uuid_dashless, "Banana"),
+            {
+                "rng_meter": {
+                    "Revenant Horror": {"currentMeter": 9230, "gainPerBoss": 500, "goalNeeded": -1, "itemGoal": "?"},
+                },
+                "profit_summary": {
+                    "Revenant Horror IV": {"completed_count": 18, "spawn_cost": 50000.0},
+                },
+            },
+        )
+
+        merged = mc_local.read_all_local_snapshots(
+            inst, uuid_dashless, "Banana", conn=self.conn, profile_id=profile_id
+        )
+        self.assertIn("REVENANT_HORROR", merged["slayer_api"])
+        self.assertIn("F5", merged["dungeon_splits"])
+        self.assertTrue(merged["fairy_souls"]["fast_fairy_souls_enabled"])
+        self.assertEqual(merged["fairy_souls"]["total_found"]["HUB"], 81)
+        self.assertIn("Revenant Horror", merged["slayer_skyhanni"]["rng_meter"])
+        self.assertEqual(merged["slayer_skyhanni"]["profit_summary"]["Revenant Horror IV"]["completed_count"], 18)
 
 
 class TestWatcher(unittest.TestCase):

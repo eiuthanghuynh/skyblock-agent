@@ -26,6 +26,9 @@ _EVENT_COUNTER_MAP = {
     "experiment_addon": "experiments_addon",
     "rift_infusion_consumed": "rift_infusions",
     "rift_free_charge_used": "rift_free_charges",
+    "dungeon_run_complete": "dungeon_runs",
+    "slayer_boss_slain": "slayer_bosses",
+    "rare_drop": "rare_drops",
 }
 
 
@@ -149,6 +152,9 @@ def _empty_day_bucket() -> dict:
         "experiments_addon": 0,
         "rift_infusions": 0,
         "rift_free_charges": 0,
+        "dungeon_runs": 0,
+        "slayer_bosses": 0,
+        "rare_drops": 0,
         "fetchur_done": False,
         "puzzler_done": False,
     }
@@ -558,6 +564,9 @@ def get_daily_summary(
         "experiment_addon",
         "rift_infusion_consumed",
         "rift_free_charge_used",
+        "dungeon_run_complete",
+        "slayer_boss_slain",
+        "rare_drop",
     }
     for utc_ts, event_type, detail, source_file, occurrence_idx in rows:
         if event_type in utc_day_types:
@@ -646,6 +655,10 @@ def _format_milestone(event_type: str, detail: str) -> str | None:
         return detail or "Collection Level Up"
     if event_type == "king_talked":
         return f"Kings {detail}" if detail else "King Talked"
+    if event_type == "skill_level_up":
+        return f"Skill {detail}" if detail else "Skill Level Up"
+    if event_type == "bestiary_level_up":
+        return f"Bestiary {detail}" if detail else "Bestiary Level Up"
     return None
 
 

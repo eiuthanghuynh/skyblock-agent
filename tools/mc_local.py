@@ -20,12 +20,13 @@ import sb_ledger  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = ROOT / "profile" / "config.json"
-LOG_PARSER_VERSION = "4"
+LOG_PARSER_VERSION = "5"
 
 _MC_COLOR_RE = re.compile(r"§[0-9a-fk-orA-FK-ORzZ]")
+_PUA_RE = re.compile(r"[\ue000-\uf8ff]+")
 _LOG_TIME_RE = re.compile(r"^\[(\d{2}):(\d{2}):(\d{2})\]")
-_CHAT_LINE_RE = re.compile(r"^\[(\d{2}):(\d{2}):(\d{2})\]\s+\[[^\]]+\]:\s+\[CHAT\]\s+(.*)$")
-_CHAT_REPEAT_RE = re.compile(r"^(.*?)(?:\s*\((\d+)\))?$")
+_CHAT_LINE_RE = re.compile(r"^\[(\d{2}):(\d{2}):(\d{2})\]\s+\[[^\]]+\]:\s+\[CHAT\]\s+(.*)$", re.DOTALL)
+_CHAT_REPEAT_RE = re.compile(r"^(.*?)(?:\s*\((\d+)\))?$", re.DOTALL)
 _GZ_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-|\.)")
 
 _PROFILE_SWITCH_RE = re.compile(r"^You are playing on profile:\s+([A-Za-z0-9_]+)")
@@ -68,6 +69,19 @@ _SB_LEVEL_UP_RE = re.compile(r"^Level \d+\s*[-➡➜→>]+\s*\[(\d+)\]")
 _COLLECTION_UP_RE = re.compile(
     r"^COLLECTION LEVEL UP\s+(.+?)\s+([IVX\d]+)(?:\s*[-➜➡→>]+\s*([IVX\d]+))?$"
 )
+_DUNGEON_SBE_RE = re.compile(
+    r"^(?:-+(?:\\n|\s)+)?The Catacombs\s*-\s*(Entrance|[FM]\d+)\b"
+    r"(?:(?:\\n|.)*?(?:(?<=\\n)|\b)in\s+((?:\d+h\s*)?(?:\d+m\s*)?\d+s))?"
+    r"(?:\\n|.)*?(?:(?<=\\n)|\b)Score:\s*(\d+)\s*\(([A-S]\+?)\)",
+    re.DOTALL,
+)
+_DUNGEON_TEAM_SCORE_RE = re.compile(r"^Team Score:\s*(\d+)\s*\(([A-S]\+?)\)")
+_SLAYER_BOSS_SLAIN_RE = re.compile(r"^NICE!\s+SLAYER BOSS SLAIN!$")
+_RARE_DROP_RE = re.compile(
+    r"^(?:(?:CRAZY|VERY)\s+)?(?:RARE|INSANE|PRAY RNGESUS|PET)\s+DROP!\s+(.+?)(?:\s*\(\+\d+[^)]*\))?$"
+)
+_BESTIARY_UP_RE = re.compile(r"^BESTIARY\s+(.+?)\s+([IVX\d]+)\s*[-➡➜→>]+\s*([IVX\d]+)$")
+_SKILL_UP_RE = re.compile(r"^SKILL LEVEL UP\s+([A-Za-z]+)\s+([IVX\d]+)\s*[-➡➜→>]+\s*([IVX\d]+)$")
 
 
 def _local_tzinfo(local_tz: datetime.tzinfo | None = None) -> datetime.tzinfo:
@@ -171,6 +185,26 @@ def _match_chat_event(text: str) -> tuple[str, str] | None:
         item, tier_from, tier_to = m.group(1).strip(), m.group(2), m.group(3)
         detail = f"{item} {tier_from}->{tier_to}" if tier_to else f"{item} {tier_from}"
         return "collection_level_up", detail
+    if m := _DUNGEON_SBE_RE.match(text):
+        floor, duration, score, grade = m.group(1), m.group(2), m.group(3), m.group(4)
+        detail = f"{floor} Score {score} ({grade})"
+        if duration:
+            detail = f"{detail} {' '.join(duration.split())}"
+        return "dungeon_run_complete", detail
+    if m := _DUNGEON_TEAM_SCORE_RE.match(text):
+        return "dungeon_run_complete", f"Score {m.group(1)} ({m.group(2)})"
+    if _SLAYER_BOSS_SLAIN_RE.match(text):
+        return "slayer_boss_slain", "slain"
+    if "DROP!" in text:
+        clean_drop_line = _PUA_RE.sub("", text).strip()
+        if m := _RARE_DROP_RE.match(clean_drop_line):
+            item = m.group(1).strip()
+            if item:
+                return "rare_drop", item
+    if m := _BESTIARY_UP_RE.match(text):
+        return "bestiary_level_up", f"{m.group(1).strip()} {m.group(2)}->{m.group(3)}"
+    if m := _SKILL_UP_RE.match(text):
+        return "skill_level_up", f"{m.group(1)} {m.group(2)}->{m.group(3)}"
     return None
 
 
@@ -1005,6 +1039,155 @@ def read_skyblocker_accessories(instance_dir: Path | None, uuid: str, profile_id
     return out
 
 
+def read_skyblockapi_slayer(instance_dir: Path | None, uuid: str, profile_name: str) -> dict:
+    """Read SkyBlockAPI config/skyblockapi/slayer.json into {slayer_key: {xp, meter_xp}}."""
+    if not instance_dir or not str(uuid or "").strip() or not str(profile_name or "").strip():
+        return {}
+    sbapi_dir = Path(instance_dir) / "config" / "skyblockapi"
+    prof = _read_skyblockapi_file(sbapi_dir, "slayer.json", uuid, profile_name, [])
+    slayers = prof.get("slayers") if isinstance(prof, dict) else None
+    if not isinstance(slayers, dict):
+        return {}
+    out: dict[str, dict] = {}
+    for slayer_key, entry in slayers.items():
+        key = str(slayer_key).strip()
+        if not key or not isinstance(entry, dict):
+            continue
+        meter_raw = entry.get("meterXp") if "meterXp" in entry else entry.get("meter_xp")
+        out[key] = {
+            "xp": _clamp_nonneg_int(entry.get("xp")),
+            "meter_xp": _clamp_nonneg_int(meter_raw),
+        }
+    return out
+
+
+def read_skyblocker_dungeon_splits(
+    instance_dir: Path | None, uuid: str, profile_id: str
+) -> dict:
+    """Read Skyblocker config/skyblocker/dungeon_split_bests.json into {floor: {split_key: ms}}."""
+    if not instance_dir or not str(uuid or "").strip() or not str(profile_id or "").strip():
+        return {}
+    splits_path = Path(instance_dir) / "config" / "skyblocker" / "dungeon_split_bests.json"
+    data, err = _read_json_readonly(splits_path)
+    if err or not isinstance(data, dict):
+        return {}
+    player_entry = _lookup_uuid_key(data, uuid)
+    if not isinstance(player_entry, dict):
+        return {}
+    prof_entry = _lookup_uuid_key(player_entry, profile_id)
+    if not isinstance(prof_entry, dict):
+        return {}
+    out: dict[str, dict[str, int]] = {}
+    for floor, splits in prof_entry.items():
+        floor_key = str(floor).strip()
+        if not floor_key or not isinstance(splits, dict):
+            continue
+        out[floor_key] = {
+            str(sk): int(ms)
+            for sk, ms in splits.items()
+            if str(sk).strip() and isinstance(ms, (int, float)) and not isinstance(ms, bool)
+        }
+    return out
+
+
+def _read_skyhanni_player_profile(
+    instance_dir: Path | None, uuid: str, profile_name: str
+) -> tuple[dict | None, dict | None]:
+    if not instance_dir:
+        return None, None
+    cfg_path = Path(instance_dir) / "config" / "skyhanni" / "config.json"
+    data, err = _read_json_readonly(cfg_path)
+    if err or not isinstance(data, dict):
+        return None, None
+    storage = data.get("storage") if isinstance(data.get("storage"), dict) else {}
+    players = storage.get("players") if isinstance(storage.get("players"), dict) else {}
+    player_obj = _lookup_uuid_key(players, uuid) if str(uuid or "").strip() else None
+    prof = (
+        _lookup_profile_key(player_obj.get("profiles", {}), profile_name)
+        if isinstance(player_obj, dict) and str(profile_name or "").strip()
+        else None
+    )
+    return data, prof if isinstance(prof, dict) else None
+
+
+def read_skyhanni_fairy_souls(
+    instance_dir: Path | None, uuid: str, profile_name: str
+) -> dict:
+    """Read SkyHanni config/skyhanni/config.json fairySouls + misc.fastFairySouls read-only."""
+    data, prof = _read_skyhanni_player_profile(instance_dir, uuid, profile_name)
+    if data is None:
+        return {}
+    misc = data.get("misc") if isinstance(data.get("misc"), dict) else {}
+    if prof is None and "fastFairySouls" not in misc:
+        return {}
+    fs = prof.get("fairySouls") if isinstance(prof, dict) and isinstance(prof.get("fairySouls"), dict) else {}
+    total_raw = fs.get("totalFound") if isinstance(fs.get("totalFound"), dict) else {}
+    total_found = {
+        str(k).strip(): _clamp_nonneg_int(v)
+        for k, v in total_raw.items()
+        if str(k).strip()
+    }
+    found_raw = fs.get("found") if isinstance(fs.get("found"), dict) else {}
+    found_coords_count = {
+        str(k).strip(): len(v)
+        for k, v in found_raw.items()
+        if str(k).strip() and isinstance(v, list)
+    }
+    return {
+        "fast_fairy_souls_enabled": bool(misc.get("fastFairySouls", False)),
+        "total_found": total_found,
+        "found_coords_count": found_coords_count,
+    }
+
+
+def read_skyhanni_slayer_data(
+    instance_dir: Path | None, uuid: str, profile_name: str
+) -> dict:
+    """Read SkyHanni config/skyhanni/config.json slayerRngMeter + slayerProfitData read-only."""
+    if not str(uuid or "").strip() or not str(profile_name or "").strip():
+        return {}
+    _, prof = _read_skyhanni_player_profile(instance_dir, uuid, profile_name)
+    if prof is None:
+        return {}
+    if "slayerRngMeter" not in prof and "slayerProfitData" not in prof:
+        return {}
+
+    rng_meter: dict[str, dict] = {}
+    rng_raw = prof.get("slayerRngMeter")
+    if isinstance(rng_raw, dict):
+        for boss_name, entry in rng_raw.items():
+            key = str(boss_name).strip()
+            if not key or not isinstance(entry, dict):
+                continue
+            cur = entry.get("currentMeter")
+            if isinstance(cur, (int, float)) and not isinstance(cur, bool) and cur < 0:
+                continue
+            rng_meter[key] = dict(entry)
+
+    profit_summary: dict[str, dict] = {}
+    profit_raw = prof.get("slayerProfitData")
+    if isinstance(profit_raw, dict):
+        for boss_tier, entry in profit_raw.items():
+            key = str(boss_tier).strip()
+            if not key or not isinstance(entry, dict):
+                continue
+            completed = entry.get("slayerCompletedCount", entry.get("completedCount", 0))
+            spawn_cost = entry.get("slayerSpawnCost", entry.get("spawnCost", 0.0))
+            try:
+                spawn_val = float(spawn_cost or 0.0)
+            except (TypeError, ValueError):
+                spawn_val = 0.0
+            profit_summary[key] = {
+                "completed_count": _clamp_nonneg_int(completed),
+                "spawn_cost": spawn_val,
+            }
+
+    return {
+        "rng_meter": rng_meter,
+        "profit_summary": profit_summary,
+    }
+
+
 def read_all_local_snapshots(
     instance_dir: Path,
     uuid: str,
@@ -1014,11 +1197,15 @@ def read_all_local_snapshots(
     profile_id: str = "",
     now_ms: int | None = None,
 ) -> dict:
-    """Merge SkyHanni, SkyBlockAPI, SkyOcean chests, MarketGuard, and ledger kings_met."""
+    """Merge SkyHanni, SkyBlockAPI, Skyblocker, SkyOcean chests, MarketGuard, and ledger kings_met."""
     sh = read_skyhanni_snapshot(instance_dir, uuid, profile_name, now_ms=now_ms)
     sbapi = read_skyblockapi_snapshot(instance_dir, uuid, profile_name, now_ms=now_ms)
     chests, chest_errors = _read_skyocean_chests_with_errors(instance_dir, uuid, profile_name)
     mg = read_marketguard_snapshot(instance_dir, profile_id)
+    slayer_api = read_skyblockapi_slayer(instance_dir, uuid, profile_name)
+    dungeon_splits = read_skyblocker_dungeon_splits(instance_dir, uuid, profile_id)
+    fairy_souls = read_skyhanni_fairy_souls(instance_dir, uuid, profile_name)
+    slayer_skyhanni = read_skyhanni_slayer_data(instance_dir, uuid, profile_name)
 
     ledger_kings = sb_ledger.get_kings_met(conn, profile_name) if conn is not None else 0
     kings_met = max(len(sh.get("kings_talked_to", [])), ledger_kings)
@@ -1063,5 +1250,9 @@ def read_all_local_snapshots(
         },
         "island_chests_count": len(chests),
         "island_chests_total_items": sum(int(c.get("count", 1)) for c in chests),
+        "slayer_api": slayer_api,
+        "dungeon_splits": dungeon_splits,
+        "fairy_souls": fairy_souls,
+        "slayer_skyhanni": slayer_skyhanni,
         "errors": errors,
     }
