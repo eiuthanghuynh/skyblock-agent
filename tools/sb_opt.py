@@ -18,6 +18,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import mc_local  # noqa: E402
+import sb_bits  # noqa: E402
 from sb_constants import (  # noqa: E402
     HUNTING_REQ_BY_RARITY,
     IGNORED_ADMIN_ACCESSORIES,
@@ -2674,6 +2675,41 @@ def _build_parser() -> argparse.ArgumentParser:
         default=15,
         help="Max rows to display (default 15)",
     )
+
+    p_bits = sub.add_parser(
+        "bits-roi",
+        parents=[common],
+        help="Rank Elizabeth Bits Shop items by coins/Bit and compute Booster Cookie ROI",
+    )
+    p_bits.add_argument(
+        "--top",
+        type=int,
+        default=15,
+        help="Max rows to display (default 15; 0 = all)",
+    )
+    p_bits.add_argument(
+        "--fame-rank",
+        type=str,
+        default=None,
+        help="Override Fame Rank (e.g. STATESPERSON, PARAGON)",
+    )
+    p_bits.add_argument(
+        "--buy-mode",
+        choices=("instant", "order"),
+        default="instant",
+        help="Bazaar buy pricing mode for Booster Cookies and item inputs (default instant)",
+    )
+    p_bits.add_argument(
+        "--sell-mode",
+        choices=("offer", "instant"),
+        default="offer",
+        help="Bazaar sell pricing mode for Bits Shop outputs (default offer)",
+    )
+    p_bits.add_argument(
+        "--include-all",
+        action="store_true",
+        help="Include untradeable and 0-supply Bits Shop items",
+    )
     return parser
 
 
@@ -2826,6 +2862,17 @@ def main(argv: list[str] | None = None) -> int:
             print("--top must be >= 0 (use 0 to show all matched shards).", file=sys.stderr)
             return 2
 
+    if args.command == "bits-roi":
+        if args.top is not None and args.top < 0:
+            print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
+            return 2
+        if args.fame_rank is not None and str(args.fame_rank).strip():
+            try:
+                sb_bits.resolve_fame_rank(args.fame_rank)
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+
     detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
         refresh=refresh, need_prices=need_prices
     )
@@ -2834,6 +2881,7 @@ def main(argv: list[str] | None = None) -> int:
         "rift-mark",
         "cheapest-attributes",
         "shard-plan",
+        "bits-roi",
     ):
         print(
             f"Missing {sb_sync.DETAIL_PATH}. Run tools/sb_sync.py first to sync profile data.",
@@ -3064,6 +3112,43 @@ def main(argv: list[str] | None = None) -> int:
             min_listings=args.min_listings,
         )
         print(format_forge_profit(res, top=args.top))
+        return 0
+
+    if args.command == "bits-roi":
+        if detail is None and need_prices:
+            prices = sb_prices.load_market_prices(refresh=refresh)
+        catalog, _cat_stale = sb_bits.load_bits_shop_catalog(
+            instance_dir, refresh=refresh
+        )
+        fame_ranks = sb_bits.load_fame_ranks(instance_dir, refresh=refresh)
+        shards_catalog = sb_prices.load_attribute_shards(instance_dir, refresh=refresh)
+        items_by_id = sb_prices.load_hypixel_items(refresh=refresh)
+        uuid, profile_name = _extract_identity(detail, cfg)
+        community_center = (
+            mc_local.read_skyblockapi_snapshot(instance_dir, uuid, profile_name).get(
+                "community_center"
+            )
+            if instance_dir is not None and uuid
+            else None
+        )
+        try:
+            res = sb_bits.compute_bits_roi(
+                prices,
+                catalog,
+                fame_ranks=fame_ranks,
+                fame_rank=args.fame_rank,
+                community_center=community_center,
+                shards_catalog=shards_catalog,
+                items_by_id=items_by_id,
+                buy_mode=args.buy_mode,
+                sell_mode=args.sell_mode,
+                include_all=args.include_all,
+                top=args.top,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(sb_bits.format_bits_roi(res))
         return 0
 
     return 1
