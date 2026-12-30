@@ -2406,19 +2406,23 @@ def _extract_identity(detail: dict | None, cfg: dict) -> tuple[str, str]:
     return uuid, profile_name
 
 
-def _load_runtime_context(
-    refresh: bool = False, *, need_prices: bool = True
-) -> tuple[dict | None, dict, sb_prices.MarketPrices, list[dict], Path | None]:
-    cfg: dict = {}
+def _load_config_dict() -> dict:
     if sb_sync.CONFIG_PATH.exists():
         try:
             raw_cfg = json.loads(
                 sb_sync.CONFIG_PATH.read_text(encoding="utf-8", errors="replace")
             )
             if isinstance(raw_cfg, dict):
-                cfg = raw_cfg
+                return raw_cfg
         except (OSError, json.JSONDecodeError, ValueError):
-            cfg = {}
+            return {}
+    return {}
+
+
+def _load_runtime_context(
+    refresh: bool = False, *, need_prices: bool = True
+) -> tuple[dict | None, dict, sb_prices.MarketPrices, list[dict], Path | None]:
+    cfg = _load_config_dict()
 
     instance_dir = mc_local.get_mc_instance_dir(cfg)
     if not sb_sync.DETAIL_PATH.exists():
@@ -3285,13 +3289,19 @@ def main(argv: list[str] | None = None) -> int:
             print("--top must be >= 0 (use 0 to show all matched shards).", file=sys.stderr)
             return 2
 
+    preloaded_fame_ranks: dict[str, dict] | None = None
     if args.command == "bits-roi":
         if args.top is not None and args.top < 0:
             print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
             return 2
-        if args.fame_rank is not None and str(args.fame_rank).strip():
+        if args.fame_rank is not None:
+            if not str(args.fame_rank).strip():
+                print("Fame rank must not be empty.", file=sys.stderr)
+                return 2
+            inst_pre = mc_local.get_mc_instance_dir(_load_config_dict())
+            preloaded_fame_ranks = sb_bits.load_fame_ranks(inst_pre, refresh=refresh)
             try:
-                sb_bits.resolve_fame_rank(args.fame_rank)
+                sb_bits.resolve_fame_rank(args.fame_rank, preloaded_fame_ranks)
             except ValueError as exc:
                 print(str(exc), file=sys.stderr)
                 return 2
@@ -3556,7 +3566,11 @@ def main(argv: list[str] | None = None) -> int:
         catalog, _cat_stale = sb_bits.load_bits_shop_catalog(
             instance_dir, refresh=refresh
         )
-        fame_ranks = sb_bits.load_fame_ranks(instance_dir, refresh=refresh)
+        fame_ranks = (
+            preloaded_fame_ranks
+            if preloaded_fame_ranks is not None
+            else sb_bits.load_fame_ranks(instance_dir, refresh=refresh)
+        )
         shards_catalog = sb_prices.load_attribute_shards(instance_dir, refresh=refresh)
         items_by_id = sb_prices.load_hypixel_items(refresh=refresh)
         uuid, profile_name = _extract_identity(detail, cfg)

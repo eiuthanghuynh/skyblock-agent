@@ -109,11 +109,23 @@ def _is_valid_pets_constants(data: object) -> bool:
         return False
     levels = data.get("pet_levels")
     offsets = data.get("pet_rarity_offset")
-    if not isinstance(levels, list) or len(levels) < 99:
+    if not isinstance(levels, list) or not isinstance(offsets, dict) or not offsets:
         return False
-    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 for v in levels):
+    if not all(
+        isinstance(v, (int, float))
+        and not isinstance(v, bool)
+        and math.isfinite(v)
+        and v > 0
+        for v in levels
+    ):
         return False
-    if not isinstance(offsets, dict) or not offsets:
+    numeric_offsets = [
+        int(v)
+        for v in offsets.values()
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    ]
+    max_offset = max(numeric_offsets, default=20)
+    if len(levels) < max(119, max_offset + 99):
         return False
     return True
 

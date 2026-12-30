@@ -4,6 +4,7 @@
 import argparse
 import datetime
 import json
+import math
 import os
 import re
 import sys
@@ -577,6 +578,36 @@ def parse_rift_and_crimson(member: dict) -> tuple[dict, dict]:
     return rift, crimson
 
 
+def _as_dict(val: object) -> dict:
+    return val if isinstance(val, dict) else {}
+
+
+def _safe_int(val: object, default: int = 0) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    if isinstance(val, int):
+        return val
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(num):
+        return default
+    return int(num)
+
+
+def _safe_float(val: object, default: float = 0.0) -> float:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(num):
+        return default
+    return num
+
+
 def _parse_tier_map(raw: dict, prefix: str) -> dict[str, int]:
     out: dict[str, int] = {}
     for idx in range(5):
@@ -667,9 +698,9 @@ def build_profile_detail(
     active_slayer_quest = (
         {
             "type": sq_raw.get("type"),
-            "tier": int(sq_raw.get("tier", 0) or 0),
-            "start_timestamp": int(sq_raw.get("start_timestamp", 0) or 0),
-            "completion_state": int(sq_raw.get("completion_state", 0) or 0),
+            "tier": _safe_int(sq_raw.get("tier"), 0),
+            "start_timestamp": _safe_int(sq_raw.get("start_timestamp"), 0),
+            "completion_state": _safe_int(sq_raw.get("completion_state"), 0),
         }
         if isinstance(sq_raw, dict) and sq_raw
         else None
@@ -691,42 +722,39 @@ def build_profile_detail(
 
     # Essence & Perks
     essence_balances: dict[str, int] = {}
-    for ek, ev in (curr.get("essence") or {}).items():
+    for ek, ev in _as_dict(curr.get("essence")).items():
         if isinstance(ev, dict):
             cur_v = ev.get("current")
-            if isinstance(cur_v, (int, float)) and not isinstance(cur_v, bool):
+            if isinstance(cur_v, (int, float)) and not isinstance(cur_v, bool) and math.isfinite(cur_v):
                 essence_balances[str(ek)] = int(cur_v)
-        elif isinstance(ev, (int, float)) and not isinstance(ev, bool):
+        elif isinstance(ev, (int, float)) and not isinstance(ev, bool) and math.isfinite(ev):
             essence_balances[str(ek)] = int(ev)
     essence_perks = {
         str(pk): int(pv)
-        for pk, pv in (pdata.get("perks") or {}).items()
-        if isinstance(pv, (int, float)) and not isinstance(pv, bool)
+        for pk, pv in _as_dict(pdata.get("perks")).items()
+        if isinstance(pv, (int, float)) and not isinstance(pv, bool) and math.isfinite(pv)
     }
 
     # Bestiary
-    bestiary_raw = member.get("bestiary") or {}
-    if not isinstance(bestiary_raw, dict):
-        bestiary_raw = {}
+    bestiary_raw = _as_dict(member.get("bestiary"))
     bestiary_kills = {
         str(bk): int(bv)
-        for bk, bv in (bestiary_raw.get("kills") or {}).items()
-        if isinstance(bv, (int, float)) and not isinstance(bv, bool)
+        for bk, bv in _as_dict(bestiary_raw.get("kills")).items()
+        if isinstance(bv, (int, float)) and not isinstance(bv, bool) and math.isfinite(bv)
     }
     bestiary_deaths = {
         str(bk): int(bv)
-        for bk, bv in (bestiary_raw.get("deaths") or {}).items()
-        if isinstance(bv, (int, float)) and not isinstance(bv, bool)
+        for bk, bv in _as_dict(bestiary_raw.get("deaths")).items()
+        if isinstance(bv, (int, float)) and not isinstance(bv, bool) and math.isfinite(bv)
     }
-    bestiary_milestone = bestiary_raw.get("milestone")
-    if not isinstance(bestiary_milestone, dict):
-        bestiary_milestone = {}
+    bestiary_milestone = dict(_as_dict(bestiary_raw.get("milestone")))
 
     # Pets
     if pets_const is None:
         pets_const, _ = sb_pets.load_pet_leveling_constants(cache_dir=CACHE_DIR, allow_network=False)
-    pets_data = member.get("pets_data") or {}
-    pets_raw = pets_data.get("pets") or member.get("pets") or []
+    pets_data = _as_dict(member.get("pets_data"))
+    raw_pets_candidate = pets_data.get("pets") or member.get("pets") or []
+    pets_raw = [p for p in raw_pets_candidate if isinstance(p, dict)] if isinstance(raw_pets_candidate, list) else []
     active_pet_obj = next((p for p in pets_raw if p.get("active")), None)
     active_pet = (
         f"{str(active_pet_obj.get('tier', '')).title()} {str(active_pet_obj.get('type', '?')).replace('_', ' ').title()}"
@@ -736,7 +764,7 @@ def build_profile_detail(
     )
     pets_list = []
     for p in pets_raw:
-        p_exp = round(float(p.get("exp", 0) or 0), 1)
+        p_exp = round(_safe_float(p.get("exp"), 0.0), 1)
         p_lvl, p_max_lvl = sb_pets.compute_pet_level(p.get("type"), p.get("tier"), p_exp, pets_const)
         pets_list.append({
             "type": p.get("type"),
@@ -746,7 +774,7 @@ def build_profile_detail(
             "active": bool(p.get("active")),
             "level": p_lvl,
             "max_level": p_max_lvl,
-            "candyUsed": int(p.get("candyUsed", 0) or 0),
+            "candyUsed": _safe_int(p.get("candyUsed"), 0),
             "skin": p.get("skin"),
         })
     pet_score_info = sb_pets.compute_pet_score(pets_list, pets_const)
@@ -819,7 +847,7 @@ def build_profile_detail(
             "catacombs_level": cata_lvl,
             "catacombs_xp": round(cata_xp, 1),
             "selected_dungeon_class": dng.get("selected_dungeon_class"),
-            "dungeon_secrets": int(dng.get("secrets", 0) or 0),
+            "dungeon_secrets": _safe_int(dng.get("secrets"), 0),
             "classes": classes,
             "floor_completions": cata_obj.get("tier_completions") or {},
             "fastest_time_s_plus": cata_obj.get("fastest_time_s_plus") or {},

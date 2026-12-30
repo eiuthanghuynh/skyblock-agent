@@ -4,6 +4,7 @@
 import datetime
 import gzip
 import json
+import math
 import re
 import sqlite3
 import sys
@@ -71,8 +72,8 @@ _COLLECTION_UP_RE = re.compile(
 )
 _DUNGEON_SBE_RE = re.compile(
     r"^(?:-+(?:\\n|\s)+)?The Catacombs\s*-\s*(Entrance|[FM]\d+)\b"
-    r"(?:(?:\\n|.)*?(?:(?<=\\n)|\b)in\s+((?:\d+h\s*)?(?:\d+m\s*)?\d+s))?"
-    r"(?:\\n|.)*?(?:(?<=\\n)|\b)Score:\s*(\d+)\s*\(([A-S]\+?)\)",
+    r"(?:.*?(?:(?<=\\n)|\b)in\s+((?:\d+h\s*)?(?:\d+m\s*)?\d+s))?"
+    r".*?(?:(?<=\\n)|\b)Score:\s*(\d+)\s*\(([A-S]\+?)\)",
     re.DOTALL,
 )
 _DUNGEON_TEAM_SCORE_RE = re.compile(r"^Team Score:\s*(\d+)\s*\(([A-S]\+?)\)")
@@ -80,8 +81,8 @@ _SLAYER_BOSS_SLAIN_RE = re.compile(r"^NICE!\s+SLAYER BOSS SLAIN!$")
 _RARE_DROP_RE = re.compile(
     r"^(?:(?:CRAZY|VERY)\s+)?(?:RARE|INSANE|PRAY RNGESUS|PET)\s+DROP!\s+(.+?)(?:\s*\(\+\d+[^)]*\))?$"
 )
-_BESTIARY_UP_RE = re.compile(r"^BESTIARY\s+(.+?)\s+([IVX\d]+)\s*[-➡➜→>]+\s*([IVX\d]+)$")
-_SKILL_UP_RE = re.compile(r"^SKILL LEVEL UP\s+([A-Za-z]+)\s+([IVX\d]+)\s*[-➡➜→>]+\s*([IVX\d]+)$")
+_BESTIARY_UP_RE = re.compile(r"^BESTIARY\s+(.+?)\s+([IVXLCDM\d]+)\s*[-➡➜→>]+\s*([IVXLCDM\d]+)$")
+_SKILL_UP_RE = re.compile(r"^SKILL LEVEL UP\s+([A-Za-z]+)\s+([IVXLCDM\d]+)\s*[-➡➜→>]+\s*([IVXLCDM\d]+)$")
 
 
 def _local_tzinfo(local_tz: datetime.tzinfo | None = None) -> datetime.tzinfo:
@@ -810,7 +811,11 @@ def read_skyblockapi_snapshot(
         bits_map = community_center["bitsAvailable"]
         val = _lookup_profile_key(bits_map, profile_name)
         community_center = dict(community_center)
-        community_center["bitsAvailable"] = int(val) if isinstance(val, (int, float)) else 0
+        community_center["bitsAvailable"] = (
+            int(val)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
+            else 0
+        )
     local_currency = _read_skyblockapi_file(sbapi_dir, "currency.json", uuid, profile_name, errors)
     local_election = _read_skyblockapi_election_with_errors(sbapi_dir, errors)
 

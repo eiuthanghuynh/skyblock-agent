@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bits-to-Coins shop analyzer and Booster Cookie ROI calculator."""
 
+import math
 from pathlib import Path
 import sys
 import time
@@ -280,6 +281,18 @@ def resolve_fame_rank(
     raise ValueError(f"Unknown fame rank {fame_rank!r}. Valid ranks: {valid}")
 
 
+def _positive_finite_float(raw: object) -> float | None:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val) or val <= 0.0:
+        return None
+    return val
+
+
 def _price_single_market_id(
     market_id: str,
     prices: sb_prices.MarketPrices,
@@ -288,34 +301,40 @@ def _price_single_market_id(
 ) -> dict:
     bz_entry = prices.bazaar.get(market_id)
     if isinstance(bz_entry, dict):
-        qs = bz_entry.get("quick_status") or {}
-        key = "buyPrice" if sell_mode == "offer" else "sellPrice"
-        raw = qs.get(key)
-        if raw is not None and float(raw) > 0:
-            gross = float(raw)
-            tax = gross * BZ_TAX_RATE
-            net = gross * (1.0 - BZ_TAX_RATE)
-            return {
-                "market_id": market_id,
-                "source": "bazaar",
-                "gross_price": gross,
-                "fee": 0.0,
-                "tax": tax,
-                "net_proceeds": net,
-                "low_liq": False,
-                "ah_count": None,
-                "status": "ok",
-            }
+        qs = bz_entry.get("quick_status")
+        if isinstance(qs, dict):
+            key = "buyPrice" if sell_mode == "offer" else "sellPrice"
+            gross = _positive_finite_float(qs.get(key))
+            if gross is not None:
+                tax = gross * BZ_TAX_RATE
+                net = gross * (1.0 - BZ_TAX_RATE)
+                return {
+                    "market_id": market_id,
+                    "source": "bazaar",
+                    "gross_price": gross,
+                    "fee": 0.0,
+                    "tax": tax,
+                    "net_proceeds": net,
+                    "low_liq": False,
+                    "ah_count": None,
+                    "status": "ok",
+                }
 
     ah_entry = prices.ah_live.get(market_id)
     ah_count = 0
-    lowest = None
+    lbin = None
     if isinstance(ah_entry, dict):
-        ah_count = int(ah_entry.get("count") or 0)
-        lowest = ah_entry.get("lowest")
+        raw_count = ah_entry.get("count")
+        if not isinstance(raw_count, bool) and raw_count is not None:
+            try:
+                c_val = float(raw_count)
+                if math.isfinite(c_val):
+                    ah_count = int(c_val)
+            except (TypeError, ValueError):
+                ah_count = 0
+        lbin = _positive_finite_float(ah_entry.get("lowest"))
 
-    if ah_count > 0 and lowest is not None and float(lowest) > 0:
-        lbin = float(lowest)
+    if ah_count > 0 and lbin is not None:
         fee, claim_tax = ah_bin_fees(lbin)
         net = max(0.0, lbin - fee - claim_tax)
         return {
@@ -483,7 +502,7 @@ def _extract_bits_available(community_center: dict | None) -> int:
     raw = community_center.get("bits_available")
     if raw is None:
         raw = community_center.get("bitsAvailable")
-    if isinstance(raw, (int, float)):
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw):
         return max(0, int(raw))
     return 0
 
@@ -507,11 +526,15 @@ def compute_bits_roi(
         raise ValueError(f"Unsupported buy mode: {buy_mode}")
     if sell_mode not in ("offer", "instant"):
         raise ValueError(f"Unsupported sell mode: {sell_mode}")
+    if top is not None and top < 0:
+        raise ValueError("top must be >= 0")
 
     ranks = fame_ranks if fame_ranks else DEFAULT_FAME_RANKS
     norm_ranks = {str(k).strip().upper(): v for k, v in ranks.items()}
 
-    if fame_rank is not None and str(fame_rank).strip():
+    if fame_rank is not None:
+        if not str(fame_rank).strip():
+            raise ValueError("Fame rank must not be empty.")
         rank_key, rank_info = resolve_fame_rank(fame_rank, norm_ranks)
         rank_source = "cli"
     elif isinstance(community_center, dict) and community_center.get("rank"):

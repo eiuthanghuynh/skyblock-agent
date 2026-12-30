@@ -1435,6 +1435,54 @@ class TestMcLocal(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_v5_roman_40_to_60_and_dungeon_sbe_redos_guard(self):
+        import time as _time
+
+        lines = [
+            "[12:00:00] [Render thread/INFO]: [CHAT] SKILL LEVEL UP Farming XXXIX ➜ XL",
+            "[12:01:00] [Render thread/INFO]: [CHAT] SKILL LEVEL UP Mining XLIX ➜ L",
+            "[12:02:00] [Render thread/INFO]: [CHAT] SKILL LEVEL UP Enchanting LIX ➜ LX",
+            "[12:03:00] [Render thread/INFO]: [CHAT] BESTIARY Crypt Ghoul XXXIX ➜ XL",
+        ]
+        events, _ = mc_local.parse_chat_lines(
+            lines,
+            base_local_date=datetime.date(2026, 12, 30),
+            source_file="latest.log",
+            default_profile="Banana",
+            local_tz=self.GMT7,
+        )
+        got = [(e["event_type"], e["detail"]) for e in events]
+        self.assertEqual(
+            got,
+            [
+                ("skill_level_up", "Farming XXXIX->XL"),
+                ("skill_level_up", "Mining XLIX->L"),
+                ("skill_level_up", "Enchanting LIX->LX"),
+                ("bestiary_level_up", "Crypt Ghoul XXXIX->XL"),
+            ],
+        )
+
+        # ReDoS guard: missing Score: with many literal \n must fail fast
+        t0 = _time.monotonic()
+        self.assertIsNone(mc_local._DUNGEON_SBE_RE.match("The Catacombs - F7 " + (r"\n" * 30)))
+        elapsed = _time.monotonic() - t0
+        self.assertLess(elapsed, 0.1)
+
+        # Real SBE dungeon summary lines still match
+        m1 = mc_local._DUNGEON_SBE_RE.match(
+            "---------------------------------\\n\\n"
+            "            The Catacombs - F5\\n\\n"
+            "         Defeated Livid in 03m 01s\\n"
+            "               Score: 312 (S+)\\n"
+        )
+        self.assertIsNotNone(m1)
+        self.assertEqual(m1.groups(), ("F5", "03m 01s", "312", "S+"))
+        m2 = mc_local._DUNGEON_SBE_RE.match(
+            "The Catacombs - Entrance\\nDefeated The Watcher in 01m 12s\\nScore: 280 (S)"
+        )
+        self.assertIsNotNone(m2)
+        self.assertEqual(m2.groups(), ("Entrance", "01m 12s", "280", "S"))
+
     def test_v5_modpack_readers_degradation_and_snapshot_wiring(self):
         uuid_dashless = "3168e3dcaf9b43ff98b2d3d72e12cb30"
         uuid_dashed = "3168e3dc-af9b-43ff-98b2-d3d72e12cb30"

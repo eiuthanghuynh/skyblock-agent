@@ -14,9 +14,11 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import mc_local  # noqa: E402
 import sb_bits  # noqa: E402
 import sb_opt  # noqa: E402
 import sb_prices  # noqa: E402
+import sb_sync  # noqa: E402
 
 
 def _make_44_elizabeth_json() -> dict:
@@ -404,6 +406,104 @@ class TestBitsRoiCLI(unittest.TestCase):
                 rc = sb_opt.main(["bits-roi", "--fame-rank", "NOT_A_RANK"])
         self.assertEqual(rc, 2)
         mock_prices.assert_not_called()
+
+    def test_empty_fame_rank_returns_exit_code_2_before_loading_prices(self):
+        err_buf = io.StringIO()
+        with mock.patch.object(sb_prices, "load_market_prices") as mock_prices:
+            with redirect_stderr(err_buf):
+                rc = sb_opt.main(["bits-roi", "--fame-rank", ""])
+        self.assertEqual(rc, 2)
+        mock_prices.assert_not_called()
+
+    def test_custom_local_fame_rank_accepted_by_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "mc"
+            fame_path = inst / "skyhanni" / "shrepo" / "constants" / "FameRank.json"
+            fame_path.parent.mkdir(parents=True, exist_ok=True)
+            fame_path.write_text(
+                json.dumps(
+                    {
+                        "fame_rank": {
+                            "CUSTOM_LOCAL": {
+                                "name": "Custom Local",
+                                "bits_multiplier": 2.5,
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg_path = root / "config.json"
+            cfg_path.write_text(json.dumps({"mc_instance_dir": str(inst)}), encoding="utf-8")
+            prices = sb_prices.MarketPrices(
+                bazaar={
+                    "BOOSTER_COOKIE": _bz_product(10_000_000.0, 9_500_000.0),
+                    "KISMET_FEATHER": _bz_product(1_500_000.0, 1_400_000.0),
+                }
+            )
+            catalog = [{"result_id": "KISMET_FEATHER", "result_qty": 1, "bits_cost": 1350, "extra_costs": []}]
+            out_buf = io.StringIO()
+            with (
+                mock.patch.object(sb_sync, "CONFIG_PATH", cfg_path),
+                mock.patch.object(sb_sync, "DETAIL_PATH", root / "missing_detail.json"),
+                mock.patch.object(sb_prices, "load_market_prices", return_value=prices),
+                mock.patch.object(sb_bits, "load_bits_shop_catalog", return_value=(catalog, False)),
+                mock.patch.object(sb_prices, "load_attribute_shards", return_value={}),
+                mock.patch.object(sb_prices, "load_hypixel_items", return_value={}),
+            ):
+                with mock.patch("sys.stdout", out_buf):
+                    rc = sb_opt.main(["bits-roi", "--fame-rank", "CUSTOM_LOCAL"])
+            self.assertEqual(rc, 0)
+            self.assertIn("Custom Local (CUSTOM_LOCAL, 2.50x via cli)", out_buf.getvalue())
+
+    def test_guards_bits_bool_nonfinite_prices_and_negative_top(self):
+        # 1. bitsAvailable: True / NaN in sb_bits & mc_local
+        self.assertEqual(sb_bits._extract_bits_available({"bitsAvailable": True}), 0)
+        self.assertEqual(sb_bits._extract_bits_available({"bits_available": float("nan")}), 0)
+
+        uuid_dashless = "3168e3dcaf9b43ff98b2d3d72e12cb30"
+        uuid_dashed = "3168e3dc-af9b-43ff-98b2-d3d72e12cb30"
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = Path(tmp) / "mc"
+            sbapi = inst / "config" / "skyblockapi"
+            sbapi.mkdir(parents=True, exist_ok=True)
+            (sbapi / "community_center.json").write_text(
+                json.dumps(
+                    {
+                        "@skyblockapi:data": {
+                            uuid_dashed: {"bitsAvailable": {"Banana": True}}
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            snap = mc_local.read_skyblockapi_snapshot(inst, uuid_dashless, "Banana")
+            self.assertEqual(snap["community_center"]["bitsAvailable"], 0)
+
+        # 2. NaN / non-numeric / bool price does not crash
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "KISMET_FEATHER": {"quick_status": {"buyPrice": float("nan"), "sellPrice": "bad"}},
+                "HEAT_CORE": {"quick_status": {"buyPrice": True, "sellPrice": float("inf")}},
+            },
+        )
+        prices.ah_live = {
+            "KISMET_FEATHER": {"lowest": "not-a-num", "count": 5},
+            "HEAT_CORE": {"lowest": float("nan"), "count": True},
+        }
+        res_k = sb_bits.resolve_bits_item_market("KISMET_FEATHER", prices)
+        self.assertIsNone(res_k["net_proceeds"])
+        self.assertEqual(res_k["status"], "no_supply")
+        res_h = sb_bits.resolve_bits_item_market("HEAT_CORE", prices)
+        self.assertIsNone(res_h["net_proceeds"])
+        self.assertEqual(res_h["status"], "no_supply")
+
+        # 3. compute_bits_roi top=-1 and fame_rank="" raise ValueError
+        with self.assertRaises(ValueError):
+            sb_bits.compute_bits_roi(sb_prices.MarketPrices(), [], top=-1)
+        with self.assertRaises(ValueError):
+            sb_bits.compute_bits_roi(sb_prices.MarketPrices(), [], fame_rank="")
 
 
 if __name__ == "__main__":

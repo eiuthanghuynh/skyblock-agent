@@ -2308,6 +2308,54 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
         self.assertIn("zombie: Lv 0 (0 XP) | T1:0", out_ds)
         self.assertNotIn("RNG Meter:", out_ds)
 
+    def test_v030_build_profile_detail_malformed_fields(self):
+        uuid = "00000000000040008000000000000001"
+        profile_obj = {
+            "profile_id": "11111111111141118111111111111111",
+            "cute_name": "Banana",
+            "members": {
+                uuid: {
+                    "currencies": {"coin_purse": 100.0, "essence": "bad"},
+                    "player_data": {"perks": "bad"},
+                    "dungeons": {"secrets": "bad"},
+                    "slayer": {
+                        "slayer_quest": {
+                            "type": "zombie",
+                            "tier": "bad",
+                            "start_timestamp": True,
+                            "completion_state": float("nan"),
+                        }
+                    },
+                    "bestiary": {
+                        "kills": "bad",
+                        "deaths": ["bad"],
+                        "milestone": {"last_claimed_milestone": 5},
+                    },
+                    "pets_data": {
+                        "pets": [
+                            None,
+                            "bad-entry",
+                            {"type": "WOLF", "tier": "LEGENDARY", "exp": "bad", "candyUsed": "bad"},
+                        ]
+                    },
+                }
+            },
+        }
+        detail = sb_sync.build_profile_detail("TestPlayer", uuid, profile_obj, None, None, {}, {})
+        self.assertEqual(detail["combat"]["dungeon_secrets"], 0)
+        self.assertEqual(
+            detail["combat"]["active_slayer_quest"],
+            {"type": "zombie", "tier": 0, "start_timestamp": 0, "completion_state": 0},
+        )
+        self.assertEqual(detail["essence"]["balances"], {})
+        self.assertEqual(detail["essence"]["perks"], {})
+        self.assertEqual(detail["bestiary"]["kills"], {})
+        self.assertEqual(detail["bestiary"]["deaths"], {})
+        self.assertEqual(detail["bestiary"]["milestone"], {"last_claimed_milestone": 5})
+        self.assertEqual(detail["pets"]["count"], 1)
+        self.assertEqual(detail["pets"]["list"][0]["exp"], 0.0)
+        self.assertEqual(detail["pets"]["list"][0]["candyUsed"], 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

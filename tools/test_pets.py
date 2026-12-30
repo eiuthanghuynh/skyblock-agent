@@ -233,6 +233,32 @@ class TestLoadPetConstants(unittest.TestCase):
             disk_data = json.loads(cache_file.read_text(encoding="utf-8"))
             self.assertIn("REMOTE_OK", disk_data["custom_pet_leveling"])
 
+    def test_rejects_short_levels_and_nonfinite_entries_without_poisoning_cache(self):
+        short_payload = {
+            "pet_rarity_offset": dict(sb_pets.DEFAULT_RARITY_OFFSET),
+            "pet_levels": [100] * 100,
+        }
+        inf_payload = {
+            "pet_rarity_offset": dict(sb_pets.DEFAULT_RARITY_OFFSET),
+            "pet_levels": [float("inf")] * 119,
+        }
+        self.assertFalse(sb_pets._is_valid_pets_constants(short_payload))
+        self.assertFalse(sb_pets._is_valid_pets_constants(inf_payload))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp) / "cache"
+            cache_file = cache_dir / "neu_pets_constants.json"
+
+            for bad_payload in (short_payload, inf_payload):
+                data, loaded = sb_pets.load_pet_leveling_constants(
+                    None,
+                    cache_dir=cache_dir,
+                    fetcher=lambda _url, p=bad_payload: p,
+                )
+                self.assertFalse(loaded)
+                self.assertEqual(len(data["pet_levels"]), 119)
+                self.assertFalse(cache_file.exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
