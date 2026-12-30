@@ -2002,6 +2002,24 @@ class TestCheapestMinions(unittest.TestCase):
         self.assertTrue(mushroom_by_id["unlocked"])
         self.assertEqual(mushroom_by_id["unlock_status"], "OK")
 
+        # VOIDLING requires Enderman Slayer 4; MYCELIUM/RED_SAND avoid nested parentheses
+        self.assertEqual(
+            sb_opt._minion_unlock_status("VOIDLING", 0, {"combat": {"slayers": {"enderman": {"level": 3}}}}),
+            (False, "Need Enderman Slayer 4"),
+        )
+        self.assertEqual(
+            sb_opt._minion_unlock_status("VOIDLING", 0, {"combat": {"slayers": {"enderman": {"level": 4}}}}),
+            (True, "OK"),
+        )
+        self.assertEqual(
+            sb_opt._minion_unlock_status("MYCELIUM", 0, {"collections": {}}),
+            (False, "Need Mycelium I (Crimson Isle - 500 Mage Rep)"),
+        )
+        self.assertEqual(
+            sb_opt._minion_unlock_status("RED_SAND", 0, {"collections": {}}),
+            (False, "Need Red Sand I (Crimson Isle - 500 Barbarian Rep)"),
+        )
+
     def test_owned_and_placed_minion_locator_and_compact_vs_flat_formatting(self):
         catalog = {
             "source": "neurepo",

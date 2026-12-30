@@ -361,13 +361,16 @@ skyblock-agent/
 │   ├── sb_delta.py                   # Manual in-session progress notes
 │   ├── sb_constants.py               # Verified SkyBlock tables, taxes & wiki anchors
 │   ├── sb_prices.py                  # Live Bazaar/AH pricing & recipe catalog compiler
+│   ├── sb_bits.py                    # Bits Shop ROI & Fame Rank multiplier engine
+│   ├── sb_calendar.py                # SkyBlock epoch calendar & event lookahead
+│   ├── sb_pets.py                    # Pet stats, perks & Patch 0.28 override resolver
 │   ├── sb_shards.py                  # Content-aware Hunting Attribute Shard advisor engine
 │   ├── sb_rift_state.py              # Rift guide evaluator, accessories & Enigma guides
 │   ├── sb_ledger.py                  # Local SQLite ledger (events, snapshots, overrides)
 │   ├── mc_local.py                   # Read-only log parser & mod config reader
 │   ├── nbt_parser.py                 # Pure-Python Minecraft NBT inventory decoder
 │   ├── tips_catalog.json             # Curated SkyBlock tips catalog
-│   └── test_*.py                     # Unit test suite (9 test modules)
+│   └── test_*.py                     # Unit test suite (12 test modules)
 ├── LICENSE                           # MIT License
 └── .gitignore                        # Ignores .env, data/, caches, and logs
 ```
