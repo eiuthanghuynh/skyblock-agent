@@ -3190,8 +3190,26 @@ def _load_config_dict() -> dict:
     return {}
 
 
+_IRONMAN_NO_PRICE_COMMANDS = frozenset(
+    {
+        "missing-mp",
+        "cheapest-minions",
+        "forge-profit",
+        "cheapest-attributes",
+        "shard-plan",
+        "cheapest-pets",
+        "essence-shop",
+        "cheapest-sbxp",
+    }
+)
+
+
 def _load_runtime_context(
-    refresh: bool = False, *, need_prices: bool = True
+    refresh: bool = False,
+    *,
+    need_prices: bool = True,
+    mode_arg: str = "auto",
+    command: str | None = None,
 ) -> tuple[dict | None, dict, sb_prices.MarketPrices, list[dict], Path | None]:
     cfg = _load_config_dict()
 
@@ -3216,9 +3234,14 @@ def _load_runtime_context(
         if instance_dir is not None and uuid and profile_name
         else []
     )
+    load_prices_now = bool(need_prices)
+    if load_prices_now and command in _IRONMAN_NO_PRICE_COMMANDS:
+        early_mode, _ = sb_ironman.resolve_profile_mode(detail, mode_arg)
+        if early_mode == "ironman":
+            load_prices_now = False
     prices = (
         sb_prices.load_market_prices(refresh=refresh)
-        if need_prices
+        if load_prices_now
         else sb_prices.MarketPrices()
     )
     return detail, cfg, prices, island_chests, instance_dir
@@ -4468,7 +4491,7 @@ def _prepare_rift_mark_argv(raw_argv: list[str]) -> list[str]:
     i = 0
     while i < len(tail):
         tok = tail[i]
-        if tok == "--kind":
+        if tok in ("--kind", "--format", "--mode"):
             opts.append(tok)
             if i + 1 < len(tail):
                 opts.append(tail[i + 1])
@@ -4495,14 +4518,7 @@ def main(argv: list[str] | None = None) -> int:
         "bestiary-plan",
     ) and not (
         mode_arg == "ironman"
-        and args.command
-        in (
-            "missing-mp",
-            "cheapest-minions",
-            "forge-profit",
-            "cheapest-attributes",
-            "shard-plan",
-        )
+        and args.command in _IRONMAN_NO_PRICE_COMMANDS
     )
 
     if args.command == "shard-plan":
@@ -4564,7 +4580,10 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
-        refresh=refresh, need_prices=need_prices
+        refresh=refresh,
+        need_prices=need_prices,
+        mode_arg=mode_arg,
+        command=args.command,
     )
     effective_mode, mode_warning = sb_ironman.resolve_profile_mode(detail, mode_arg)
     is_ironman = effective_mode == "ironman"
@@ -4916,6 +4935,13 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
+        if not catalog:
+            warn_msg = "Bestiary catalog is empty (local neurepo/constants/bestiary.json not found and network fetch unavailable)."
+            print(f"[!] {warn_msg}", file=sys.stderr)
+            if isinstance(res, dict):
+                res["catalog_empty"] = True
+                if not res.get("diagnostic"):
+                    res["diagnostic"] = warn_msg
         _emit_opt_output("bestiary-plan", res, lambda: sb_bestiary.format_bestiary_plan(res), output_format)
         return 0
 
@@ -4939,10 +4965,13 @@ def main(argv: list[str] | None = None) -> int:
                 taming_cap=args.taming_cap,
                 include_untradeable=args.include_untradeable,
                 include_max_level=args.include_max_level,
+                ironman=is_ironman,
             )
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
+        if mode_warning:
+            res["mode_warning"] = mode_warning
         _emit_opt_output("cheapest-pets", res, lambda: sb_pets.format_cheapest_pets(res), output_format)
         return 0
 
@@ -4960,10 +4989,20 @@ def main(argv: list[str] | None = None) -> int:
                     prices,
                     buy_mode=args.buy_mode,
                     gear_filter=args.gear_filter,
+                    ironman=is_ironman,
                 )
             except ValueError as exc:
                 print(str(exc), file=sys.stderr)
                 return 2
+            if args.shop:
+                shop_note = f"--shop '{args.shop}' is ignored in --gear mode."
+                res["diagnostic"] = (
+                    f"{res['diagnostic']} | {shop_note}"
+                    if res.get("diagnostic")
+                    else shop_note
+                )
+            if mode_warning:
+                res["mode_warning"] = mode_warning
             _emit_opt_output("essence-shop", res, lambda: sb_essence.format_gear_star_costs(res), output_format)
             return 0
         shops_catalog, _shops_stale = sb_essence.load_essence_shops_catalog(
@@ -4978,10 +5017,13 @@ def main(argv: list[str] | None = None) -> int:
                 buy_mode=args.buy_mode,
                 top=args.top,
                 include_maxed=args.include_maxed,
+                ironman=is_ironman,
             )
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
+        if mode_warning:
+            res["mode_warning"] = mode_warning
         _emit_opt_output("essence-shop", res, lambda: sb_essence.format_essence_shop_plan(res), output_format)
         return 0
 
@@ -5029,6 +5071,7 @@ def main(argv: list[str] | None = None) -> int:
             include_locked=args.include_locked,
             island_chests=island_chests,
             catalog=catalog,
+            ironman=is_ironman,
         )
         museum_res = compute_donatable_museum(
             detail,
@@ -5044,6 +5087,7 @@ def main(argv: list[str] | None = None) -> int:
             top=0,
             island_chests=island_chests,
             placed_minions=placed_minions,
+            ironman=is_ironman,
         )
         attributes_res = compute_cheapest_attributes(
             detail,
@@ -5054,14 +5098,19 @@ def main(argv: list[str] | None = None) -> int:
             budget=None,
             include_locked=args.include_locked,
             top=0,
+            ironman=is_ironman,
         )
-        pets_res = sb_pets.compute_cheapest_pets(
-            detail,
-            pet_catalog,
-            prices,
-            pets_const=pets_const,
-            budget=None,
-            top=0,
+        pets_res = (
+            None
+            if is_ironman
+            else sb_pets.compute_cheapest_pets(
+                detail,
+                pet_catalog,
+                prices,
+                pets_const=pets_const,
+                budget=None,
+                top=0,
+            )
         )
         essence_res = sb_essence.compute_essence_shop_plan(
             detail,
@@ -5069,6 +5118,7 @@ def main(argv: list[str] | None = None) -> int:
             prices,
             buy_mode=args.buy_mode,
             top=0,
+            ironman=is_ironman,
         )
         bestiary_res = sb_bestiary.compute_bestiary_plan(
             detail,
@@ -5088,6 +5138,7 @@ def main(argv: list[str] | None = None) -> int:
                 bestiary_res=bestiary_res,
                 budget=args.budget,
                 top=args.top,
+                ironman=is_ironman,
             )
         except ValueError as exc:
             print(str(exc), file=sys.stderr)

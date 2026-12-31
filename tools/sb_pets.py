@@ -351,6 +351,9 @@ def compute_pet_score(
         pet_type = str(p.get("type") or "").strip().upper()
         if not pet_type:
             continue
+        fam = canonical_pet_family(pet_type)
+        if not fam:
+            continue
         tier = str(p.get("tier") or "").strip().upper()
         score = RARITY_PET_SCORE.get(tier, 0)
         if "exp" in p and p.get("exp") is not None:
@@ -362,7 +365,7 @@ def compute_pet_score(
                 max_lvl = int(p.get("max_level") or max_lvl)
         else:
             lvl, max_lvl = compute_pet_level(pet_type, tier, 0, const)
-        groups.setdefault(pet_type, []).append((score, lvl, max_lvl, tier))
+        groups.setdefault(fam, []).append((score, lvl, max_lvl, tier))
 
     pet_score = 0
     max_level_pets = 0
@@ -559,6 +562,8 @@ def _price_standard_pet_candidate(
     soulbound: bool,
     is_max_upgrade: bool,
     prices: sb_prices.MarketPrices,
+    *,
+    ironman: bool = False,
 ) -> dict:
     """Resolve price, AH listing count, source tag, and low-liquidity flag."""
     npc_info = (
@@ -574,6 +579,23 @@ def _price_standard_pet_candidate(
             "price": None,
             "ah_count": 0,
             "source": "soulbound",
+            "npc": npc_name,
+            "low_liq": False,
+        }
+
+    if ironman:
+        if npc_coins is not None:
+            return {
+                "price": float(npc_coins),
+                "ah_count": 0,
+                "source": "npc",
+                "npc": npc_name,
+                "low_liq": False,
+            }
+        return {
+            "price": None,
+            "ah_count": 0,
+            "source": "npc_unpriced" if npc_name else "ironman",
             "npc": npc_name,
             "low_liq": False,
         }
@@ -620,6 +642,7 @@ def _compute_taming_cap(
     *,
     budget: float | None,
     top: int | None,
+    ironman: bool = False,
 ) -> dict:
     pets_block = detail.get("pets") if isinstance(detail, dict) and isinstance(detail.get("pets"), dict) else {}
     raw_sacrificed = pets_block.get("sacrificed_pets") if isinstance(pets_block.get("sacrificed_pets"), list) else []
@@ -670,6 +693,22 @@ def _compute_taming_cap(
             )
             continue
 
+        if ironman:
+            missing_rows.append(
+                {
+                    "pet_id": pet_id,
+                    "min_rarity": min_rarity,
+                    "rarity": min_rarity,
+                    "price": None,
+                    "ah_count": 0,
+                    "low_liq": False,
+                    "source": "ironman",
+                    "note": note,
+                    "done": False,
+                }
+            )
+            continue
+
         min_idx = _RARITY_ORDER.get(min_rarity, 0)
         best_rarity: str | None = None
         best_price: float | None = None
@@ -706,7 +745,11 @@ def _compute_taming_cap(
 
     missing_rows.sort(key=lambda r: (r["price"] is None, r["price"] or 0.0, r["pet_id"]))
     sacrificed_count = len(done_rows)
-    total_missing_ah_cost = sum(r["price"] for r in missing_rows if r["price"] is not None)
+    total_missing_ah_cost = (
+        None
+        if ironman
+        else sum(r["price"] for r in missing_rows if r["price"] is not None)
+    )
 
     if budget is not None:
         spent = 0.0
@@ -721,6 +764,7 @@ def _compute_taming_cap(
     displayed = missing_rows[:top] if (top is not None and top > 0) else missing_rows
     return {
         "mode": "taming_cap",
+        "ironman": ironman,
         "taming_cap": min(60, 50 + sacrificed_count),
         "sacrificed_count": sacrificed_count,
         "total_sacrifices": len(GEORGE_TAMING_SACRIFICES),
@@ -732,7 +776,7 @@ def _compute_taming_cap(
         "budget": budget,
         "top": top,
         "affordable_count": affordable_count,
-        "stale_sources": list(getattr(prices, "stale_sources", []) or []),
+        "stale_sources": [] if ironman else list(getattr(prices, "stale_sources", []) or []),
     }
 
 
@@ -747,13 +791,14 @@ def compute_cheapest_pets(
     taming_cap: bool = False,
     include_untradeable: bool = False,
     include_max_level: bool = False,
+    ironman: bool = False,
 ) -> dict:
     """Rank cheapest Pet Score upgrades or George Taming 51-60 pet sacrifices."""
     if isinstance(top, bool) or (top is not None and top < 0):
         raise ValueError("top must be >= 0")
 
     if taming_cap:
-        return _compute_taming_cap(detail, prices, budget=budget, top=top)
+        return _compute_taming_cap(detail, prices, budget=budget, top=top, ironman=ironman)
 
     const = (
         pets_const
@@ -826,11 +871,11 @@ def compute_cheapest_pets(
             continue
 
         priced = _price_standard_pet_candidate(
-            pet_id, family, rarity, soulbound, is_max_upgrade, prices
+            pet_id, family, rarity, soulbound, is_max_upgrade, prices, ironman=ironman
         )
         price = priced["price"]
         is_untradeable = soulbound or price is None or (priced["source"] == "ah" and priced["ah_count"] <= 0)
-        if is_untradeable and not include_untradeable:
+        if not ironman and is_untradeable and not include_untradeable:
             hidden_untradeable += 1
             continue
 
@@ -897,6 +942,7 @@ def compute_cheapest_pets(
 
     return {
         "mode": "standard",
+        "ironman": ironman,
         "api_loaded": api_loaded,
         "catalog_empty": not bool(pet_catalog),
         "current_pet_score": current_pet_score,
@@ -919,52 +965,76 @@ def compute_cheapest_pets(
         "total_cost": total_cost,
         "total_delta_score": total_delta_score,
         "total_delta_sb_xp": total_delta_score * 3,
-        "stale_sources": list(getattr(prices, "stale_sources", []) or []),
+        "stale_sources": [] if ironman else list(getattr(prices, "stale_sources", []) or []),
     }
 
 
 def format_cheapest_pets(res: dict) -> str:
     """Format compute_cheapest_pets result as a concise CLI report."""
     stale = res.get("stale_sources") or []
+    is_ironman = bool(res.get("ironman"))
     if res.get("mode") == "taming_cap":
         budget_note = (
             f" | Budget: {sb_prices.fmt_coins(res['budget'])}"
             if res.get("budget") is not None
             else ""
         )
+        mode_tag = " [IRONMAN]" if is_ironman else ""
         lines = [
-            f"George Taming 51-60 Sacrifices (Cap: Taming {res.get('taming_cap', 50)}/60 | "
+            f"George Taming 51-60 Sacrifices{mode_tag} (Cap: Taming {res.get('taming_cap', 50)}/60 | "
             f"Sacrificed: {res.get('sacrificed_count', 0)}/{res.get('total_sacrifices', 10)}{budget_note})"
         ]
+        if res.get("mode_warning"):
+            lines.append(f"[!] {res['mode_warning']}")
+        if is_ironman:
+            lines.append(
+                "[IRONMAN] AH coin prices suppressed — showing George Taming 51-60 sacrifice checklist."
+            )
         if stale:
             lines.append(f"[!] Stale price cache fallback used for: {', '.join(stale)}")
 
         rows = res.get("rows") or []
-        if not rows:
+        total_cand = int(res.get("total_candidates") or len(res.get("missing") or []))
+        if not rows and total_cand == 0:
             lines.append("All 10 George Taming 51-60 pets have been sacrificed!")
+        elif not rows:
+            lines.append("  (no George Taming 51-60 sacrifices matching filters)")
         else:
-            lines.append(
-                f"Total Missing AH Cost: {sb_prices.fmt_coins(res.get('total_missing_ah_cost', 0.0))} "
-                f"({len(res.get('missing') or [])} missing)"
-            )
+            if not is_ironman:
+                aff_note = (
+                    f" | Affordable: {res.get('affordable_count', 0)}/{total_cand}"
+                    if res.get("budget") is not None
+                    else ""
+                )
+                lines.append(
+                    f"Total Missing AH Cost: {sb_prices.fmt_coins(res.get('total_missing_ah_cost', 0.0))} "
+                    f"({len(res.get('missing') or [])} missing{aff_note})"
+                )
+            else:
+                lines.append(f"Missing Sacrifices: {len(res.get('missing') or [])}")
             lines.append(
                 f"  {'Pet ID':<16} {'Min Rarity':<10} {'Buy Rarity':<10} {'Price':>10} {'Cnt':>4}  Notes"
             )
             for row in rows:
-                price_str = (
-                    "SOULBOUND"
-                    if row.get("source") == "soulbound"
-                    else sb_prices.fmt_coins(row.get("price"))
-                )
+                if row.get("source") == "soulbound":
+                    price_str = "SOULBOUND"
+                elif row.get("source") == "ironman":
+                    price_str = "IRONMAN"
+                else:
+                    price_str = sb_prices.fmt_coins(row.get("price"))
                 notes: list[str] = []
                 if row.get("low_liq"):
                     notes.append("[LOW-LIQ]")
                 if row.get("note"):
                     notes.append(str(row["note"]))
-                cnt_str = "-" if row.get("source") == "soulbound" else str(row.get("ah_count", 0))
+                cnt_str = "-" if row.get("source") in ("soulbound", "ironman") else str(row.get("ah_count", 0))
                 lines.append(
                     f"  {row['pet_id']:<16} {row['min_rarity']:<10} {row['rarity']:<10} "
                     f"{price_str:>10} {cnt_str:>4}  {' '.join(notes)}"
+                )
+            if len(rows) < total_cand:
+                lines.append(
+                    f"(showing {len(rows)} of {total_cand} missing sacrifices; pass --top 0 for all)"
                 )
 
         done_rows = res.get("done") or []
@@ -989,11 +1059,18 @@ def format_cheapest_pets(res: dict) -> str:
         if res.get("highest_pet_score") is not None
         else ""
     )
+    mode_tag = " [IRONMAN]" if is_ironman else ""
     lines = [
-        f"Cheapest Pets for Pet Score (Current: {res.get('current_pet_score', 0)}"
+        f"Cheapest Pets for Pet Score{mode_tag} (Current: {res.get('current_pet_score', 0)}"
         f"{highest_str} | +{res.get('magic_find', 0)} MF{next_mf} | "
         f"{res.get('unique_pets', 0)} unique{budget_note})"
     ]
+    if res.get("mode_warning"):
+        lines.append(f"[!] {res['mode_warning']}")
+    if is_ironman:
+        lines.append(
+            "[IRONMAN] AH coin prices suppressed — showing owned Pet Score, NPC & missing/soulbound pets."
+        )
     if not res.get("api_loaded"):
         lines.append("[!] Profile pets not loaded; assuming 0 owned pets.")
     for warn in res.get("warnings") or []:
@@ -1005,16 +1082,22 @@ def format_cheapest_pets(res: dict) -> str:
         return "\n".join(lines)
 
     rows = res.get("rows") or []
+    score_deficit = int(res.get("score_deficit") or 0)
     if res.get("budget") is not None:
+        xp_label = "nominal SB XP" if score_deficit > 0 else "SB XP"
         lines.append(
             f"Budget Plan: {res.get('affordable_count', 0)} pets | "
             f"Total Cost: {sb_prices.fmt_coins(res.get('total_cost', 0.0))} | "
-            f"+{res.get('total_delta_score', 0)} Score (+{res.get('total_delta_sb_xp', 0)} SB XP)"
+            f"+{res.get('total_delta_score', 0)} Score (+{res.get('total_delta_sb_xp', 0)} {xp_label})"
         )
 
     if not rows:
         lines.append("  (no pet upgrades matching filters)")
     else:
+        if score_deficit > 0:
+            lines.append(
+                f"Note: +XP column shows nominal (+X) gains; 0 net SB XP until +{score_deficit} Pet Score deficit is cleared."
+            )
         lines.append(
             f"  {'Pet':<20} {'Rarity':<10} {'+Sc':>3} {'+XP':>4} {'Price':>10} {'Coins/Sc':>10} {'Src':<4} Flags"
         )
@@ -1024,9 +1107,14 @@ def format_cheapest_pets(res: dict) -> str:
                 name = name[:17] + "..."
             price_str = sb_prices.fmt_coins(row.get("price"))
             cps_str = sb_prices.fmt_coins(row.get("coins_per_score"))
-            src_str = "NPC" if row.get("source") == "npc" else ("AH" if row.get("source") == "ah" else "N/A")
+            src_val = row.get("source")
+            src_str = (
+                "NPC"
+                if src_val == "npc"
+                else ("AH" if src_val == "ah" else ("IM" if src_val == "ironman" else "N/A"))
+            )
             flags: list[str] = []
-            if row.get("source") == "npc":
+            if src_val == "npc":
                 flags.append("[NPC]")
             if row.get("low_liq"):
                 flags.append("[LOW-LIQ]")
@@ -1034,7 +1122,9 @@ def format_cheapest_pets(res: dict) -> str:
                 flags.append("[MAX-LVL]")
             if row.get("soulbound"):
                 flags.append("[SOULBOUND]")
-            elif row.get("source") in ("unpriced", "npc_unpriced"):
+            elif src_val == "ironman":
+                flags.append("[IRONMAN]")
+            elif src_val in ("unpriced", "npc_unpriced"):
                 flags.append(f"[UNPRICED:{row['npc']}]" if row.get("npc") else "[UNPRICED]")
             lines.append(
                 f"  {name:<20} {row['rarity']:<10} {('+' + str(row['delta_score'])):>3} "

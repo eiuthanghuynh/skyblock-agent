@@ -4380,6 +4380,16 @@ class TestOptFormatExport(unittest.TestCase):
             self.assertEqual(rc_best, 0)
             self.assertEqual(json.loads(buf_best.getvalue())["total_kills"], 500)
 
+    def test_prepare_rift_mark_argv_with_format_mode_and_negative_coord(self):
+        self.assertEqual(
+            sb_opt._prepare_rift_mark_argv(["rift-mark", "done", "-115:69:61", "--format", "json"]),
+            ["rift-mark", "--format", "json", "--", "done", "-115:69:61"],
+        )
+        self.assertEqual(
+            sb_opt._prepare_rift_mark_argv(["rift-mark", "done", "-115:69:61", "--mode", "ironman"]),
+            ["rift-mark", "--mode", "ironman", "--", "done", "-115:69:61"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

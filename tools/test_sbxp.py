@@ -246,16 +246,145 @@ class TestCheapestSbxp(unittest.TestCase):
 
         coin_ids = [c["id"] for c in res["coin_opportunities"]]
         self.assertNotIn("PET_A:RARE", coin_ids)
-        # PET_C (10k/XP) ranks before PET_B (13.33k/XP) after deficit adjustment!
+        # PET_C (10k/XP) ranks before PET_B (18.33k/XP after 30k prereq bundling)
         self.assertEqual(coin_ids, ["PET_C:LEGENDARY", "PET_B:EPIC"])
         pet_b = next(c for c in res["coin_opportunities"] if c["id"] == "PET_B:EPIC")
         self.assertEqual(pet_b["effective_sb_xp"], 6)
         self.assertEqual(pet_b["raw_sb_xp"], 12)
-        self.assertAlmostEqual(pet_b["coins_per_sb_xp"], 80_000.0 / 6.0)
+        self.assertEqual(pet_b["cost"], 110_000.0)
+        self.assertAlmostEqual(pet_b["coins_per_sb_xp"], 110_000.0 / 6.0)
 
         out = sb_sbxp.format_cheapest_sbxp(res)
         self.assertIn("30", out)
         self.assertIn("35", out)
+
+    def test_pet_score_deficit_prereq_cost_blocks_false_budget_xp(self):
+        detail = {
+            "leveling": {"highest_pet_score": 35},
+            "pets": {"pet_score": 30},
+        }
+        pets_res = {
+            "current_pet_score": 30,
+            "highest_pet_score": 35,
+            "rows": [
+                {"pet_id": "PET_A", "family": "PET_A", "display_name": "Pet A", "rarity": "LEGENDARY", "delta_score": 5, "delta_sb_xp": 15, "price": 500_000.0, "coins_per_score": 100_000.0, "source": "ah"},
+                {"pet_id": "PET_B", "family": "PET_B", "display_name": "Pet B", "rarity": "LEGENDARY", "delta_score": 5, "delta_sb_xp": 15, "price": 600_000.0, "coins_per_score": 120_000.0, "source": "ah"},
+                {"pet_id": "PET_C", "family": "PET_C", "display_name": "Pet C", "rarity": "LEGENDARY", "delta_score": 5, "delta_sb_xp": 15, "price": 600_000.0, "coins_per_score": 120_000.0, "source": "ah"},
+            ],
+        }
+        # Budget 600k cannot pay 500k deficit + 600k PET_B -> must grant 0 SB XP!
+        res_600 = sb_sbxp.compute_cheapest_sbxp(detail=detail, pets_res=pets_res, budget=600_000.0, top=20)
+        self.assertEqual(res_600["budget_sb_xp_gained"], 0)
+        self.assertEqual(res_600["coin_opportunities"], [])
+
+        # Budget 1.1M affords PET_A (500k deficit prereq) + PET_B (600k) -> +15 SB XP
+        res_1100 = sb_sbxp.compute_cheapest_sbxp(detail=detail, pets_res=pets_res, budget=1_100_000.0, top=20)
+        self.assertEqual(res_1100["budget_sb_xp_gained"], 15)
+        self.assertEqual(res_1100["budget_used"], 1_100_000.0)
+        self.assertEqual([c["id"] for c in res_1100["coin_opportunities"]], ["PET_B:LEGENDARY"])
+
+    def test_budget_enforces_prerequisite_order_for_minions_and_essence(self):
+        detail = {"pets": {"pet_score": 10}, "leveling": {"highest_pet_score": 10}}
+        minions_res = {
+            "candidates": [
+                {"id": "OAK_1", "name": "Oak Minion I", "minion_type": "OAK", "tier": 1, "step_cost": 100_000.0, "sb_xp": 1},
+                {"id": "OAK_11", "name": "Oak Minion XI", "minion_type": "OAK", "tier": 11, "step_cost": 120_000.0, "sb_xp": 12},
+                {"id": "OAK_12", "name": "Oak Minion XII", "minion_type": "OAK", "tier": 12, "step_cost": 120_000.0, "sb_xp": 24},
+            ]
+        }
+        essence_res = {
+            "steps": [
+                {"shop_id": "ESSENCE_WITHER", "shop_name": "Wither", "perk_id": "boss_luck", "perk_name": "Boss Luck", "from_level": 0, "to_level": 1, "essence_cost": 50, "owned_essence_used": 0, "missing_essence": 50, "bz_cost": 50_000.0, "net_buy_cost": 50_000.0, "sb_xp": 2},
+                {"shop_id": "ESSENCE_WITHER", "shop_name": "Wither", "perk_id": "boss_luck", "perk_name": "Boss Luck", "from_level": 1, "to_level": 2, "essence_cost": 20, "owned_essence_used": 0, "missing_essence": 20, "bz_cost": 20_000.0, "net_buy_cost": 20_000.0, "sb_xp": 3},
+                {"shop_id": "ESSENCE_WITHER", "shop_name": "Wither", "perk_id": "boss_luck", "perk_name": "Boss Luck", "from_level": 2, "to_level": 3, "essence_cost": 30, "owned_essence_used": 0, "missing_essence": 30, "bz_cost": 30_000.0, "net_buy_cost": 30_000.0, "sb_xp": 4},
+            ]
+        }
+        # Budget 150k: OAK chain costs 340k (>150k), Wither chain Lv 1-3 costs 100k (<=150k) -> must pick Wither 1,2,3 in order, never OAK_12 without OAK_1!
+        res = sb_sbxp.compute_cheapest_sbxp(
+            detail=detail, minions_res=minions_res, essence_res=essence_res, budget=150_000.0, top=0
+        )
+        picked_ids = [c["id"] for c in res["coin_opportunities"]]
+        self.assertEqual(
+            picked_ids,
+            [
+                "ESSENCE_WITHER:boss_luck:1",
+                "ESSENCE_WITHER:boss_luck:2",
+                "ESSENCE_WITHER:boss_luck:3",
+            ],
+        )
+
+        # Budget 350k: OAK_1+OAK_11+OAK_12 (340k total, 37 XP) -> if budget=440k both full chains picked in tier order
+        res_full = sb_sbxp.compute_cheapest_sbxp(
+            detail=detail, minions_res=minions_res, essence_res=essence_res, budget=440_000.0, top=0
+        )
+        full_ids = [c["id"] for c in res_full["coin_opportunities"]]
+        self.assertLess(full_ids.index("OAK_1"), full_ids.index("OAK_11"))
+        self.assertLess(full_ids.index("OAK_11"), full_ids.index("OAK_12"))
+
+    def test_net_buy_cost_deducted_from_budget_and_unverified_museum_excluded(self):
+        detail = {"pets": {"pet_score": 10}, "leveling": {"highest_pet_score": 10}, "misc": {"fairy_souls": 295}}
+        museum_res = {
+            "museum_enabled": False,
+            "items": [{"id": "AOTE", "name": "AOTE", "category": "WEAPONS", "xp": 15, "value": 100_000.0, "locations": ["inventory"]}],
+            "armor_sets": [],
+        }
+        minions_res = {
+            "candidates": [
+                {"id": "OAK_1", "name": "Oak Minion I", "minion_type": "OAK", "tier": 1, "step_cost": 100_000.0, "net_buy_cost": 30_000.0, "sb_xp": 10},
+            ]
+        }
+        essence_res = {
+            "steps": [
+                {"shop_id": "ESSENCE_WITHER", "shop_name": "Wither", "perk_id": "p1", "perk_name": "P1", "from_level": 0, "to_level": 1, "essence_cost": 100, "owned_essence_used": 60, "missing_essence": 40, "bz_cost": 100_000.0, "net_buy_cost": 40_000.0, "sb_xp": 10},
+            ]
+        }
+        res = sb_sbxp.compute_cheapest_sbxp(
+            detail=detail, museum_res=museum_res, minions_res=minions_res, essence_res=essence_res, budget=75_000.0, top=0
+        )
+        # Museum API OFF -> 15 XP excluded from total_guaranteed_free_sb_xp
+        self.assertEqual(res["free_summary"]["museum_xp"], 15)
+        self.assertEqual(res["free_summary"]["total_guaranteed_free_sb_xp"], 0)
+        # Budget deducts net_buy_cost (30k + 40k = 70k <= 75k), while coins_per_sb_xp stays opportunity cost (10k/XP)
+        self.assertEqual(res["budget_used"], 70_000.0)
+        self.assertEqual(res["budget_remaining"], 5_000.0)
+        self.assertEqual(res["budget_sb_xp_gained"], 20)
+        for opp in res["coin_opportunities"]:
+            self.assertEqual(opp["coins_per_sb_xp"], 10_000.0)
+        out = sb_sbxp.format_cheapest_sbxp(res)
+        self.assertIn("unverified", out.lower())
+
+    def test_cheapest_sbxp_ironman_suppresses_coin_rankings_and_include_locked(self):
+        detail = {"meta": {"mode": "ironman"}, "misc": {"fairy_souls": 290}, "pets": {"pet_score": 0}}
+        attributes_res = {
+            "include_locked": True,
+            "steps": [
+                {"shard_id": "C1", "name": "Free Shard", "rarity": "COMMON", "from_level": 0, "to_level": 1, "xp": 1, "free_in_box": True, "step_cost": None},
+            ],
+            "locked": [
+                {"shard_id": "L1", "name": "Locked Shard", "rarity": "LEGENDARY", "from_level": 0, "to_level": 1, "xp": 1, "hunting_req": 20, "free_in_box": False},
+            ],
+            "locked_omitted_count": 0,
+        }
+        missing_mp_res = {
+            "include_locked": True,
+            "buyable": [{"id": "ACC", "name": "Acc", "tier": "RARE", "delta_mp": 5, "cost": 1000.0}],
+            "locked": [{"id": "LOCKED_TAL", "name": "Locked Tal", "tier": "EPIC", "delta_mp": 10, "reason": "Slayer 6"}],
+            "locked_omitted_count": 0,
+        }
+        res_im = sb_sbxp.compute_cheapest_sbxp(
+            detail=detail,
+            missing_mp_res=missing_mp_res,
+            attributes_res=attributes_res,
+            ironman=True,
+        )
+        self.assertTrue(res_im["ironman"])
+        self.assertEqual(res_im["coin_opportunities"], [])
+        self.assertEqual(len(res_im["free_opportunities"]["attributes"]), 1)
+        self.assertEqual(res_im["locked_count"], 2)
+        out = sb_sbxp.format_cheapest_sbxp(res_im)
+        self.assertIn("IRONMAN", out)
+        self.assertIn("Locked Shard", out)
+        self.assertIn("Locked Tal", out)
 
     def test_global_greedy_budget_by_system_and_top_slicing(self):
         detail = {"pets": {"pet_score": 10}, "leveling": {"highest_pet_score": 10}}

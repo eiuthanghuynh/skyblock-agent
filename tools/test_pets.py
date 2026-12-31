@@ -554,6 +554,53 @@ class TestPetCatalogAndOptimizer(unittest.TestCase):
             self.assertEqual(rc2, 0)
             self.assertIn("RIFT_FERRET", out_tam.getvalue())
 
+    def test_compute_pet_score_deduplicates_canonical_families(self):
+        pets = [
+            {"type": "FROST_WISP", "tier": "RARE", "exp": 0},
+            {"type": "SUBZERO_WISP", "tier": "LEGENDARY", "exp": 25_353_230},
+            {"type": "IRON_GOLEM", "tier": "COMMON", "exp": 0},
+            {"type": "GOLEM", "tier": "EPIC", "exp": 0},
+            {"type": "FRACTURED_MONTEZUMA_SOUL", "tier": "RARE", "exp": 0},
+            {"type": "MONTEZUMA", "tier": "EPIC", "exp": 0},
+        ]
+        res = sb_pets.compute_pet_score(pets)
+        # WISP: 5 (Leg) + 1 (max lvl) = 6; GOLEM: 4; MONTEZUMA: 4 -> total 14, 3 unique
+        self.assertEqual(res["unique_pets"], 3)
+        self.assertEqual(res["pet_score"], 14)
+        self.assertEqual(res["max_level_pets"], 1)
+
+    def test_ironman_cheapest_pets_suppresses_ah_and_format_markers(self):
+        catalog = [
+            {"pet_id": "BEE", "family": "BEE", "rarity_idx": 0, "rarity": "COMMON", "display_name": "Bee", "soulbound": False},
+            {"pet_id": "WOLF", "family": "WOLF", "rarity_idx": 4, "rarity": "LEGENDARY", "display_name": "Wolf", "soulbound": False},
+            {"pet_id": "RIFT_FERRET", "family": "RIFT_FERRET", "rarity_idx": 3, "rarity": "EPIC", "display_name": "Rift Ferret", "soulbound": True},
+        ]
+        prices = _make_market_prices({
+            "WOLF;4": {"any": {"lowest": 100_000.0, "second_lowest": 120_000.0, "count": 3}, "lvl1": None, "max": None},
+        })
+        detail = {"leveling": {"highest_pet_score": 10}, "pets": {"pet_score": 5, "list": []}}
+        res = sb_pets.compute_cheapest_pets(detail, catalog, prices, ironman=True)
+        self.assertTrue(res["ironman"])
+        by_id = {r["pet_id"]: r for r in res["rows"]}
+        self.assertEqual(by_id["BEE"]["source"], "npc")
+        self.assertEqual(by_id["BEE"]["price"], 50.0)
+        self.assertIsNone(by_id["WOLF"]["price"])
+        self.assertEqual(by_id["WOLF"]["source"], "ironman")
+        self.assertIn("RIFT_FERRET", by_id)
+
+        out = sb_pets.format_cheapest_pets(res)
+        self.assertIn("IRONMAN", out)
+        self.assertIn("nominal", out.lower())
+
+        # Taming cap ironman + filtered marker
+        res_tam = sb_pets.compute_cheapest_pets(detail, catalog, prices, taming_cap=True, top=2, ironman=True)
+        self.assertTrue(res_tam["ironman"])
+        for r in res_tam["rows"]:
+            self.assertIsNone(r["price"])
+        out_tam = sb_pets.format_cheapest_pets(res_tam)
+        self.assertIn("IRONMAN", out_tam)
+        self.assertIn("showing 2 of", out_tam)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

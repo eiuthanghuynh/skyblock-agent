@@ -38,6 +38,7 @@ _GEAR_LIST_CONTAINERS: tuple[str, ...] = (
     "wardrobe",
     "equipment_wardrobe",
     "ender_chest",
+    "personal_vault",
 )
 
 
@@ -257,6 +258,7 @@ def compute_essence_shop_plan(
     buy_mode: str = "instant",
     top: int = 15,
     include_maxed: bool = False,
+    ironman: bool = False,
 ) -> dict:
     """Rank Essence Shop perk upgrades globally by opportunity cost (bz_cost / sb_xp)."""
     if isinstance(top, bool) or (top is not None and top < 0):
@@ -300,8 +302,8 @@ def compute_essence_shop_plan(
 
             shop_name = _shop_display_name(shop_id)
             in_scope = shop_filter is None or shop_id == shop_filter
-            unit_price = _lookup_buy_price(prices, shop_id, buy_mode)
-            if in_scope and unit_price is None:
+            unit_price = None if ironman else _lookup_buy_price(prices, shop_id, buy_mode)
+            if in_scope and not ironman and unit_price is None:
                 unpriced_shops.append(shop_id)
 
             shop_earned = 0
@@ -365,7 +367,10 @@ def compute_essence_shop_plan(
                         if (first_bz is not None and first_xp > 0)
                         else None
                     )
-                    sort_cpx = first_cpx if first_cpx is not None else float("inf")
+                    if ironman:
+                        sort_cpx = first_cost / first_xp if first_xp > 0 else float("inf")
+                    else:
+                        sort_cpx = first_cpx if first_cpx is not None else float("inf")
                     heapq.heappush(
                         heap,
                         (sort_cpx, shop_id, perk_id, cur_level),
@@ -445,7 +450,10 @@ def compute_essence_shop_plan(
             next_cpx = (
                 next_bz / next_xp if (next_bz is not None and next_xp > 0) else None
             )
-            next_sort = next_cpx if next_cpx is not None else float("inf")
+            if ironman:
+                next_sort = next_cost / next_xp if next_xp > 0 else float("inf")
+            else:
+                next_sort = next_cpx if next_cpx is not None else float("inf")
             heapq.heappush(heap, (next_sort, shop_id, perk_id, next_idx))
 
     displayed = all_steps[:top] if (top is not None and top > 0) else all_steps
@@ -470,7 +478,8 @@ def compute_essence_shop_plan(
         "steps": displayed,
         "total_steps": len(all_steps),
         "shop_filter": shop_filter,
-        "buy_mode": buy_mode,
+        "buy_mode": "ironman" if ironman else buy_mode,
+        "ironman": ironman,
         "top": top,
         "include_maxed": include_maxed,
         "total_remaining_sb_xp": scoped_remaining_xp,
@@ -479,12 +488,13 @@ def compute_essence_shop_plan(
         "global_remaining_sb_xp": global_remaining_xp,
         "global_earned_sb_xp": global_earned_xp,
         "global_total_sb_xp": global_total_xp,
-        "total_bz_cost": total_bz_cost,
-        "total_net_buy_cost": total_net_buy_cost,
+        "total_bz_cost": None if ironman else total_bz_cost,
+        "total_net_buy_cost": None if ironman else total_net_buy_cost,
         "owned_balances": owned_balances,
         "shop_summaries": shop_summaries,
         "maxed_perks": maxed_perks,
         "unpriced_shops": sorted(unpriced_shops),
+        "partial": bool(unpriced_shops),
         "diagnostic": " | ".join(diag_parts),
     }
 
@@ -520,6 +530,7 @@ def compute_gear_star_costs(
     *,
     buy_mode: str = "instant",
     gear_filter: str | None = None,
+    ironman: bool = False,
 ) -> dict:
     """Compute remaining Essence & extra item upgrade costs for all starable player gear."""
     if buy_mode not in ("instant", "order"):
@@ -563,9 +574,9 @@ def compute_gear_star_costs(
         essence_type = raw_type or _shop_display_name(essence_shop_id)
         owned_available = owned_balances.get(essence_shop_id, 0)
         unit_price = (
-            _lookup_buy_price(prices, essence_shop_id, buy_mode)
-            if essence_shop_id
-            else None
+            None
+            if ironman
+            else (_lookup_buy_price(prices, essence_shop_id, buy_mode) if essence_shop_id else None)
         )
 
         if cur_star >= max_essence_star:
@@ -589,19 +600,20 @@ def compute_gear_star_costs(
                     "owned_available": owned_available,
                     "missing_essence": 0,
                     "unit_price": unit_price,
-                    "essence_bz_cost": 0.0,
-                    "net_essence_buy_cost": 0.0,
+                    "essence_bz_cost": None if ironman else 0.0,
+                    "net_essence_buy_cost": None if ironman else 0.0,
                     "extra_coins": 0,
                     "tradeable_extra_items": [],
                     "extra_items_cost": 0.0,
                     "soulbound_or_unpriced_reqs": [],
-                    "total_buy_cost": 0.0,
-                    "net_buy_cost": 0.0,
+                    "total_buy_cost": None if ironman else 0.0,
+                    "net_buy_cost": None if ironman else 0.0,
+                    "partial": False,
                 }
             )
             continue
 
-        if unit_price is None and essence_shop_id:
+        if not ironman and unit_price is None and essence_shop_id:
             unpriced_essence_types.add(essence_shop_id)
 
         essence_needed = 0
@@ -633,7 +645,7 @@ def compute_gear_star_costs(
         extra_items_cost = 0.0
 
         for req_id, qty in sorted(extra_item_totals.items()):
-            req_price = _lookup_buy_price(prices, req_id, buy_mode)
+            req_price = None if ironman else _lookup_buy_price(prices, req_id, buy_mode)
             if req_price is not None:
                 cost = req_price * qty
                 extra_items_cost += cost
@@ -665,6 +677,7 @@ def compute_gear_star_costs(
             if net_essence_buy_cost is not None
             else None
         )
+        item_partial = (not ironman) and (bool(soulbound_or_unpriced_reqs) or total_buy_cost is None)
 
         matched_items.append(
             {
@@ -689,6 +702,7 @@ def compute_gear_star_costs(
                 "soulbound_or_unpriced_reqs": soulbound_or_unpriced_reqs,
                 "total_buy_cost": total_buy_cost,
                 "net_buy_cost": net_buy_cost,
+                "partial": item_partial,
             }
         )
 
@@ -716,22 +730,29 @@ def compute_gear_star_costs(
         )
         diag_parts.append(f"Missing Bazaar prices for: {names}")
 
+    has_partial = (not ironman) and (
+        bool(unpriced_essence_types) or any(it.get("partial") for it in matched_items)
+    )
     return {
         "items": matched_items,
         "total_matched": len(matched_items),
         "incomplete_count": incomplete_count,
         "complete_count": complete_count,
         "owned_balances": owned_balances,
-        "buy_mode": buy_mode,
+        "buy_mode": "ironman" if ironman else buy_mode,
+        "ironman": ironman,
         "gear_filter": gear_filter,
         "unpriced_essence_types": sorted(unpriced_essence_types),
+        "partial": has_partial,
         "diagnostic": " | ".join(diag_parts),
     }
 
 
 def format_essence_shop_plan(res: dict) -> str:
     """Format Essence Shop SB XP optimization plan for CLI output."""
-    lines: list[str] = ["=== Essence Shop SB XP Optimizer ==="]
+    is_ironman = bool(res.get("ironman"))
+    mode_tag = " [IRONMAN]" if is_ironman else ""
+    lines: list[str] = [f"=== Essence Shop SB XP Optimizer{mode_tag} ==="]
     earned = int(res.get("earned_sb_xp") or 0)
     total = int(res.get("total_possible_sb_xp") or 0)
     remaining = int(res.get("total_remaining_sb_xp") or 0)
@@ -742,10 +763,13 @@ def format_essence_shop_plan(res: dict) -> str:
         if res.get("shop_filter")
         else "11 Shops"
     )
+    mode_part = "Mode: IRONMAN" if is_ironman else f"Buy mode: {buy_mode}"
     lines.append(
-        f"Scope: {scope_label} | Buy mode: {buy_mode} | "
+        f"Scope: {scope_label} | {mode_part} | "
         f"Earned: {earned}/{total} SB XP | Remaining: +{remaining} SB XP"
     )
+    if res.get("mode_warning"):
+        lines.append(f"[!] {res['mode_warning']}")
     if res.get("shop_filter") and res.get("global_remaining_sb_xp") is not None:
         lines.append(
             f"All 11 Shops Total: {res.get('global_earned_sb_xp', 0)}/"
@@ -763,10 +787,16 @@ def format_essence_shop_plan(res: dict) -> str:
         if bal_parts:
             lines.append(f"Owned Essence: {' | '.join(bal_parts)}")
 
-    lines.append(
-        f"Total Remaining Cost: BZ {sb_prices.fmt_coins(res.get('total_bz_cost', 0.0))} "
-        f"| Net after Owned: {sb_prices.fmt_coins(res.get('total_net_buy_cost', 0.0))}"
-    )
+    if is_ironman:
+        lines.append(
+            "[IRONMAN] Bazaar prices suppressed — showing owned essence, remaining perks & raw essence counts."
+        )
+    else:
+        partial_tag = " (partial)" if res.get("partial") or res.get("unpriced_shops") else ""
+        lines.append(
+            f"Total Remaining Cost: BZ {sb_prices.fmt_coins(res.get('total_bz_cost', 0.0))}{partial_tag} "
+            f"| Net after Owned: {sb_prices.fmt_coins(res.get('total_net_buy_cost', 0.0))}{partial_tag}"
+        )
 
     if res.get("diagnostic"):
         lines.append(f"[INFO] {res['diagnostic']}")
@@ -785,14 +815,19 @@ def format_essence_shop_plan(res: dict) -> str:
             if len(perk) > 22:
                 perk = perk[:19] + "..."
             tier_str = f"{step['from_level']}->{step['to_level']}"
-            bz_str = sb_prices.fmt_coins(step["bz_cost"])
-            net_val = step["net_buy_cost"]
-            net_str = (
-                "FREE"
-                if net_val is not None and net_val == 0
-                else sb_prices.fmt_coins(net_val)
-            )
-            cpx_str = sb_prices.fmt_coins(step["coins_per_sb_xp"])
+            if is_ironman:
+                bz_str = "N/A"
+                net_str = "FREE" if step["missing_essence"] == 0 else "-"
+                cpx_str = "N/A"
+            else:
+                bz_str = sb_prices.fmt_coins(step["bz_cost"])
+                net_val = step["net_buy_cost"]
+                net_str = (
+                    "FREE"
+                    if net_val is not None and net_val == 0
+                    else sb_prices.fmt_coins(net_val)
+                )
+                cpx_str = sb_prices.fmt_coins(step["coins_per_sb_xp"])
             lines.append(
                 f"  {step['rank']:>3} {step['shop_name']:<9} {perk:<22} {tier_str:<6} "
                 f"{step['essence_cost']:>8,} {step['owned_essence_used']:>7,} "
@@ -823,13 +858,23 @@ def format_essence_shop_plan(res: dict) -> str:
 
 def format_gear_star_costs(res: dict) -> str:
     """Format starable gear upgrade cost breakdown for CLI output."""
-    lines: list[str] = ["=== Gear Star-Upgrade Cost Breakdown ==="]
+    is_ironman = bool(res.get("ironman"))
+    mode_tag = " [IRONMAN]" if is_ironman else ""
+    lines: list[str] = [f"=== Gear Star-Upgrade Cost Breakdown{mode_tag} ==="]
+    partial_hdr = " (partial)" if res.get("partial") else ""
+    mode_part = "Mode: IRONMAN" if is_ironman else f"Buy mode: {res.get('buy_mode', 'instant')}"
     lines.append(
         f"Matched: {res.get('total_matched', 0)} item(s) "
         f"({res.get('incomplete_count', 0)} upgradeable, "
-        f"{res.get('complete_count', 0)} Essence-complete) | "
-        f"Buy mode: {res.get('buy_mode', 'instant')}"
+        f"{res.get('complete_count', 0)} Essence-complete){partial_hdr} | "
+        f"{mode_part}"
     )
+    if res.get("mode_warning"):
+        lines.append(f"[!] {res['mode_warning']}")
+    if is_ironman:
+        lines.append(
+            "[IRONMAN] Bazaar prices suppressed — showing owned essence & raw upgrade requirements."
+        )
     if res.get("gear_filter"):
         lines.append(f"Gear filter: {res['gear_filter']}")
 
@@ -865,15 +910,23 @@ def format_gear_star_costs(res: dict) -> str:
             lines.append(f"    {it['note']}")
             continue
 
-        bz_str = sb_prices.fmt_coins(it["essence_bz_cost"])
-        tot_str = sb_prices.fmt_coins(it["total_buy_cost"])
-        net_str = sb_prices.fmt_coins(it["net_buy_cost"])
-        lines.append(
-            f"    Essence: {it['essence_needed']:,} {it['essence_type']} "
-            f"(Own {it['owned_available']:,}, Need {it['missing_essence']:,}, BZ {bz_str}) "
-            f"| Extra Coins: {sb_prices.fmt_coins(it['extra_coins'])} "
-            f"| Total: {tot_str} | Net: {net_str}"
-        )
+        if is_ironman:
+            lines.append(
+                f"    Essence: {it['essence_needed']:,} {it['essence_type']} "
+                f"(Own {it['owned_available']:,}, Need {it['missing_essence']:,}) "
+                f"| Extra Coins: {sb_prices.fmt_coins(it['extra_coins'])}"
+            )
+        else:
+            bz_str = sb_prices.fmt_coins(it["essence_bz_cost"])
+            tot_str = sb_prices.fmt_coins(it["total_buy_cost"])
+            net_str = sb_prices.fmt_coins(it["net_buy_cost"])
+            p_tag = " (partial)" if it.get("partial") else ""
+            lines.append(
+                f"    Essence: {it['essence_needed']:,} {it['essence_type']} "
+                f"(Own {it['owned_available']:,}, Need {it['missing_essence']:,}, BZ {bz_str}) "
+                f"| Extra Coins: {sb_prices.fmt_coins(it['extra_coins'])} "
+                f"| Total: {tot_str}{p_tag} | Net: {net_str}{p_tag}"
+            )
         if it["tradeable_extra_items"]:
             parts = [
                 f"{ex['qty']}x {ex['item_id']} ({sb_prices.fmt_coins(ex['cost'])})"
@@ -885,6 +938,7 @@ def format_gear_star_costs(res: dict) -> str:
                 f"{req['qty']}x {req['item_id']}"
                 for req in it["soulbound_or_unpriced_reqs"]
             ]
-            lines.append(f"    Soulbound / Unpriced: {', '.join(parts)}")
+            label = "Extra Items (Raw)" if is_ironman else "Soulbound / Unpriced"
+            lines.append(f"    {label}: {', '.join(parts)}")
 
     return "\n".join(lines)

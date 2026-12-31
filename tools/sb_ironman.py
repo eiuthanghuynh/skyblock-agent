@@ -9,6 +9,10 @@ STRANDED_EOL_WARNING: str = (
     "applying Ironman material rules with public-island caveat."
 )
 
+BINGO_MODE_WARNING: str = (
+    "Bingo profile detected; applying Ironman material rules (AH/BZ disabled)."
+)
+
 IRONMAN_UTILITY_BITS_PRIORITY: tuple[str, ...] = (
     "GOD_POTION_2",
     "BITS_TALISMAN",
@@ -63,6 +67,8 @@ def resolve_profile_mode(
         return ("ironman", None)
     if profile_mode in ("stranded", "island"):
         return ("ironman", STRANDED_EOL_WARNING)
+    if profile_mode == "bingo":
+        return ("ironman", BINGO_MODE_WARNING)
     return ("normal", None)
 
 

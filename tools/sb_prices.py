@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 import gzip
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -70,6 +71,7 @@ PET_RARITY_INDEX: dict[str, int] = {
     "MYTHIC": 5,
 }
 _PET_LVL_RE = re.compile(r"\[Lvl\s+(\d+)\]", re.IGNORECASE)
+_LVL_200_PETS: frozenset[str] = frozenset({"GOLDEN_DRAGON", "JADE_DRAGON", "ROSE_DRAGON"})
 
 _SKIP_LIVE_AH_IDS = frozenset(
     {"PET", "ENCHANTED_BOOK", "RUNE", "POTION", "ATTRIBUTE_SHARD"}
@@ -423,8 +425,14 @@ def fetch_live_ah_snapshot(fetcher=None, max_workers: int = 10) -> dict:
                 continue
             if auc.get("bin") is not True or auc.get("claimed"):
                 continue
-            bid = float(auc.get("starting_bid") or 0)
-            if bid <= 0:
+            raw_bid = auc.get("starting_bid")
+            if raw_bid is None or isinstance(raw_bid, bool):
+                continue
+            try:
+                bid = float(raw_bid)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(bid) or bid <= 0:
                 continue
             item_id, stack_count, pet_info = _extract_nbt_item_meta(
                 str(auc.get("item_bytes") or "")
@@ -441,7 +449,7 @@ def fetch_live_ah_snapshot(fetcher=None, max_workers: int = 10) -> dict:
                 pet_key = f"{pet_type};{r_idx}"
                 m_lvl = _PET_LVL_RE.search(str(auc.get("item_name") or ""))
                 lvl = int(m_lvl.group(1)) if m_lvl else 0
-                max_lvl = 200 if pet_type == "GOLDEN_DRAGON" else 100
+                max_lvl = 200 if pet_type in _LVL_200_PETS else 100
                 pentry = pet_agg.get(pet_key)
                 if pentry is None:
                     pentry = {"any": None, "lvl1": None, "max": None}

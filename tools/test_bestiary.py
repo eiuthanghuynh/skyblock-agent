@@ -365,6 +365,44 @@ class TestComputeBestiaryPlan(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("--top", stderr_buf.getvalue())
 
+    def test_explicit_critters_bypasses_cap_heuristic_and_jerry_alias_and_empty_warning(self):
+        catalog = _sample_bestiary_catalog()
+        catalog["hub"]["mobs"].append(
+            {
+                "name": "Hub Critter",
+                "cap": 85,
+                "bracket": 1,
+                "bracketType": "CRITTERS",
+                "mobs": ["hub_critter_1"],
+            }
+        )
+        catalog["jerry"] = {
+            "name": "Jerry's Workshop",
+            "mobs": [{"name": "Frozen Steve", "cap": 100, "bracket": 2, "mobs": ["frozen_steve"]}],
+        }
+        families = sb_bestiary.parse_bestiary_families(catalog)
+        hub_critter = next(f for f in families if f["name"] == "Hub Critter")
+        self.assertTrue(hub_critter["is_critters"])
+        self.assertEqual(hub_critter["scale"], "Critter")
+        self.assertEqual(hub_critter["thresholds"], [1, 5, 10, 20, 35, 50, 65, 85])
+
+        res_jerry = sb_bestiary.compute_bestiary_plan({}, catalog, island="jerrys_workshop")
+        self.assertEqual([r["name"] for r in res_jerry["families"]], ["Frozen Steve"])
+
+        # Empty catalog warning in sb_opt.py
+        err = io.StringIO()
+        out = io.StringIO()
+        with (
+            mock.patch.object(sb_opt, "_load_runtime_context", return_value=({}, {}, None, [], None)),
+            mock.patch.object(sb_bestiary, "load_bestiary_catalog", return_value=({}, True)),
+            redirect_stderr(err),
+            mock.patch("sys.stdout", out),
+        ):
+            rc = sb_opt.main(["bestiary-plan"])
+        self.assertEqual(rc, 0)
+        combined = err.getvalue() + out.getvalue()
+        self.assertIn("empty", combined.lower())
+
 
 class TestRealBestiaryIntegration(unittest.TestCase):
     def test_real_neurepo_bestiary_parses_360_families(self):

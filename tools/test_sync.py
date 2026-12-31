@@ -2589,6 +2589,56 @@ class TestSyncDiff(unittest.TestCase):
             self.assertEqual(loaded["meta"]["profile_name"], "Banana")
             self.assertEqual(json.loads(prev_path.read_text(encoding="utf-8"))["meta"]["profile_name"], "Banana")
 
+    def test_format_sync_diff_extra_labels_bestiary_clamp_sacrificed_guard_and_atomic_backup(self):
+        prev = self._base_detail()
+        nxt = self._base_detail()
+        nxt["combat"]["catacombs_xp"] = 150_000.0
+        nxt["museum"]["value"] = 8_000_000
+        nxt["pets"]["count"] = 12
+        nxt["bestiary"]["families_count"] = 18
+
+        diff_res = sb_sync.compute_sync_diff(prev, nxt)
+        formatted = sb_sync.format_sync_diff(diff_res)
+        self.assertIn("Catacombs XP:", formatted)
+        self.assertIn("Museum Value:", formatted)
+        self.assertIn("Pets Count:", formatted)
+        self.assertIn("Bestiary Families:", formatted)
+
+        # Negative bestiary_kills clamped to 0 & non-iterable pet_types_sacrificed guarded
+        uid = "00000000000040008000000000000001"
+        member = {
+            "bestiary": {"kills": {"zombie": -42, "skeleton": 10}},
+            "pets_data": {"pets": [], "pet_care": {"pet_types_sacrificed": True}},
+        }
+        profile_obj = {
+            "profile_id": "11111111111141118111111111111111",
+            "cute_name": "Banana",
+            "members": {uid: member},
+        }
+        detail = sb_sync.build_profile_detail(
+            "Player",
+            uid,
+            profile_obj,
+            None,
+            None,
+            {},
+            {},
+            pets_const={"pet_levels": [100] * 119, "pet_rarity_offset": {"COMMON": 0}},
+        )
+        self.assertEqual(detail["bestiary"]["kills"]["zombie"], 0)
+        self.assertEqual(detail["bestiary"]["kills"]["skeleton"], 10)
+        self.assertEqual(detail["pets"]["sacrificed_pets"], [])
+
+        # Atomic backup leaves no .tmp files
+        with tempfile.TemporaryDirectory() as tmp:
+            dpath = Path(tmp) / "profile_detail.json"
+            ppath = Path(tmp) / "profile_detail.prev.json"
+            dpath.write_text(json.dumps(prev), encoding="utf-8")
+            loaded = sb_sync._backup_prev_detail(dpath, ppath)
+            self.assertIsNotNone(loaded)
+            self.assertTrue(ppath.is_file())
+            self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

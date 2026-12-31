@@ -88,6 +88,12 @@ class TestResolveProfileMode(unittest.TestCase):
             ("normal", None),
         )
 
+    def test_auto_bingo_resolves_to_ironman_with_warning(self):
+        mode, warn = sb_ironman.resolve_profile_mode({"meta": {"mode": "bingo"}}, "auto")
+        self.assertEqual(mode, "ironman")
+        self.assertIsNotNone(warn)
+        self.assertIn("bingo", warn.lower())
+
     def test_invalid_mode_raises(self):
         with self.assertRaises(ValueError):
             sb_ironman.resolve_profile_mode(None, "bingo")
@@ -682,6 +688,66 @@ class TestCLIModeWiring(unittest.TestCase):
             rc2 = sb_opt.main(["bits-roi", "--mode", "normal", "--top", "5"])
         self.assertEqual(rc2, 0)
         self.assertIn("Coins/Bit", out2.getvalue())
+
+    def test_cli_auto_ironman_skips_load_market_prices_for_sbxp_pets_essence(self):
+        import json
+        import tempfile
+
+        for prof_mode in ("ironman", "stranded", "bingo"):
+            detail = {
+                "meta": {"uuid": "u1", "profile_name": "Kiwi", "mode": prof_mode},
+                "misc": {"fairy_souls": 290},
+                "leveling": {"highest_pet_score": 0},
+                "pets": {"pet_score": 0, "list": [], "sacrificed_pets": []},
+                "minions": {"unique_crafted": 0, "to_next_slot": 5, "by_type": {}},
+                "museum": {"enabled": True, "items": {}},
+                "essence": {"balances": {"WITHER": 50}, "perks": {}},
+                "bestiary": {"kills": {}},
+                "gear": {},
+            }
+            with tempfile.TemporaryDirectory() as tmp:
+                tmp_path = Path(tmp)
+                detail_path = tmp_path / "profile_detail.json"
+                detail_path.write_text(json.dumps(detail), encoding="utf-8")
+                with (
+                    mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path),
+                    mock.patch.object(sb_opt, "_load_config_dict", return_value={}),
+                    mock.patch.object(sb_opt.mc_local, "get_mc_instance_dir", return_value=None),
+                    mock.patch.object(sb_prices, "load_market_prices", side_effect=AssertionError(f"should not load prices for {prof_mode}")),
+                    mock.patch.object(sb_prices, "load_hypixel_items", return_value={}),
+                    mock.patch.object(sb_prices, "load_neu_misc", return_value={}),
+                    mock.patch.object(sb_prices, "load_recipe_catalog", return_value={"minions": {}, "crafting": {}}),
+                    mock.patch.object(sb_prices, "load_attribute_shards", return_value={"attributes": []}),
+                    mock.patch.object(sb_opt.sb_pets, "load_pet_catalog", return_value=([], False)),
+                    mock.patch.object(sb_opt.sb_pets, "load_pet_leveling_constants", return_value=({}, False)),
+                    mock.patch.object(sb_opt.sb_essence, "load_essence_shops_catalog", return_value=({"ESSENCE_WITHER": {"p1": {"name": "P1", "costs": [50]}}}, False)),
+                    mock.patch.object(sb_opt.sb_bestiary, "load_bestiary_catalog", return_value=({}, False)),
+                ):
+                    for cmd in (["cheapest-sbxp"], ["cheapest-pets"], ["essence-shop"]):
+                        buf = io.StringIO()
+                        with contextlib.redirect_stdout(buf):
+                            rc = sb_opt.main(cmd)
+                        self.assertEqual(rc, 0, f"{cmd} failed for {prof_mode}")
+                        self.assertIn("IRONMAN", buf.getvalue())
+
+        # Explicit --mode normal DOES load market prices even on ironman detail
+        detail_im = {"meta": {"uuid": "u1", "profile_name": "Kiwi", "mode": "ironman"}, "pets": {"list": []}}
+        with tempfile.TemporaryDirectory() as tmp:
+            detail_path = Path(tmp) / "profile_detail.json"
+            detail_path.write_text(json.dumps(detail_im), encoding="utf-8")
+            with (
+                mock.patch.object(sb_opt.sb_sync, "DETAIL_PATH", detail_path),
+                mock.patch.object(sb_opt, "_load_config_dict", return_value={}),
+                mock.patch.object(sb_opt.mc_local, "get_mc_instance_dir", return_value=None),
+                mock.patch.object(sb_prices, "load_market_prices", return_value=sb_prices.MarketPrices()) as m_prices,
+                mock.patch.object(sb_opt.sb_pets, "load_pet_catalog", return_value=([], False)),
+                mock.patch.object(sb_opt.sb_pets, "load_pet_leveling_constants", return_value=({}, False)),
+            ):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = sb_opt.main(["cheapest-pets", "--mode", "normal"])
+                self.assertEqual(rc, 0)
+                m_prices.assert_called_once()
 
 
 if __name__ == "__main__":

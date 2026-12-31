@@ -429,7 +429,13 @@ def build_launchd_plist(
 
 def _systemd_quote(value: str) -> str:
     """Quote an argument for systemd ExecStart= double-quoted syntax."""
-    escaped = str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    escaped = (
+        str(value)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("%", "%%")
+        .replace("$", "$$")
+    )
     return f'"{escaped}"'
 
 
@@ -441,6 +447,7 @@ def build_systemd_unit(
     """Generate a Linux systemd --user service unit for the watcher."""
     exe = str(python_exe) if python_exe is not None else sys.executable
     script = str(script_path) if script_path is not None else str(Path(__file__).resolve())
+    working_dir = str(ROOT).replace("%", "%%")
     lines = [
         "[Unit]",
         f"Description={description}",
@@ -448,7 +455,7 @@ def build_systemd_unit(
         "",
         "[Service]",
         "Type=simple",
-        f"WorkingDirectory={ROOT}",
+        f"WorkingDirectory={working_dir}",
         f"ExecStart={_systemd_quote(str(exe))} {_systemd_quote(str(script))} run",
         "Restart=on-failure",
         "RestartSec=5",
@@ -500,6 +507,7 @@ def install_task(
         return rc, msg or f"Failed to register Windows Task Scheduler task '{task_name}'."
 
     if plat == "darwin":
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         plist_dir = home / "Library" / "LaunchAgents"
         plist_dir.mkdir(parents=True, exist_ok=True)
         plist_path = plist_dir / f"{label}.plist"

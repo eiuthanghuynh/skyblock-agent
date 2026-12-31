@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Cross-system SkyBlock XP optimizer combining free and coin-buyable upgrades."""
 
+import heapq
 import math
 from pathlib import Path
 import sys
@@ -340,6 +341,9 @@ def _extract_minion_coin_opps(minions_res: dict | None) -> list[dict]:
             notes.append(f"[LOCKED: {unlock_s}]")
         if cand.get("in_next_slot"):
             notes.append("[NEXT-SLOT]")
+        net_cost = _safe_nonneg_float(cand.get("net_buy_cost"))
+        if net_cost is not None and net_cost < cost:
+            notes.append(f"[Net {sb_prices.fmt_coins(net_cost)}]")
         out.append(
             {
                 "system": "minions",
@@ -356,6 +360,7 @@ def _extract_minion_coin_opps(minions_res: dict | None) -> list[dict]:
                     "tier": tier,
                     "current_tier": cand.get("current_tier"),
                     "unlocked": cand.get("unlocked", True),
+                    "net_buy_cost": net_cost,
                 },
             }
         )
@@ -470,6 +475,8 @@ def _extract_pet_coin_opps(
 
     seen_families: set[str] = set()
     remaining_deficit = score_deficit
+    absorbed_prefix_cost = 0.0
+    absorbed_prefix_pets: list[str] = []
     out: list[dict] = []
     deficit_excluded: list[dict] = []
 
@@ -487,6 +494,8 @@ def _extract_pet_coin_opps(
         eff_sb_xp = eff_score * 3
 
         if eff_sb_xp <= 0:
+            absorbed_prefix_cost += cand["price"]
+            absorbed_prefix_pets.append(cand["pet_id"])
             deficit_excluded.append(
                 {
                     "pet_id": cand["pet_id"],
@@ -512,17 +521,25 @@ def _extract_pet_coin_opps(
         if absorbed > 0:
             notes.append(f"[DEFICIT -{absorbed} score]")
 
-        price = cand["price"]
+        raw_price = cand["price"]
+        prereq_cost = absorbed_prefix_cost
+        prereq_pets = list(absorbed_prefix_pets)
+        if prereq_cost > 0.0:
+            notes.append(f"[+{sb_prices.fmt_coins(prereq_cost)} deficit prereq]")
+            absorbed_prefix_cost = 0.0
+            absorbed_prefix_pets = []
+
+        total_cost = raw_price + prereq_cost
         out.append(
             {
                 "system": "pets",
                 "id": f"{cand['pet_id']}:{cand['rarity']}",
                 "label": f"{cand['display_name']} ({cand['rarity']})",
-                "cost": price,
+                "cost": total_cost,
                 "sb_xp": eff_sb_xp,
                 "effective_sb_xp": eff_sb_xp,
                 "raw_sb_xp": raw_sb_xp,
-                "coins_per_sb_xp": price / eff_sb_xp,
+                "coins_per_sb_xp": total_cost / eff_sb_xp,
                 "notes": notes,
                 "meta": {
                     "pet_id": cand["pet_id"],
@@ -531,6 +548,9 @@ def _extract_pet_coin_opps(
                     "delta_score": delta_score,
                     "effective_score": eff_score,
                     "absorbed_score": absorbed,
+                    "raw_price": raw_price,
+                    "deficit_prereq_cost": prereq_cost,
+                    "deficit_prereq_pets": prereq_pets,
                     "source": src,
                 },
             }
@@ -586,6 +606,209 @@ def _extract_essence_coin_opps(essence_res: dict | None) -> list[dict]:
     return out
 
 
+def _item_budget_cost(item: dict) -> float:
+    if item.get("system") in ("minions", "essence"):
+        net = _safe_nonneg_float((item.get("meta") or {}).get("net_buy_cost"))
+        if net is not None:
+            return net
+    return float(item["cost"])
+
+
+def _best_chain_prefix(
+    chain: list[dict],
+    head: int,
+    rem_budget: float,
+) -> tuple[float, float, float, str, str, int] | None:
+    best: tuple[float, float, float, str, str, int] | None = None
+    opp_sum = 0.0
+    bud_sum = 0.0
+    xp_sum = 0
+    first = chain[head]
+    for j in range(head, len(chain)):
+        step = chain[j]
+        bud_sum += _item_budget_cost(step)
+        if bud_sum > rem_budget:
+            break
+        opp_sum += float(step["cost"])
+        xp_sum += int(step["effective_sb_xp"])
+        if xp_sum <= 0:
+            continue
+        ratio = opp_sum / xp_sum
+        cand = (ratio, opp_sum, bud_sum, first["system"], first["label"], j)
+        if best is None or (ratio, opp_sum, j) < (best[0], best[1], best[5]):
+            best = cand
+    return best
+
+
+def _best_pet_gate_candidate(
+    pet_opps: list[dict],
+    rem_budget: float,
+) -> tuple[float, float, float, str, str, int | None] | None:
+    gate = pet_opps[0]
+    gate_bud = _item_budget_cost(gate)
+    if gate_bud > rem_budget:
+        return None
+    gate_opp = float(gate["cost"])
+    gate_xp = int(gate["effective_sb_xp"])
+    best: tuple[float, float, float, str, str, int | None] = (
+        gate_opp / gate_xp,
+        gate_opp,
+        gate_bud,
+        gate["system"],
+        gate["label"],
+        None,
+    )
+    for k in range(1, len(pet_opps)):
+        p = pet_opps[k]
+        bud_sum = gate_bud + _item_budget_cost(p)
+        if bud_sum > rem_budget:
+            continue
+        opp_sum = gate_opp + float(p["cost"])
+        xp_sum = gate_xp + int(p["effective_sb_xp"])
+        ratio = opp_sum / xp_sum
+        cand = (ratio, opp_sum, bud_sum, gate["system"], gate["label"], k)
+        if (ratio, opp_sum, k) < (best[0], best[1], -1 if best[5] is None else best[5]):
+            best = cand
+    return best
+
+
+def _select_budget_with_prerequisites(
+    all_coin: list[dict],
+    budget_val: float,
+    pet_opps: list[dict],
+    score_deficit: int,
+) -> tuple[list[dict], float]:
+    minion_chains: dict[str, list[dict]] = {}
+    essence_chains: dict[tuple[str, str], list[dict]] = {}
+    independents: list[dict] = []
+    use_pet_gate = score_deficit > 0 and len(pet_opps) > 1
+
+    for item in all_coin:
+        sys_key = item["system"]
+        meta = item.get("meta") or {}
+        if sys_key == "minions" and meta.get("minion_type"):
+            minion_chains.setdefault(str(meta["minion_type"]), []).append(item)
+        elif sys_key == "essence" and meta.get("shop_id") and meta.get("perk_id"):
+            essence_chains.setdefault((str(meta["shop_id"]), str(meta["perk_id"])), []).append(item)
+        elif sys_key == "pets" and use_pet_gate:
+            continue
+        else:
+            independents.append(item)
+
+    chains: list[list[dict]] = []
+    for m_list in minion_chains.values():
+        m_list.sort(key=lambda r: (_safe_nonneg_int((r.get("meta") or {}).get("tier")), r["cost"], r["label"]))
+        chains.append(m_list)
+    for e_list in essence_chains.values():
+        e_list.sort(key=lambda r: (_safe_nonneg_int((r.get("meta") or {}).get("to_level")), r["cost"], r["label"]))
+        chains.append(e_list)
+
+    chain_heads = [0] * len(chains)
+    heap: list[tuple] = []
+    seq = 0
+
+    for item in independents:
+        seq += 1
+        heapq.heappush(
+            heap,
+            (item["coins_per_sb_xp"], item["cost"], item["system"], item["label"], seq, "indep", item),
+        )
+
+    for c_idx, chain in enumerate(chains):
+        best = _best_chain_prefix(chain, 0, budget_val)
+        if best is not None:
+            ratio, opp_sum, bud_sum, sys_lbl, lbl, end_idx = best
+            seq += 1
+            heapq.heappush(
+                heap,
+                (ratio, opp_sum, sys_lbl, lbl, seq, "chain", (c_idx, 0, end_idx, bud_sum)),
+            )
+
+    pet_gate_done = not use_pet_gate
+    if use_pet_gate:
+        best_pg = _best_pet_gate_candidate(pet_opps, budget_val)
+        if best_pg is not None:
+            ratio, opp_sum, bud_sum, sys_lbl, lbl, pair_k = best_pg
+            seq += 1
+            heapq.heappush(
+                heap,
+                (ratio, opp_sum, sys_lbl, lbl, seq, "pet_gate", (pair_k, bud_sum)),
+            )
+
+    selected: list[dict] = []
+    spent = 0.0
+    rem_budget = budget_val
+
+    while heap:
+        ratio, opp_sum, sys_lbl, lbl, _seq, kind, payload = heapq.heappop(heap)
+        if kind == "indep":
+            bud_cost = _item_budget_cost(payload)
+            if bud_cost <= rem_budget:
+                selected.append(payload)
+                spent += bud_cost
+                rem_budget = budget_val - spent
+        elif kind == "chain":
+            c_idx, head, end_idx, bud_sum = payload
+            if head != chain_heads[c_idx]:
+                continue
+            if bud_sum <= rem_budget:
+                for step in chains[c_idx][head : end_idx + 1]:
+                    selected.append(step)
+                spent += bud_sum
+                rem_budget = budget_val - spent
+                new_head = end_idx + 1
+                chain_heads[c_idx] = new_head
+                if new_head < len(chains[c_idx]):
+                    nxt = _best_chain_prefix(chains[c_idx], new_head, rem_budget)
+                    if nxt is not None:
+                        n_ratio, n_opp, n_bud, n_sys, n_lbl, n_end = nxt
+                        seq += 1
+                        heapq.heappush(
+                            heap,
+                            (n_ratio, n_opp, n_sys, n_lbl, seq, "chain", (c_idx, new_head, n_end, n_bud)),
+                        )
+            else:
+                nxt = _best_chain_prefix(chains[c_idx], head, rem_budget)
+                if nxt is not None:
+                    n_ratio, n_opp, n_bud, n_sys, n_lbl, n_end = nxt
+                    seq += 1
+                    heapq.heappush(
+                        heap,
+                        (n_ratio, n_opp, n_sys, n_lbl, seq, "chain", (c_idx, head, n_end, n_bud)),
+                    )
+        elif kind == "pet_gate":
+            if pet_gate_done:
+                continue
+            pair_k, bud_sum = payload
+            if bud_sum <= rem_budget:
+                selected.append(pet_opps[0])
+                if pair_k is not None:
+                    selected.append(pet_opps[pair_k])
+                spent += bud_sum
+                rem_budget = budget_val - spent
+                pet_gate_done = True
+                for idx_p in range(1, len(pet_opps)):
+                    if idx_p == pair_k:
+                        continue
+                    p_item = pet_opps[idx_p]
+                    seq += 1
+                    heapq.heappush(
+                        heap,
+                        (p_item["coins_per_sb_xp"], p_item["cost"], p_item["system"], p_item["label"], seq, "indep", p_item),
+                    )
+            else:
+                nxt_pg = _best_pet_gate_candidate(pet_opps, rem_budget)
+                if nxt_pg is not None:
+                    n_ratio, n_opp, n_bud, n_sys, n_lbl, n_pk = nxt_pg
+                    seq += 1
+                    heapq.heappush(
+                        heap,
+                        (n_ratio, n_opp, n_sys, n_lbl, seq, "pet_gate", (n_pk, n_bud)),
+                    )
+
+    return selected, spent
+
+
 def compute_cheapest_sbxp(
     *,
     detail: dict | None,
@@ -598,6 +821,7 @@ def compute_cheapest_sbxp(
     bestiary_res: dict | None = None,
     budget: float | None = None,
     top: int | None = 20,
+    ironman: bool = False,
 ) -> dict:
     """Combine Free/Already-Owned SB XP and Coin-Buyable SB XP across all systems."""
     if top is not None and (isinstance(top, bool) or top < 0):
@@ -632,50 +856,55 @@ def compute_cheapest_sbxp(
     }
 
     museum_xp = sum(e["sb_xp"] for e in museum_free)
+    guaranteed_museum_xp = museum_xp if museum_enabled else 0
     fairy_xp = FAIRY_SOUL_EXCHANGE_XP if fairy_souls_free is not None else 0
     attributes_xp = sum(e["sb_xp"] for e in attributes_free)
     essence_xp = sum(e["sb_xp"] for e in essence_free)
     free_summary = {
         "museum_enabled": museum_enabled,
         "museum_xp": museum_xp,
+        "museum_unverified_xp": 0 if museum_enabled else museum_xp,
         "current_fairy_souls": current_fairy_souls,
         "fairy_souls_xp": fairy_xp,
         "attributes_xp": attributes_xp,
         "essence_xp": essence_xp,
         "bestiary_count": len(bestiary_free),
         "bestiary_summary": bestiary_summary,
-        "total_guaranteed_free_sb_xp": museum_xp + fairy_xp + attributes_xp + essence_xp,
+        "total_guaranteed_free_sb_xp": guaranteed_museum_xp + fairy_xp + attributes_xp + essence_xp,
     }
 
     pet_opps, cur_pet_score, high_pet_score, pet_deficit, pet_warn, deficit_excluded_pets = (
-        _extract_pet_coin_opps(safe_detail, pets_res)
+        _extract_pet_coin_opps(safe_detail, None if ironman else pets_res)
     )
     all_coin: list[dict] = []
-    all_coin.extend(_extract_accessory_coin_opps(missing_mp_res))
-    all_coin.extend(_extract_minion_coin_opps(minions_res))
-    all_coin.extend(_extract_attribute_coin_opps(attributes_res))
-    all_coin.extend(pet_opps)
-    all_coin.extend(_extract_essence_coin_opps(essence_res))
+    if not ironman:
+        all_coin.extend(_extract_accessory_coin_opps(missing_mp_res))
+        all_coin.extend(_extract_minion_coin_opps(minions_res))
+        all_coin.extend(_extract_attribute_coin_opps(attributes_res))
+        all_coin.extend(pet_opps)
+        all_coin.extend(_extract_essence_coin_opps(essence_res))
 
-    all_coin.sort(
-        key=lambda r: (
-            r["coins_per_sb_xp"],
-            r["cost"],
-            r["system"],
-            r["label"],
+        all_coin.sort(
+            key=lambda r: (
+                r["coins_per_sb_xp"],
+                r["cost"],
+                r["system"],
+                r["label"],
+            )
         )
-    )
 
-    if budget_val is not None:
-        selected: list[dict] = []
-        spent = 0.0
-        for item in all_coin:
-            if spent + item["cost"] <= budget_val:
-                selected.append(item)
-                spent += item["cost"]
-        budget_used: float | None = spent
-        budget_remaining: float | None = budget_val - spent
-        budget_sb_xp_gained: int | None = sum(item["effective_sb_xp"] for item in selected)
+    if ironman:
+        selected = []
+        budget_used = None
+        budget_remaining = None
+        budget_sb_xp_gained = None
+    elif budget_val is not None:
+        selected, spent = _select_budget_with_prerequisites(
+            all_coin, budget_val, pet_opps, pet_deficit
+        )
+        budget_used = spent
+        budget_remaining = budget_val - spent
+        budget_sb_xp_gained = sum(item["effective_sb_xp"] for item in selected)
     else:
         selected = all_coin
         budget_used = None
@@ -699,19 +928,47 @@ def compute_cheapest_sbxp(
     displayed = selected[:top] if (top is not None and top > 0) else selected
 
     stale_set: set[str] = set()
-    for res_obj in (missing_mp_res, museum_res, minions_res, attributes_res, pets_res, essence_res):
-        if isinstance(res_obj, dict):
-            for src in res_obj.get("stale_sources") or []:
-                if src:
-                    stale_set.add(str(src))
+    if not ironman:
+        for res_obj in (missing_mp_res, museum_res, minions_res, attributes_res, pets_res, essence_res):
+            if isinstance(res_obj, dict):
+                for src in res_obj.get("stale_sources") or []:
+                    if src:
+                        stale_set.add(str(src))
 
-    buy_mode = None
-    for res_obj in (missing_mp_res, minions_res, attributes_res, essence_res):
-        if isinstance(res_obj, dict) and res_obj.get("buy_mode"):
-            buy_mode = str(res_obj["buy_mode"])
-            break
+    if ironman:
+        buy_mode = "ironman"
+    else:
+        buy_mode = None
+        for res_obj in (missing_mp_res, minions_res, attributes_res, essence_res):
+            if isinstance(res_obj, dict) and res_obj.get("buy_mode"):
+                buy_mode = str(res_obj["buy_mode"])
+                break
+
+    include_locked = bool(
+        (isinstance(missing_mp_res, dict) and missing_mp_res.get("include_locked"))
+        or (isinstance(attributes_res, dict) and attributes_res.get("include_locked"))
+    )
+    locked_accessories = (
+        list(missing_mp_res.get("locked") or [])
+        if (include_locked and isinstance(missing_mp_res, dict))
+        else []
+    )
+    locked_attributes = (
+        list(attributes_res.get("locked") or [])
+        if (include_locked and isinstance(attributes_res, dict))
+        else []
+    )
+    locked_omitted_count = (
+        0
+        if include_locked
+        else (
+            (int(missing_mp_res.get("locked_omitted_count") or 0) if isinstance(missing_mp_res, dict) else 0)
+            + (int(attributes_res.get("locked_omitted_count") or 0) if isinstance(attributes_res, dict) else 0)
+        )
+    )
 
     return {
+        "ironman": ironman,
         "free_opportunities": free_opportunities,
         "free_summary": free_summary,
         "coin_opportunities": displayed,
@@ -727,17 +984,28 @@ def compute_cheapest_sbxp(
         "current_pet_score": cur_pet_score,
         "highest_pet_score": high_pet_score,
         "pet_score_deficit": pet_deficit,
-        "pet_score_warning": pet_warn,
-        "deficit_excluded_pets": deficit_excluded_pets,
+        "pet_score_warning": None if ironman else pet_warn,
+        "deficit_excluded_pets": [] if ironman else deficit_excluded_pets,
+        "include_locked": include_locked,
+        "locked_count": len(locked_accessories) + len(locked_attributes),
+        "locked_omitted_count": locked_omitted_count,
+        "locked_opportunities": {
+            "accessories": locked_accessories,
+            "attributes": locked_attributes,
+        },
         "stale_sources": sorted(stale_set),
     }
 
 
 def format_cheapest_sbxp(res: dict) -> str:
     """Format cross-system SkyBlock XP opportunities as a 2-section CLI report."""
-    lines: list[str] = ["=== Cross-System Cheapest SkyBlock XP Optimizer ==="]
+    is_ironman = bool(res.get("ironman"))
+    mode_tag = " [IRONMAN]" if is_ironman else ""
+    lines: list[str] = [f"=== Cross-System Cheapest SkyBlock XP Optimizer{mode_tag} ==="]
     meta_parts: list[str] = []
-    if res.get("buy_mode"):
+    if is_ironman:
+        meta_parts.append("Mode: IRONMAN")
+    elif res.get("buy_mode"):
         meta_parts.append(f"Buy mode: {res['buy_mode']}")
     if res.get("budget") is not None:
         meta_parts.append(f"Budget: {sb_prices.fmt_coins(res['budget'])}")
@@ -760,13 +1028,18 @@ def format_cheapest_sbxp(res: dict) -> str:
     )
 
     museum_list = free.get("museum") or []
+    museum_xp_val = free_sum.get("museum_xp", 0)
     if not free_sum.get("museum_enabled", True) and museum_list:
         lines.append(
             "  [!] Museum API is OFF — some listed items may already be donated."
         )
-    lines.append(
-        f"  Museum Donations ({len(museum_list)}, +{free_sum.get('museum_xp', 0)} SB XP):"
-    )
+        lines.append(
+            f"  Museum Donations ({len(museum_list)}, +{museum_xp_val} unverified SB XP — excluded from guaranteed total):"
+        )
+    else:
+        lines.append(
+            f"  Museum Donations ({len(museum_list)}, +{museum_xp_val} SB XP):"
+        )
     if not museum_list:
         lines.append("    (none)")
     else:
@@ -840,62 +1113,97 @@ def format_cheapest_sbxp(res: dict) -> str:
             lines.append(f"    ... ({len(ess_free) - 10} more free essence perks)")
 
     lines.append("")
-    lines.append("--- Coin-Buyable SB XP ---")
-    if res.get("pet_score_warning"):
-        lines.append(f"  [!] {res['pet_score_warning']}")
-        excl = res.get("deficit_excluded_pets") or []
-        if excl:
-            lines.append(
-                f"  [!] {len(excl)} pet upgrade(s) yield 0 new SB XP under this deficit and were excluded."
-            )
-
-    if res.get("budget") is not None:
+    if is_ironman:
+        lines.append("--- Coin-Buyable SB XP [IRONMAN: Suppressed] ---")
         lines.append(
-            f"  Budget Plan: {res.get('total_coin_opportunities', 0)} upgrades | "
-            f"Used: {sb_prices.fmt_coins(res.get('budget_used'))} | "
-            f"Remaining: {sb_prices.fmt_coins(res.get('budget_remaining'))} | "
-            f"Gained: +{res.get('budget_sb_xp_gained', 0)} SB XP"
+            "  [IRONMAN] AH/BZ coin rankings suppressed — showing Free / Already-Owned SB XP only."
         )
-
-    by_system = res.get("by_system") or {}
-    if by_system:
-        lines.append("  Summary by System:")
-        for sys_key in ("accessories", "minions", "attributes", "pets", "essence"):
-            if sys_key not in by_system:
-                continue
-            b = by_system[sys_key]
-            lines.append(
-                f"    {SYSTEM_LABELS.get(sys_key, sys_key):<12} {b['count']:>4} items | "
-                f"Cost: {sb_prices.fmt_coins(b['cost']):>10} | "
-                f"+{b['sb_xp']:>4} SB XP | "
-                f"Avg: {sb_prices.fmt_coins(b['avg_coins_per_sb_xp']):>10}/XP"
-            )
-
-    opps = res.get("coin_opportunities") or []
-    lines.append("")
-    if not opps:
-        lines.append("  (no coin-buyable SB XP opportunities matching criteria)")
     else:
-        lines.append(
-            f"  {'#':>3} {'System':<11} {'Opportunity':<34} {'Cost':>10} {'+XP':>5} {'Coins/XP':>10}  Notes"
-        )
-        for idx, item in enumerate(opps, start=1):
-            sys_lbl = SYSTEM_LABELS.get(item["system"], item["system"])
-            lbl = str(item["label"])
-            if len(lbl) > 34:
-                lbl = lbl[:31] + "..."
-            notes_str = " ".join(item.get("notes") or [])
+        lines.append("--- Coin-Buyable SB XP ---")
+        if res.get("pet_score_warning"):
+            lines.append(f"  [!] {res['pet_score_warning']}")
+            excl = res.get("deficit_excluded_pets") or []
+            if excl:
+                lines.append(
+                    f"  [!] {len(excl)} pet upgrade(s) yield 0 new SB XP under this deficit and were excluded."
+                )
+
+        if res.get("budget") is not None:
             lines.append(
-                f"  {idx:>3} {sys_lbl:<11} {lbl:<34} "
-                f"{sb_prices.fmt_coins(item['cost']):>10} "
-                f"{('+' + str(item['effective_sb_xp'])):>5} "
-                f"{sb_prices.fmt_coins(item['coins_per_sb_xp']):>10}  {notes_str}"
+                f"  Budget Plan: {res.get('total_coin_opportunities', 0)} upgrades | "
+                f"Used: {sb_prices.fmt_coins(res.get('budget_used'))} | "
+                f"Remaining: {sb_prices.fmt_coins(res.get('budget_remaining'))} | "
+                f"Gained: +{res.get('budget_sb_xp_gained', 0)} SB XP"
             )
 
-    shown = len(opps)
-    total_opps = int(res.get("total_coin_opportunities") or 0)
-    if shown < total_opps:
+        by_system = res.get("by_system") or {}
+        if by_system:
+            lines.append("  Summary by System:")
+            for sys_key in ("accessories", "minions", "attributes", "pets", "essence"):
+                if sys_key not in by_system:
+                    continue
+                b = by_system[sys_key]
+                lines.append(
+                    f"    {SYSTEM_LABELS.get(sys_key, sys_key):<12} {b['count']:>4} items | "
+                    f"Cost: {sb_prices.fmt_coins(b['cost']):>10} | "
+                    f"+{b['sb_xp']:>4} SB XP | "
+                    f"Avg: {sb_prices.fmt_coins(b['avg_coins_per_sb_xp']):>10}/XP"
+                )
+
+        opps = res.get("coin_opportunities") or []
+        lines.append("")
+        if not opps:
+            lines.append("  (no coin-buyable SB XP opportunities matching criteria)")
+        else:
+            lines.append(
+                f"  {'#':>3} {'System':<11} {'Opportunity':<34} {'Cost':>10} {'+XP':>5} {'Coins/XP':>10}  Notes"
+            )
+            for idx, item in enumerate(opps, start=1):
+                sys_lbl = SYSTEM_LABELS.get(item["system"], item["system"])
+                lbl = str(item["label"])
+                if len(lbl) > 34:
+                    lbl = lbl[:31] + "..."
+                notes_str = " ".join(item.get("notes") or [])
+                lines.append(
+                    f"  {idx:>3} {sys_lbl:<11} {lbl:<34} "
+                    f"{sb_prices.fmt_coins(item['cost']):>10} "
+                    f"{('+' + str(item['effective_sb_xp'])):>5} "
+                    f"{sb_prices.fmt_coins(item['coins_per_sb_xp']):>10}  {notes_str}"
+                )
+
+        shown = len(opps)
+        total_opps = int(res.get("total_coin_opportunities") or 0)
+        if shown < total_opps:
+            lines.append(
+                f"  (showing {shown} of {total_opps} opportunities; pass --top 0 for all)"
+            )
+
+    if res.get("include_locked"):
+        locked_opps = res.get("locked_opportunities") or {}
+        l_acc = locked_opps.get("accessories") or []
+        l_attr = locked_opps.get("attributes") or []
+        lines.append("")
         lines.append(
-            f"  (showing {shown} of {total_opps} opportunities; pass --top 0 for all)"
+            f"--- Requirement-Locked Upgrades (--include-locked: {len(l_acc) + len(l_attr)}) ---"
+        )
+        if not l_acc and not l_attr:
+            lines.append("  (none)")
+        for acc in l_acc[:5]:
+            lines.append(
+                f"  [LOCKED Acc] {acc.get('name') or acc.get('id')} (+{acc.get('delta_mp', 0)} MP)"
+                + (f" — {acc.get('reason')}" if acc.get("reason") else "")
+            )
+        if len(l_acc) > 5:
+            lines.append(f"  ... ({len(l_acc) - 5} more locked accessories)")
+        for attr in l_attr[:5]:
+            lines.append(
+                f"  [LOCKED Attr] {attr.get('name') or attr.get('shard_id')} "
+                f"(Hunting {attr.get('hunting_req', 0)}, +{attr.get('xp', 1)} SB XP)"
+            )
+        if len(l_attr) > 5:
+            lines.append(f"  ... ({len(l_attr) - 5} more locked attributes)")
+    elif res.get("locked_omitted_count", 0) > 0:
+        lines.append(
+            f"  ({res['locked_omitted_count']} requirement-locked accessories/attributes omitted; pass --include-locked to inspect)"
         )
     return "\n".join(lines)

@@ -2830,6 +2830,31 @@ class TestCrossPlatformWatcherAndInspectJson(unittest.TestCase):
         self.assertEqual(rc_bad_u, 1)
         self.assertIn("Unsupported platform", msg_bad_u)
 
+    def test_systemd_quote_dollar_working_dir_percent_and_darwin_log_dir(self):
+        from types import SimpleNamespace
+
+        self.assertEqual(sb_watch._systemd_quote("$HOME/50%"), '"$$HOME/50%%"')
+        fake_root = self.tmp_path / "100%dir"
+        with mock.patch.object(sb_watch, "ROOT", fake_root):
+            unit = sb_watch.build_systemd_unit(
+                python_exe=Path("/usr/bin/python3"),
+                script_path=Path("/opt/sb_watch.py"),
+            )
+        self.assertIn(f"WorkingDirectory={str(fake_root).replace('%', '%%')}", unit)
+
+        home = self.tmp_path / "mac_home"
+        custom_log = self.tmp_path / "nested" / "logs" / "watcher.log"
+        with mock.patch.object(sb_watch, "LOG_PATH", custom_log):
+            rc, _ = sb_watch.install_task(
+                platform="darwin",
+                runner=lambda _cmd, **_kw: SimpleNamespace(returncode=0, stdout="OK", stderr=""),
+                home_dir=home,
+                python_exe=Path("/usr/bin/python3"),
+                script_path=Path("/opt/sb_watch.py"),
+            )
+        self.assertEqual(rc, 0)
+        self.assertTrue(custom_log.parent.is_dir())
+
     def test_sb_inspect_format_json_sections_and_missing(self):
         detail_path = self.tmp_path / "profile_detail.json"
         cfg_path = self.tmp_path / "config.json"

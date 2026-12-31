@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -451,6 +451,49 @@ class TestComputeGearStarCosts(unittest.TestCase):
             sb_essence.compute_essence_shop_plan(
                 {}, _sample_shops_catalog(), partial_prices, top=True
             )
+        self.assertTrue(res["partial"])
+        self.assertIn("partial", sb_essence.format_essence_shop_plan(res).lower())
+
+    def test_personal_vault_partial_gear_ironman_and_shop_ignored_note(self):
+        detail = {
+            "essence": {"balances": {"CRIMSON": 10}},
+            "gear": {
+                "personal_vault": [
+                    {"id": "AURORA_BOOTS", "name": "Aurora Boots", "stars": 0},
+                ],
+            },
+        }
+        res_gear = sb_essence.compute_gear_star_costs(
+            detail, _sample_costs_catalog(), _sample_prices(), buy_mode="instant"
+        )
+        self.assertEqual(len(res_gear["items"]), 1)
+        self.assertEqual(res_gear["items"][0]["location"], "personal_vault")
+        self.assertTrue(res_gear["partial"])
+        self.assertTrue(res_gear["items"][0]["partial"])
+        self.assertIn("(partial)", sb_essence.format_gear_star_costs(res_gear))
+
+        # Ironman essence-shop suppresses BZ prices
+        res_im = sb_essence.compute_essence_shop_plan(
+            {"essence": {"balances": {"WITHER": 100}, "perks": {}}},
+            _sample_shops_catalog(),
+            _sample_prices(),
+            ironman=True,
+        )
+        self.assertTrue(res_im["ironman"])
+        self.assertIsNone(res_im["steps"][0]["bz_cost"])
+        out_im = sb_essence.format_essence_shop_plan(res_im)
+        self.assertIn("IRONMAN", out_im)
+
+        # CLI --gear + --shop emits ignored note
+        with (
+            mock.patch.object(sb_opt, "_load_runtime_context", return_value=(detail, {}, _sample_prices(), [], None)),
+            mock.patch.object(sb_essence, "load_essence_costs_catalog", return_value=(_sample_costs_catalog(), False)),
+        ):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = sb_opt.main(["essence-shop", "--gear", "--shop", "wither"])
+            self.assertEqual(rc, 0)
+            self.assertIn("ignored in --gear mode", buf.getvalue())
 
 
 class TestRealEssenceIntegration(unittest.TestCase):

@@ -8,6 +8,7 @@ import math
 import os
 import re
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -748,7 +749,7 @@ def build_profile_detail(
     # Bestiary
     bestiary_raw = _as_dict(member.get("bestiary"))
     bestiary_kills = {
-        str(bk): int(bv)
+        str(bk): max(0, int(bv))
         for bk, bv in _as_dict(bestiary_raw.get("kills")).items()
         if isinstance(bv, (int, float)) and not isinstance(bv, bool) and math.isfinite(bv)
     }
@@ -789,7 +790,12 @@ def build_profile_detail(
         })
     pet_score_info = sb_pets.compute_pet_score(pets_list, pets_const)
     pet_care = pets_data.get("pet_care") if isinstance(pets_data.get("pet_care"), dict) else {}
-    sacrificed_pets = list(pet_care.get("pet_types_sacrificed") or [])
+    raw_sacrificed = pet_care.get("pet_types_sacrificed")
+    sacrificed_pets = (
+        [str(s) for s in raw_sacrificed if isinstance(s, str) and s.strip()]
+        if isinstance(raw_sacrificed, (list, tuple, set))
+        else []
+    )
     pstats_pets = (member.get("player_stats") or {}).get("pets")
     pet_milestones = dict(pstats_pets.get("milestone") or {}) if isinstance(pstats_pets, dict) and isinstance(pstats_pets.get("milestone"), dict) else {}
 
@@ -1371,14 +1377,32 @@ def _backup_prev_detail(
 ) -> dict | None:
     """Persist old valid DETAIL_PATH to PREV_DETAIL_PATH before overwriting; never clobber with corrupt data."""
     if detail_path.is_file():
+        tmp_path: Path | None = None
         try:
             loaded = json.loads(detail_path.read_text(encoding="utf-8", errors="replace"))
             if isinstance(loaded, dict):
                 prev_path.parent.mkdir(parents=True, exist_ok=True)
-                prev_path.write_text(json.dumps(loaded, indent=2, ensure_ascii=False), encoding="utf-8")
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=prev_path.parent,
+                    prefix=prev_path.name + ".",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tf:
+                    tmp_path = Path(tf.name)
+                    tf.write(json.dumps(loaded, indent=2, ensure_ascii=False))
+                os.replace(tmp_path, prev_path)
+                tmp_path = None
                 return loaded
         except (OSError, json.JSONDecodeError, ValueError):
             pass
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
     if prev_path.is_file():
         try:
             loaded_prev = json.loads(prev_path.read_text(encoding="utf-8", errors="replace"))
@@ -1596,6 +1620,7 @@ def format_sync_diff(diff_res: dict) -> str:
         ("total_bank", "Bank", True),
         ("mp", "MP", False),
         ("catacombs_level", "Catacombs Lv", False),
+        ("catacombs_xp", "Catacombs XP", True),
         ("dungeon_secrets", "Dungeon Secrets", False),
         ("hotm_tier", "HOTM Tier", False),
         ("hotm_xp", "HOTM XP", True),
@@ -1603,9 +1628,12 @@ def format_sync_diff(diff_res: dict) -> str:
         ("hotf_xp", "HOTF XP", True),
         ("minions_unique_crafted", "Minions Crafted", False),
         ("fairy_souls", "Fairy Souls", False),
+        ("pets_count", "Pets Count", False),
         ("pet_score", "Pet Score", False),
         ("museum_items", "Museum Items", False),
+        ("museum_value", "Museum Value", True),
         ("bestiary_kills", "Bestiary Kills", True),
+        ("bestiary_families", "Bestiary Families", False),
     )
     for key, label, compact in scalar_labels:
         if key not in ch:

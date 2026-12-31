@@ -78,6 +78,7 @@ ISLAND_ALIASES: dict[str, str] = {
     "mythological_creatures": "mythological_creatures",
     "diana": "mythological_creatures",
     "jerry": "jerry",
+    "jerrys_workshop": "jerry",
     "winter": "jerry",
     "kuudra": "kuudra",
 }
@@ -194,12 +195,23 @@ def _resolve_thresholds(
     use_critters = (
         isinstance(critter_scale, list)
         and len(critter_scale) > 0
-        and cap > 0
-        and cap == _safe_nonneg_int(critter_scale[-1])
-        and (island_key in CRITTERS_ISLANDS or has_explicit_critters)
+        and (
+            has_explicit_critters
+            or (
+                cap > 0
+                and cap == _safe_nonneg_int(critter_scale[-1])
+                and island_key in CRITTERS_ISLANDS
+            )
+        )
     )
     if use_critters:
-        thresholds = [_safe_nonneg_int(x) for x in critter_scale if _safe_nonneg_int(x) > 0]
+        thresholds = [
+            _safe_nonneg_int(x)
+            for x in critter_scale
+            if _safe_nonneg_int(x) > 0 and (cap == 0 or _safe_nonneg_int(x) <= cap)
+        ]
+        if cap > 0 and (not thresholds or thresholds[-1] != cap):
+            thresholds.append(cap)
         return thresholds, True
 
     std_scale = brackets.get(bracket_key)
@@ -440,6 +452,11 @@ def compute_bestiary_plan(
     displayed = ranked[:top] if (top is not None and top > 0) else ranked
 
     diag_parts: list[str] = []
+    catalog_empty = not bool(bestiary_catalog)
+    if catalog_empty:
+        diag_parts.append(
+            "Bestiary catalog is empty (local neurepo/constants/bestiary.json not found and network fetch unavailable)."
+        )
     if detail is None or not isinstance(raw_kills, dict):
         diag_parts.append("No bestiary kill data in profile detail (assuming 0 kills).")
     if unmatched_keys:
@@ -452,6 +469,7 @@ def compute_bestiary_plan(
         diag_parts.append(f"No bestiary families matched island '{island}'.")
 
     return {
+        "catalog_empty": catalog_empty,
         "total_tiers_unlocked": total_tiers_unlocked,
         "total_max_tiers": total_max_tiers,
         "current_milestone": current_milestone,

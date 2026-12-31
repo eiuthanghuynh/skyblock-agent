@@ -524,6 +524,67 @@ class TestLiveAhAndCatalog(unittest.TestCase):
         self.assertIsNone(prices.pet_ah_stats("NONEXISTENT", "LEGENDARY"))
         self.assertIsNone(prices.pet_ah_stats("BABY_YETI", "UNKNOWN"))
 
+    def test_live_ah_jade_and_rose_dragon_max_lvl_200_and_invalid_bid_guards(self):
+        auctions = [
+            {
+                "bin": True,
+                "claimed": False,
+                "item_name": "[Lvl 100] Jade Dragon",
+                "starting_bid": 500_000_000,
+                "item_bytes": make_nbt_pet_bytes("JADE_DRAGON", "LEGENDARY"),
+            },
+            {
+                "bin": True,
+                "claimed": False,
+                "item_name": "[Lvl 200] Jade Dragon",
+                "starting_bid": 900_000_000,
+                "item_bytes": make_nbt_pet_bytes("JADE_DRAGON", "LEGENDARY"),
+            },
+            {
+                "bin": True,
+                "claimed": False,
+                "item_name": "[Lvl 100] Rose Dragon",
+                "starting_bid": 400_000_000,
+                "item_bytes": make_nbt_pet_bytes("ROSE_DRAGON", "LEGENDARY"),
+            },
+            {
+                "bin": True,
+                "claimed": False,
+                "item_name": "[Lvl 200] Rose Dragon",
+                "starting_bid": 800_000_000,
+                "item_bytes": make_nbt_pet_bytes("ROSE_DRAGON", "LEGENDARY"),
+            },
+            # Invalid bids that must be skipped safely
+            {
+                "bin": True,
+                "claimed": False,
+                "item_name": "[Lvl 1] Jade Dragon",
+                "starting_bid": True,
+                "item_bytes": make_nbt_pet_bytes("JADE_DRAGON", "LEGENDARY"),
+            },
+            {
+                "bin": True,
+                "claimed": False,
+                "item_name": "[Lvl 1] Rose Dragon",
+                "starting_bid": float("nan"),
+                "item_bytes": make_nbt_pet_bytes("ROSE_DRAGON", "LEGENDARY"),
+            },
+        ]
+        snap = sb_prices.fetch_live_ah_snapshot(
+            fetcher=lambda _u: {"success": True, "page": 0, "totalPages": 1, "lastUpdated": 1, "auctions": auctions}
+        )
+        jade = snap["pets"]["JADE_DRAGON;4"]
+        self.assertEqual(jade["any"]["lowest"], 500_000_000.0)
+        self.assertEqual(jade["any"]["count"], 2)
+        self.assertEqual(jade["max"]["lowest"], 900_000_000.0)
+        self.assertEqual(jade["max"]["count"], 1)
+
+        rose = snap["pets"]["ROSE_DRAGON;4"]
+        self.assertEqual(rose["any"]["lowest"], 400_000_000.0)
+        self.assertEqual(rose["any"]["count"], 2)
+        self.assertEqual(rose["max"]["lowest"], 800_000_000.0)
+        self.assertEqual(rose["max"]["count"], 1)
+
     def test_load_attribute_shards_local_and_remote_fallback(self):
         self.assertEqual(
             sb_prices.ATTRIBUTE_SHARDS_URL,
