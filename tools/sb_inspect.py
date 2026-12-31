@@ -18,6 +18,7 @@ if str(TOOLS_DIR) not in sys.path:
 
 import mc_local  # noqa: E402
 import sb_calendar  # noqa: E402
+import sb_combat  # noqa: E402
 from sb_constants import CROESUS_WINDOW_HOURS  # noqa: E402
 import sb_fishing  # noqa: E402
 import sb_foraging  # noqa: E402
@@ -422,12 +423,15 @@ def show_rift(d: dict, flt=None):
     print(f"Vampire Slayer: Lv {vamp.get('level', 0)} ({vamp.get('xp', 0)} XP)")
 
 
-def show_crimson(d: dict, _flt):
-    c = d["crimson"]
-    print("=== Crimson Isle ===")
-    print(f"Faction: {c['faction']} | Mage Rep: {c['mage_rep']} | Barbarian Rep: {c['barbarian_rep']}")
-    print(f"Kuudra Completions: {c['kuudra_tiers'] or 'None'}")
-    print(f"Trophy Fish: {c['trophy_fish_total']} caught ({c['trophy_fish_unique']} unique entries) | Dojo Score: {c['dojo_score']}")
+def show_crimson(d: dict, flt):
+    _, _, _, instance_dir = _load_config()
+    effective_mode, _ = sb_ironman.resolve_profile_mode(d, "auto")
+    insp = sb_combat.build_crimson_inspect(
+        d,
+        instance_dir=instance_dir,
+        ironman=(effective_mode == "ironman"),
+    )
+    print(sb_combat.format_crimson_inspect(insp, flt=flt))
 
 
 def show_minions(d: dict, flt):
@@ -1722,7 +1726,14 @@ def inspect_section_json(
         vamp = ((d.get("combat") or {}).get("slayers") or {}).get("vampire") or {"level": 0, "xp": 0}
         return {"section": "rift", "rift": r, "vampire_slayer": vamp}
     if section == "crimson":
-        return {"section": "crimson", "crimson": d.get("crimson") or {}}
+        _, _, _, instance_dir = _load_config()
+        effective_mode, _ = sb_ironman.resolve_profile_mode(d, "auto")
+        insp = sb_combat.build_crimson_inspect(
+            d,
+            instance_dir=instance_dir,
+            ironman=(effective_mode == "ironman"),
+        )
+        return {"section": "crimson", "crimson": d.get("crimson") or {}, **insp}
     if section == "minions":
         m = d.get("minions") or {}
         by_type = {k: v for k, v in (m.get("by_type") or {}).items() if match_filter(k, flt)}

@@ -20,6 +20,7 @@ if str(TOOLS_DIR) not in sys.path:
 import mc_local  # noqa: E402
 import sb_bestiary  # noqa: E402
 import sb_bits  # noqa: E402
+import sb_combat  # noqa: E402
 import sb_essence  # noqa: E402
 import sb_fishing  # noqa: E402
 import sb_foraging  # noqa: E402
@@ -3210,6 +3211,8 @@ _IRONMAN_NO_PRICE_COMMANDS = frozenset(
         "hotf-plan",
         "mining-gear",
         "trophy-fishing",
+        "dungeon-plan",
+        "slayer-plan",
     }
 )
 
@@ -4493,6 +4496,78 @@ def _build_parser() -> argparse.ArgumentParser:
         default="all",
         help="Target scope (all, fish, or frogs; default all)",
     )
+
+    p_dng = sub.add_parser(
+        "dungeon-plan",
+        parents=[common],
+        help="Plan Dungeon RNG Meter EV, S+/S runs remaining, and advisory readiness gate",
+    )
+    p_dng.add_argument(
+        "--floor",
+        type=str,
+        default=None,
+        help="Target floor (F1..F7 or M1..M7; default auto-detected or F7)",
+    )
+    p_dng.add_argument(
+        "--stored-xp",
+        type=int,
+        default=None,
+        help="Override stored Dungeon RNG Meter XP",
+    )
+    p_dng.add_argument(
+        "--target",
+        type=str,
+        default=None,
+        help="Target drop ID or substring to highlight",
+    )
+    p_dng.add_argument(
+        "--buy-mode",
+        choices=("instant", "order"),
+        default="instant",
+        help="Bazaar buy pricing mode (default instant)",
+    )
+    p_dng.add_argument(
+        "--top",
+        type=int,
+        default=12,
+        help="Max RNG EV rows to display (default 12; 0 = all)",
+    )
+
+    p_slay = sub.add_parser(
+        "slayer-plan",
+        parents=[common],
+        help="Plan Slayer RNG Meter EV, Aatrox modifiers, Sven T5 0.28, and advisory readiness gate",
+    )
+    p_slay.add_argument(
+        "--boss",
+        type=str,
+        default=None,
+        help="Slayer boss (zombie|spider|wolf|enderman|blaze|vampire, optional _t4/_t5)",
+    )
+    p_slay.add_argument(
+        "--stored-xp",
+        type=int,
+        default=None,
+        help="Override stored Slayer RNG Meter XP",
+    )
+    p_slay.add_argument(
+        "--target",
+        type=str,
+        default=None,
+        help="Target drop ID or substring to highlight",
+    )
+    p_slay.add_argument(
+        "--buy-mode",
+        choices=("instant", "order"),
+        default="instant",
+        help="Bazaar buy pricing mode (default instant)",
+    )
+    p_slay.add_argument(
+        "--top",
+        type=int,
+        default=12,
+        help="Max RNG EV rows to display (default 12; 0 = all)",
+    )
     return parser
 
 
@@ -4694,9 +4769,13 @@ def main(argv: list[str] | None = None) -> int:
             print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
             return 2
 
-    if args.command in ("garden-roi", "greenhouse-plan", "hotm-plan", "hotf-plan", "mining-gear"):
+    if args.command in ("garden-roi", "greenhouse-plan", "hotm-plan", "hotf-plan", "mining-gear", "dungeon-plan", "slayer-plan"):
         if args.top is not None and args.top < 0:
             print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
+            return 2
+    if args.command in ("dungeon-plan", "slayer-plan"):
+        if args.stored_xp is not None and args.stored_xp < 0:
+            print("--stored-xp must be >= 0.", file=sys.stderr)
             return 2
 
     detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
@@ -4722,6 +4801,8 @@ def main(argv: list[str] | None = None) -> int:
         "hotf-plan",
         "mining-gear",
         "trophy-fishing",
+        "dungeon-plan",
+        "slayer-plan",
     ):
         print(
             f"Missing {sb_sync.DETAIL_PATH}. Run tools/sb_sync.py first to sync profile data.",
@@ -5380,6 +5461,58 @@ def main(argv: list[str] | None = None) -> int:
         if mode_warning:
             res["mode_warning"] = mode_warning
         _emit_opt_output("trophy-fishing", res, lambda: sb_fishing.format_trophy_fishing_plan(res), output_format)
+        return 0
+
+    if args.command == "dungeon-plan":
+        if detail is None and need_prices and not is_ironman:
+            prices = sb_prices.load_market_prices(refresh=refresh)
+        try:
+            res = sb_combat.compute_dungeon_plan(
+                detail,
+                prices,
+                floor=args.floor,
+                stored_xp=args.stored_xp,
+                target=args.target,
+                ironman=is_ironman,
+                buy_mode=args.buy_mode,
+                top=args.top,
+                instance_dir=instance_dir,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if mode_warning:
+            res["mode_warning"] = mode_warning
+        _emit_opt_output("dungeon-plan", res, lambda: sb_combat.format_dungeon_plan(res), output_format)
+        return 0
+
+    if args.command == "slayer-plan":
+        if detail is None and need_prices and not is_ironman:
+            prices = sb_prices.load_market_prices(refresh=refresh)
+        mayor_info = (
+            mc_local.read_skyblockapi_election(instance_dir)
+            if instance_dir is not None
+            else None
+        )
+        try:
+            res = sb_combat.compute_slayer_plan(
+                detail,
+                prices,
+                boss=args.boss,
+                stored_xp=args.stored_xp,
+                target=args.target,
+                mayor_info=mayor_info,
+                ironman=is_ironman,
+                buy_mode=args.buy_mode,
+                top=args.top,
+                instance_dir=instance_dir,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if mode_warning:
+            res["mode_warning"] = mode_warning
+        _emit_opt_output("slayer-plan", res, lambda: sb_combat.format_slayer_plan(res), output_format)
         return 0
 
     return 1
