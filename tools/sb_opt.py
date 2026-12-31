@@ -18,6 +18,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import mc_local  # noqa: E402
+import sb_bestiary  # noqa: E402
 import sb_bits  # noqa: E402
 from sb_constants import (  # noqa: E402
     HUNTING_REQ_BY_RARITY,
@@ -3137,6 +3138,29 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include untradeable and 0-supply Bits Shop items",
     )
+
+    p_best = sub.add_parser(
+        "bestiary-plan",
+        parents=[common],
+        help="Rank next Bestiary family tier-ups by kills needed and track milestone progress",
+    )
+    p_best.add_argument(
+        "--island",
+        type=str,
+        default=None,
+        help="Filter by island name or alias (e.g. hub, galatea, end, private, fishing)",
+    )
+    p_best.add_argument(
+        "--top",
+        type=int,
+        default=15,
+        help="Max rows to display (default 15; 0 = all)",
+    )
+    p_best.add_argument(
+        "--include-maxed",
+        action="store_true",
+        help="Include already maxed Bestiary families",
+    )
     return parser
 
 
@@ -3266,7 +3290,7 @@ def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
     args = parser.parse_args(_prepare_rift_mark_argv(raw_argv))
     refresh = bool(getattr(args, "refresh", False))
-    need_prices = args.command not in ("rift-checklist", "rift-mark")
+    need_prices = args.command not in ("rift-checklist", "rift-mark", "bestiary-plan")
 
     if args.command == "shard-plan":
         valid_domains = ", ".join(sorted(sb_shards.CONTENT_DOMAINS.keys()))
@@ -3306,6 +3330,11 @@ def main(argv: list[str] | None = None) -> int:
                 print(str(exc), file=sys.stderr)
                 return 2
 
+    if args.command == "bestiary-plan":
+        if args.top is not None and args.top < 0:
+            print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
+            return 2
+
     detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
         refresh=refresh, need_prices=need_prices
     )
@@ -3315,6 +3344,7 @@ def main(argv: list[str] | None = None) -> int:
         "cheapest-attributes",
         "shard-plan",
         "bits-roi",
+        "bestiary-plan",
     ):
         print(
             f"Missing {sb_sync.DETAIL_PATH}. Run tools/sb_sync.py first to sync profile data.",
@@ -3599,6 +3629,24 @@ def main(argv: list[str] | None = None) -> int:
             print(str(exc), file=sys.stderr)
             return 2
         print(sb_bits.format_bits_roi(res))
+        return 0
+
+    if args.command == "bestiary-plan":
+        catalog, _cat_stale = sb_bestiary.load_bestiary_catalog(
+            instance_dir, refresh=refresh
+        )
+        try:
+            res = sb_bestiary.compute_bestiary_plan(
+                detail,
+                catalog,
+                island=args.island,
+                top=args.top,
+                include_maxed=args.include_maxed,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(sb_bestiary.format_bestiary_plan(res))
         return 0
 
     return 1
