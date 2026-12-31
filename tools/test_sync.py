@@ -2356,6 +2356,94 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
         self.assertEqual(detail["pets"]["list"][0]["exp"], 0.0)
         self.assertEqual(detail["pets"]["list"][0]["candyUsed"], 0)
 
+    def test_game_mode_island_maps_to_stranded_and_leveling_pet_score_fields(self):
+        uuid = "00000000000040008000000000000001"
+        base_member = {"currencies": {"coin_purse": 100.0}}
+
+        for raw_mode, expected_mode in (
+            ("island", "Stranded"),
+            ("ISLAND", "Stranded"),
+            ("normal", "Normal"),
+            ("ironman", "Ironman"),
+            ("bingo", "Bingo"),
+            (None, "Normal"),
+        ):
+            prof = {
+                "profile_id": "pid-mode",
+                "cute_name": "Test",
+                "members": {uuid: dict(base_member)},
+            }
+            if raw_mode is not None:
+                prof["game_mode"] = raw_mode
+            d = sb_sync.build_profile_detail("Test", uuid, prof, None, None, {}, {})
+            self.assertEqual(d["meta"]["mode"], expected_mode, raw_mode)
+
+        # Valid highest_pet_score & completed_tasks
+        prof_ok = {
+            "profile_id": "pid-lvl",
+            "cute_name": "Test",
+            "game_mode": "island",
+            "members": {
+                uuid: {
+                    "currencies": {"coin_purse": 0.0},
+                    "leveling": {
+                        "experience": 5000,
+                        "highest_pet_score": 128,
+                        "completed_tasks": ["TASK_1", "TASK_2"],
+                    },
+                }
+            },
+        }
+        d_ok = sb_sync.build_profile_detail("Test", uuid, prof_ok, None, None, {}, {})
+        self.assertEqual(d_ok["leveling"]["highest_pet_score"], 128)
+        self.assertEqual(d_ok["leveling"]["completed_tasks"], ["TASK_1", "TASK_2"])
+
+        # Absent fields default cleanly
+        prof_absent = {
+            "profile_id": "pid-absent",
+            "cute_name": "Test",
+            "members": {uuid: {"currencies": {"coin_purse": 0.0}, "leveling": {"experience": 100}}},
+        }
+        d_abs = sb_sync.build_profile_detail("Test", uuid, prof_absent, None, None, {}, {})
+        self.assertIsNone(d_abs["leveling"]["highest_pet_score"])
+        self.assertEqual(d_abs["leveling"]["completed_tasks"], [])
+
+        # Malformed fields degrade safely
+        prof_bad = {
+            "profile_id": "pid-bad",
+            "cute_name": "Test",
+            "members": {
+                uuid: {
+                    "currencies": {"coin_purse": 0.0},
+                    "leveling": {
+                        "experience": True,
+                        "highest_pet_score": True,
+                        "completed_tasks": ["VALID_TASK", 123, None, True],
+                    },
+                }
+            },
+        }
+        d_bad = sb_sync.build_profile_detail("Test", uuid, prof_bad, None, None, {}, {})
+        self.assertIsNone(d_bad["leveling"]["highest_pet_score"])
+        self.assertEqual(d_bad["leveling"]["completed_tasks"], ["VALID_TASK"])
+
+        prof_bad2 = {
+            "profile_id": "pid-bad2",
+            "cute_name": "Test",
+            "members": {
+                uuid: {
+                    "currencies": {"coin_purse": 0.0},
+                    "leveling": {
+                        "highest_pet_score": float("nan"),
+                        "completed_tasks": "not-a-list",
+                    },
+                }
+            },
+        }
+        d_bad2 = sb_sync.build_profile_detail("Test", uuid, prof_bad2, None, None, {}, {})
+        self.assertIsNone(d_bad2["leveling"]["highest_pet_score"])
+        self.assertEqual(d_bad2["leveling"]["completed_tasks"], [])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

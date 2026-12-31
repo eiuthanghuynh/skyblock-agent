@@ -29,6 +29,7 @@ from sb_constants import (  # noqa: E402
 )
 import sb_ledger  # noqa: E402
 import sb_lookup  # noqa: E402
+import sb_pets  # noqa: E402
 import sb_prices  # noqa: E402
 from sb_prices import attribute_level_from_syphoned  # noqa: E402
 import sb_rift_state  # noqa: E402
@@ -3161,6 +3162,39 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include already maxed Bestiary families",
     )
+
+    p_pets = sub.add_parser(
+        "cheapest-pets",
+        parents=[common],
+        help="Rank cheapest Pet Score upgrades and George Taming 51-60 sacrifices",
+    )
+    p_pets.add_argument(
+        "--budget",
+        type=_parse_coins,
+        default=None,
+        help="Maximum coin budget (supports k/M/B suffixes)",
+    )
+    p_pets.add_argument(
+        "--top",
+        type=int,
+        default=15,
+        help="Max rows to display (default 15; 0 = all)",
+    )
+    p_pets.add_argument(
+        "--taming-cap",
+        action="store_true",
+        help="Show George Taming 51-60 pet sacrifice checklist and cheapest AH prices",
+    )
+    p_pets.add_argument(
+        "--include-untradeable",
+        action="store_true",
+        help="Include soulbound and 0-supply pets in standard mode",
+    )
+    p_pets.add_argument(
+        "--include-max-level",
+        action="store_true",
+        help="Include max-level pet purchases (+1 Pet Score bonus) for owned non-max families",
+    )
     return parser
 
 
@@ -3335,6 +3369,11 @@ def main(argv: list[str] | None = None) -> int:
             print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
             return 2
 
+    if args.command == "cheapest-pets":
+        if args.top is not None and args.top < 0:
+            print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
+            return 2
+
     detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
         refresh=refresh, need_prices=need_prices
     )
@@ -3345,6 +3384,7 @@ def main(argv: list[str] | None = None) -> int:
         "shard-plan",
         "bits-roi",
         "bestiary-plan",
+        "cheapest-pets",
     ):
         print(
             f"Missing {sb_sync.DETAIL_PATH}. Run tools/sb_sync.py first to sync profile data.",
@@ -3647,6 +3687,33 @@ def main(argv: list[str] | None = None) -> int:
             print(str(exc), file=sys.stderr)
             return 2
         print(sb_bestiary.format_bestiary_plan(res))
+        return 0
+
+    if args.command == "cheapest-pets":
+        if detail is None and need_prices:
+            prices = sb_prices.load_market_prices(refresh=refresh)
+        pet_catalog, _pet_loaded = sb_pets.load_pet_catalog(
+            instance_dir, refresh=refresh
+        )
+        pets_const, _const_loaded = sb_pets.load_pet_leveling_constants(
+            instance_dir, refresh=refresh, allow_network=False
+        )
+        try:
+            res = sb_pets.compute_cheapest_pets(
+                detail,
+                pet_catalog,
+                prices,
+                pets_const=pets_const,
+                budget=args.budget,
+                top=args.top,
+                taming_cap=args.taming_cap,
+                include_untradeable=args.include_untradeable,
+                include_max_level=args.include_max_level,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(sb_pets.format_cheapest_pets(res))
         return 0
 
     return 1

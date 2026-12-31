@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Unit tests for tools/sb_pets.py."""
 
+import contextlib
+import io
 import json
 import os
 import sys
@@ -9,11 +11,14 @@ import time
 import unittest
 import urllib.error
 from pathlib import Path
+from unittest import mock
 
 TOOLS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS_DIR))
 
+import sb_opt  # noqa: E402
 import sb_pets  # noqa: E402
+import sb_prices  # noqa: E402
 
 
 class TestPetLeveling(unittest.TestCase):
@@ -258,6 +263,296 @@ class TestLoadPetConstants(unittest.TestCase):
                 self.assertFalse(loaded)
                 self.assertEqual(len(data["pet_levels"]), 119)
                 self.assertFalse(cache_file.exists())
+
+
+def _make_pet_item(displayname: str, itemid: str = "minecraft:skull", lore: list[str] | None = None) -> dict:
+    return {
+        "itemid": itemid,
+        "displayname": displayname,
+        "lore": lore if lore is not None else ["§7Combat Pet", "§eRight-click to add!"],
+    }
+
+
+def _make_market_prices(ah_pets: dict[str, dict]) -> sb_prices.MarketPrices:
+    return sb_prices.MarketPrices(ah_pets=ah_pets)
+
+
+class TestPetCatalogAndOptimizer(unittest.TestCase):
+    def test_canonical_pet_family(self):
+        self.assertEqual(sb_pets.canonical_pet_family("iron_golem"), "GOLEM")
+        self.assertEqual(sb_pets.canonical_pet_family("GOLEM"), "GOLEM")
+        self.assertEqual(sb_pets.canonical_pet_family("fractured_montezuma_soul"), "MONTEZUMA")
+        self.assertEqual(sb_pets.canonical_pet_family("MONTEZUMA"), "MONTEZUMA")
+        for wisp in ("DROPLET_WISP", "FROST_WISP", "GLACIAL_WISP", "SUBZERO_WISP", "wisp"):
+            self.assertEqual(sb_pets.canonical_pet_family(wisp), "WISP")
+        self.assertEqual(sb_pets.canonical_pet_family("  bee "), "BEE")
+        self.assertEqual(sb_pets.canonical_pet_family(""), "")
+
+    def test_load_pet_catalog_filtering_caching_and_no_poison(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inst = root / "mc"
+            items_dir = inst / "skyhanni" / "neurepo" / "items"
+            items_dir.mkdir(parents=True, exist_ok=True)
+            cache_dir = root / "cache"
+
+            # Degrades cleanly when instance_dir is None or empty
+            self.assertEqual(sb_pets.load_pet_catalog(None, cache_dir=cache_dir), ([], False))
+            self.assertEqual(sb_pets.load_pet_catalog(inst, cache_dir=cache_dir), ([], False))
+            self.assertFalse((cache_dir / "pet_catalog.json").exists())
+
+            # Write non-pet ';' files + valid pet skulls
+            (items_dir / "SHARPNESS;5.json").write_text(
+                json.dumps(_make_pet_item("§fEnchanted Book", itemid="minecraft:enchanted_book")),
+                encoding="utf-8",
+            )
+            (items_dir / "ATTRIBUTE_SHARD_SHELL;1.json").write_text(
+                json.dumps(_make_pet_item("§aAttribute Shard", itemid="minecraft:prismarine_shard")),
+                encoding="utf-8",
+            )
+            (items_dir / "NON_PET_SKULL;0.json").write_text(
+                json.dumps(_make_pet_item("§aRandom Skull", itemid="minecraft:skull")),
+                encoding="utf-8",
+            )
+            (items_dir / "GOLEM;0.json").write_text(
+                json.dumps(_make_pet_item("§7[Lvl {LVL}] §fIron Golem")),
+                encoding="utf-8",
+            )
+            (items_dir / "DROPLET_WISP;1.json").write_text(
+                json.dumps(_make_pet_item("§7[Lvl {LVL}] §aDroplet Wisp")),
+                encoding="utf-8",
+            )
+            (items_dir / "RIFT_FERRET;3.json").write_text(
+                json.dumps(_make_pet_item("§7[Lvl {LVL}] §5Rift Ferret", lore=["§8* Soulbound *"])),
+                encoding="utf-8",
+            )
+            (items_dir / "PHOENIX;7.json").write_text(
+                json.dumps(_make_pet_item("§7[Lvl {LVL}] §cPhoenix")),
+                encoding="utf-8",
+            )
+
+            # Empty cached catalog on disk must not poison load
+            fp = sb_prices._items_dir_fingerprint(items_dir)
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            (cache_dir / "pet_catalog.json").write_text(
+                json.dumps({"schema_version": 1, "fingerprint": fp, "catalog": []}),
+                encoding="utf-8",
+            )
+
+            cat, loaded = sb_pets.load_pet_catalog(inst, cache_dir=cache_dir)
+            self.assertTrue(loaded)
+            ids = {(e["pet_id"], e["rarity"]) for e in cat}
+            self.assertEqual(
+                ids,
+                {
+                    ("GOLEM", "COMMON"),
+                    ("DROPLET_WISP", "UNCOMMON"),
+                    ("RIFT_FERRET", "EPIC"),
+                    ("PHOENIX", "SPECIAL"),
+                },
+            )
+            ferret = next(e for e in cat if e["pet_id"] == "RIFT_FERRET")
+            self.assertTrue(ferret["soulbound"])
+            self.assertEqual(ferret["display_name"], "Rift Ferret")
+            droplet = next(e for e in cat if e["pet_id"] == "DROPLET_WISP")
+            self.assertEqual(droplet["family"], "WISP")
+
+            # Cache hit
+            cat2, loaded2 = sb_pets.load_pet_catalog(inst, cache_dir=cache_dir)
+            self.assertTrue(loaded2)
+            self.assertEqual(len(cat2), 4)
+
+            # Add new pet file + bump mtime -> invalidates cache
+            new_pet = items_dir / "BEE;0.json"
+            new_pet.write_text(
+                json.dumps(_make_pet_item("§7[Lvl {LVL}] §fBee")),
+                encoding="utf-8",
+            )
+            ns = new_pet.stat().st_mtime_ns + 2_000_000_000
+            os.utime(new_pet, ns=(ns, ns))
+            cat3, loaded3 = sb_pets.load_pet_catalog(inst, cache_dir=cache_dir)
+            self.assertTrue(loaded3)
+            self.assertTrue(any(e["pet_id"] == "BEE" for e in cat3))
+
+    def test_compute_cheapest_pets_npc_low_liq_dedup_budget_and_untradeable(self):
+        catalog = [
+            {"pet_id": "BEE", "family": "BEE", "rarity_idx": 0, "rarity": "COMMON", "display_name": "Bee", "soulbound": False},
+            {"pet_id": "OWL", "family": "OWL", "rarity_idx": 4, "rarity": "LEGENDARY", "display_name": "Owl", "soulbound": False},
+            {"pet_id": "WOLF", "family": "WOLF", "rarity_idx": 0, "rarity": "COMMON", "display_name": "Wolf", "soulbound": False},
+            {"pet_id": "WOLF", "family": "WOLF", "rarity_idx": 4, "rarity": "LEGENDARY", "display_name": "Wolf", "soulbound": False},
+            {"pet_id": "GOLEM", "family": "GOLEM", "rarity_idx": 0, "rarity": "COMMON", "display_name": "Iron Golem", "soulbound": False},
+            {"pet_id": "DROPLET_WISP", "family": "WISP", "rarity_idx": 1, "rarity": "UNCOMMON", "display_name": "Droplet Wisp", "soulbound": False},
+            {"pet_id": "FROST_WISP", "family": "WISP", "rarity_idx": 2, "rarity": "RARE", "display_name": "Frost Wisp", "soulbound": False},
+            {"pet_id": "RIFT_FERRET", "family": "RIFT_FERRET", "rarity_idx": 3, "rarity": "EPIC", "display_name": "Rift Ferret", "soulbound": True},
+            {"pet_id": "COPPER_GOLEM", "family": "COPPER_GOLEM", "rarity_idx": 0, "rarity": "COMMON", "display_name": "Copper Golem", "soulbound": False},
+        ]
+        prices = _make_market_prices({
+            "BEE;0": {"any": {"lowest": 500_000.0, "second_lowest": 600_000.0, "count": 5}, "lvl1": None, "max": None},
+            "OWL;4": {"any": {"lowest": 5_000_000.0, "second_lowest": 5_500_000.0, "count": 3}, "lvl1": None, "max": None},
+            "WOLF;0": {"any": {"lowest": 100_000.0, "second_lowest": None, "count": 1}, "lvl1": None, "max": None},
+            "WOLF;4": {"any": {"lowest": 2_000_000.0, "second_lowest": 2_100_000.0, "count": 10}, "lvl1": None, "max": None},
+            "FROST_WISP;2": {"any": {"lowest": 12_000_000.0, "second_lowest": 13_000_000.0, "count": 4}, "lvl1": None, "max": None},
+        })
+        detail = {
+            "economy": {"total_cash": 100.0},
+            "leveling": {"highest_pet_score": 3},
+            "pets": {
+                "pet_score": 3,
+                "list": [
+                    {"type": "IRON_GOLEM", "tier": "COMMON", "exp": 0},
+                    {"type": "DROPLET_WISP", "tier": "UNCOMMON", "exp": 0},
+                ],
+            },
+        }
+        res = sb_pets.compute_cheapest_pets(detail, catalog, prices)
+        # Budget=None must not mutate or clip against total_cash=100
+        self.assertIsNone(res["budget"])
+        pet_ids = [r["pet_id"] for r in res["rows"]]
+        # GOLEM skipped (owned IRON_GOLEM), DROPLET_WISP skipped (owned), RIFT_FERRET & COPPER_GOLEM hidden
+        self.assertNotIn("GOLEM", pet_ids)
+        self.assertNotIn("DROPLET_WISP", pet_ids)
+        self.assertNotIn("RIFT_FERRET", pet_ids)
+        self.assertNotIn("COPPER_GOLEM", pet_ids)
+        # WOLF deduped to COMMON (100k/score vs 400k/score)
+        self.assertEqual(pet_ids.count("WOLF"), 1)
+        wolf_row = next(r for r in res["rows"] if r["pet_id"] == "WOLF")
+        self.assertEqual(wolf_row["rarity"], "COMMON")
+        self.assertTrue(wolf_row["low_liq"])
+
+        # BEE picks NPC 50c, OWL picks NPC 2.2M, FROST_WISP gives +1 delta over DROPLET_WISP
+        bee_row = next(r for r in res["rows"] if r["pet_id"] == "BEE")
+        self.assertEqual(bee_row["price"], 50.0)
+        self.assertEqual(bee_row["source"], "npc")
+        self.assertFalse(bee_row["low_liq"])
+        owl_row = next(r for r in res["rows"] if r["pet_id"] == "OWL")
+        self.assertEqual(owl_row["price"], 2_200_000.0)
+        self.assertEqual(owl_row["source"], "npc")
+        self.assertEqual(owl_row["coins_per_score"], 440_000.0)
+        wisp_row = next(r for r in res["rows"] if r["pet_id"] == "FROST_WISP")
+        self.assertEqual(wisp_row["delta_score"], 1)
+
+        out = sb_pets.format_cheapest_pets(res)
+        self.assertIn("[NPC]", out)
+        self.assertIn("[LOW-LIQ]", out)
+
+        # include_untradeable=True exposes soulbound & 0-supply
+        res_all = sb_pets.compute_cheapest_pets(detail, catalog, prices, include_untradeable=True)
+        all_ids = {r["pet_id"] for r in res_all["rows"]}
+        self.assertIn("RIFT_FERRET", all_ids)
+        self.assertIn("COPPER_GOLEM", all_ids)
+
+        # budget filters & reports affordable_count
+        res_budget = sb_pets.compute_cheapest_pets(detail, catalog, prices, budget=200_000)
+        self.assertEqual(res_budget["affordable_count"], 2)
+        self.assertEqual([r["pet_id"] for r in res_budget["rows"]], ["BEE", "WOLF"])
+
+    def test_score_deficit_and_include_max_level(self):
+        catalog = [
+            {"pet_id": "BEE", "family": "BEE", "rarity_idx": 0, "rarity": "COMMON", "display_name": "Bee", "soulbound": False},
+            {"pet_id": "PHOENIX", "family": "PHOENIX", "rarity_idx": 7, "rarity": "SPECIAL", "display_name": "Phoenix", "soulbound": False},
+        ]
+        prices = _make_market_prices({
+            "BEE;0": {
+                "any": {"lowest": 100.0, "second_lowest": 200.0, "count": 5},
+                "lvl1": None,
+                "max": {"lowest": 250_000.0, "second_lowest": 300_000.0, "count": 2},
+            },
+        })
+        detail = {
+            "leveling": {"highest_pet_score": 25},
+            "pets": {
+                "pet_score": 5,
+                "list": [
+                    {"type": "BEE", "tier": "LEGENDARY", "exp": 0},
+                ],
+            },
+        }
+        res_no_max = sb_pets.compute_cheapest_pets(detail, catalog, prices, include_max_level=False)
+        self.assertEqual(res_no_max["score_deficit"], 20)
+        self.assertEqual(res_no_max["rows"], [])
+        out_warn = sb_pets.format_cheapest_pets(res_no_max)
+        self.assertIn("20", out_warn)
+        self.assertIn("25", out_warn)
+
+        res_max = sb_pets.compute_cheapest_pets(detail, catalog, prices, include_max_level=True)
+        self.assertEqual(len(res_max["rows"]), 1)
+        row = res_max["rows"][0]
+        self.assertEqual(row["pet_id"], "BEE")
+        self.assertEqual(row["price"], 250_000.0)
+        self.assertEqual(row["delta_score"], 1)
+        self.assertTrue(row["is_max_upgrade"])
+
+    def test_george_taming_cap_10_pets_and_wisp_distinction(self):
+        self.assertEqual(len(sb_pets.GEORGE_TAMING_SACRIFICES), 10)
+        prices = _make_market_prices({
+            "BABY_YETI;2": {"any": {"lowest": 100_000.0, "second_lowest": None, "count": 1}, "lvl1": None, "max": None},
+            "BABY_YETI;3": {"any": {"lowest": 9_000_000.0, "second_lowest": 9_500_000.0, "count": 5}, "lvl1": None, "max": None},
+            "BABY_YETI;4": {"any": {"lowest": 8_000_000.0, "second_lowest": 8_500_000.0, "count": 4}, "lvl1": None, "max": None},
+            "FROST_WISP;2": {"any": {"lowest": 12_000_000.0, "second_lowest": 12_500_000.0, "count": 3}, "lvl1": None, "max": None},
+            "ENDERMAN;5": {"any": {"lowest": 16_000_000.0, "second_lowest": 16_500_000.0, "count": 10}, "lvl1": None, "max": None},
+        })
+        detail = {
+            "pets": {
+                "sacrificed_pets": ["slug", "DROPLET_WISP", "WISP"],
+                "list": [],
+            }
+        }
+        res = sb_pets.compute_cheapest_pets(detail, [], prices, taming_cap=True)
+        self.assertEqual(res["sacrificed_count"], 1)
+        self.assertEqual(res["taming_cap"], 51)
+        self.assertEqual(len(res["done"]), 1)
+        self.assertEqual(res["done"][0]["pet_id"], "SLUG")
+        missing_ids = [r["pet_id"] for r in res["missing"]]
+        # DROPLET_WISP / WISP must NOT mark FROST_WISP as done
+        self.assertIn("FROST_WISP", missing_ids)
+        # RIFT_FERRET is ALWAYS present in missing with its Rift note
+        ferret = next(r for r in res["missing"] if r["pet_id"] == "RIFT_FERRET")
+        self.assertIn("3,000 Motes", ferret["note"])
+        # BABY_YETI picks LEGENDARY 8M (cheaper >= EPIC, ignoring RARE 100k)
+        yeti = next(r for r in res["missing"] if r["pet_id"] == "BABY_YETI")
+        self.assertEqual(yeti["rarity"], "LEGENDARY")
+        self.assertEqual(yeti["price"], 8_000_000.0)
+        # Sorted by (price is None, price or 0, pet_id)
+        self.assertEqual(missing_ids[:3], ["BABY_YETI", "FROST_WISP", "ENDERMAN"])
+
+        out = sb_pets.format_cheapest_pets(res)
+        self.assertIn("Taming 51/60", out)
+        self.assertIn("RIFT / SOULBOUND: 3,000 Motes + 12 Riftwart Roots", out)
+
+    def test_top_negative_raises_and_cli_integration(self):
+        with self.assertRaises(ValueError):
+            sb_pets.compute_cheapest_pets({}, [], sb_prices.MarketPrices(), top=-1)
+
+        # CLI --top -1 must exit 2 before loading prices
+        with mock.patch.object(sb_prices, "load_market_prices", side_effect=AssertionError("should not load prices")):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = sb_opt.main(["cheapest-pets", "--top", "-1"])
+            self.assertEqual(rc, 2)
+
+        # CLI end-to-end smoke
+        catalog = [
+            {"pet_id": "BEE", "family": "BEE", "rarity_idx": 0, "rarity": "COMMON", "display_name": "Bee", "soulbound": False},
+        ]
+        prices = _make_market_prices({})
+        detail = {"leveling": {"highest_pet_score": 0}, "pets": {"pet_score": 0, "list": [], "sacrificed_pets": []}}
+        with (
+            mock.patch.object(sb_opt, "_load_runtime_context", return_value=(detail, {}, prices, [], None)),
+            mock.patch.object(sb_pets, "load_pet_catalog", return_value=(catalog, True)),
+            mock.patch.object(sb_pets, "load_pet_leveling_constants", return_value=(None, False)),
+        ):
+            out_std = io.StringIO()
+            with contextlib.redirect_stdout(out_std):
+                rc1 = sb_opt.main(["cheapest-pets", "--top", "5"])
+            self.assertEqual(rc1, 0)
+            self.assertIn("Bee", out_std.getvalue())
+            self.assertIn("[NPC]", out_std.getvalue())
+
+            out_tam = io.StringIO()
+            with contextlib.redirect_stdout(out_tam):
+                rc2 = sb_opt.main(["cheapest-pets", "--taming-cap"])
+            self.assertEqual(rc2, 0)
+            self.assertIn("RIFT_FERRET", out_tam.getvalue())
 
 
 if __name__ == "__main__":

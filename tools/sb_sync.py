@@ -582,7 +582,7 @@ def _as_dict(val: object) -> dict:
     return val if isinstance(val, dict) else {}
 
 
-def _safe_int(val: object, default: int = 0) -> int:
+def _safe_int(val: object, default: int | None = 0) -> int | None:
     if isinstance(val, bool) or val is None:
         return default
     if isinstance(val, int):
@@ -633,7 +633,8 @@ def build_profile_detail(
     now = now_dt or datetime.datetime.now()
     pid = profile_obj.get("profile_id", "")
     pname = profile_obj.get("cute_name", "Unknown")
-    mode = (profile_obj.get("game_mode") or "Normal").title()
+    raw_mode = str(profile_obj.get("game_mode") or "Normal").strip()
+    mode = "Stranded" if raw_mode.lower() == "island" else (raw_mode or "Normal").title()
     member = (profile_obj.get("members") or {}).get(uuid) or {}
 
     # Timestamps
@@ -657,8 +658,16 @@ def build_profile_detail(
     skill_levels, skill_avg = compute_skill_levels(raw_exp, skills_res)
 
     # SkyBlock Level
-    sb_xp = int((member.get("leveling") or {}).get("experience", 0) or 0)
+    leveling_obj = _as_dict(member.get("leveling"))
+    sb_xp = _safe_int(leveling_obj.get("experience"), 0)
     sb_level = round(sb_xp / 100.0, 2)
+    highest_pet_score = _safe_int(leveling_obj.get("highest_pet_score"), None)
+    raw_completed_tasks = leveling_obj.get("completed_tasks")
+    completed_tasks = (
+        [str(t) for t in raw_completed_tasks if isinstance(t, str)]
+        if isinstance(raw_completed_tasks, list)
+        else []
+    )
 
     # Accessories / MP / Tuning
     acc = member.get("accessory_bag_storage") or {}
@@ -836,6 +845,8 @@ def build_profile_detail(
             "sb_xp": sb_xp,
             "skill_avg": skill_avg,
             "skills": skill_levels,
+            "highest_pet_score": highest_pet_score,
+            "completed_tasks": completed_tasks,
         },
         "combat": {
             "mp": mp,
