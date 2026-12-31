@@ -1626,25 +1626,38 @@ def read_skyblocker_garden_plots(
     instance_dir: Path | None, profile_id: str = ""
 ) -> list[dict | None]:
     """Read Skyblocker config/skyblocker/garden_plots/<profile_id>.json (25-element row-major)."""
-    if not instance_dir or not str(profile_id or "").strip():
+    raw_pid = str(profile_id or "").strip()
+    if not instance_dir or not raw_pid:
+        return []
+    if ".." in raw_pid or "/" in raw_pid or "\\" in raw_pid or "\x00" in raw_pid:
         return []
     plots_dir = Path(instance_dir) / "config" / "skyblocker" / "garden_plots"
     if not plots_dir.is_dir():
         return []
+    try:
+        plots_root = plots_dir.resolve()
+    except OSError:
+        return []
 
-    dashed, dashless = _uuid_variants(profile_id)
+    dashed, dashless = _uuid_variants(raw_pid)
     target_path: Path | None = None
     for cand in (f"{dashed}.json", f"{dashless}.json"):
-        p = plots_dir / cand
-        if p.is_file():
-            target_path = p
+        cand_path = plots_dir / cand
+        try:
+            resolved = cand_path.resolve()
+        except OSError:
+            continue
+        if resolved.is_relative_to(plots_root) and resolved.is_file():
+            target_path = resolved
             break
     if target_path is None:
         try:
             for p in plots_dir.iterdir():
                 if p.is_file() and p.suffix.lower() == ".json" and p.stem.lower().replace("-", "") == dashless:
-                    target_path = p
-                    break
+                    resolved = p.resolve()
+                    if resolved.is_relative_to(plots_root):
+                        target_path = resolved
+                        break
         except OSError:
             return []
     if target_path is None:

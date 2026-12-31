@@ -976,13 +976,38 @@ class TestLiveAhAndCatalog(unittest.TestCase):
             {"SRC": ["skyhanni"]},
         )
 
-        # Strict offline mode with no local or cache file never calls urlopen
+        # Strict offline mode with no local or cache file never calls urlopen or custom fetcher
         empty_cache = self.root / "no_cache"
         with mock.patch("urllib.request.urlopen", side_effect=AssertionError("offline!")):
             self.assertEqual(
                 sb_prices.load_neu_misc(None, cache_dir=empty_cache, allow_network=False),
                 {},
             )
+            self.assertEqual(
+                sb_prices.load_neu_misc(
+                    None,
+                    cache_dir=empty_cache,
+                    fetcher=boom_fetcher,
+                    allow_network=False,
+                ),
+                {},
+            )
+
+        cached_dir = self.root / "cached_misc"
+        cached_dir.mkdir(parents=True, exist_ok=True)
+        (cached_dir / "neu_misc.json").write_text(
+            json.dumps({"talisman_upgrades": {"SRC": ["cache"]}}),
+            encoding="utf-8",
+        )
+        self.assertEqual(
+            sb_prices.load_neu_misc(
+                None,
+                cache_dir=cached_dir,
+                fetcher=boom_fetcher,
+                allow_network=False,
+            )["talisman_upgrades"],
+            {"SRC": ["cache"]},
+        )
 
 
 if __name__ == "__main__":

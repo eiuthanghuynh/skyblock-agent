@@ -800,6 +800,7 @@ class TestGarden(unittest.TestCase):
                 "bad_inf": {"id": float("inf"), "name": "Inf"},
                 "bad_str_inf": {"id": "inf", "name": "StrInf"},
                 "bad_nan": {"id": float("nan"), "name": "NaN"},
+                "bad_frac": {"id": 2.9, "name": "Frac"},
                 "1": {"id": 1, "name": "Wheat Plot"},
             }
         }
@@ -812,6 +813,110 @@ class TestGarden(unittest.TestCase):
         ) as m_grid:
             sb_garden.compute_garden_plot_plan(detail)
         self.assertEqual(m_grid.call_count, 1)
+
+    def test_greenhouse_crop_level_gates_lv7_10_11_12(self):
+        detail = _make_unlocked_detail()
+        detail["garden"]["unlocked_plots"] = 6
+        detail["garden"]["unlocked_plots_ids"] = [
+            "beginner_1", "beginner_2", "beginner_3", "beginner_4",
+            "intermediate_1", "intermediate_3",
+        ]
+        # Give gold+ milestones to all Lv 1-10 crops so Lv 11/12 crops would win if unlocked
+        lv1_10 = [
+            "WHEAT", "CARROT_ITEM", "POTATO_ITEM", "PUMPKIN", "SUGAR_CANE",
+            "MELON", "CACTUS", "INK_SACK:3", "MUSHROOM_COLLECTION", "NETHER_STALK",
+        ]
+        detail["garden"]["crop_milestones"] = {cid: 5_000_000 for cid in lv1_10}
+        detail["garden"]["crop_milestones"].update({"DOUBLE_PLANT": 0, "MOONFLOWER": 0, "WILD_ROSE": 0})
+        detail["garden"]["jacobs_contest"] = {"unique_brackets": {"gold": list(lv1_10)}}
+
+        # Lv 7 & Lv 10 must NOT recommend Sunflower, Moonflower, or Wild Rose
+        for lvl in (7, 10):
+            detail["garden"]["level"] = lvl
+            plan = sb_garden.compute_garden_plot_plan(detail)
+            rec_crops = {
+                c["recommended_crop"]
+                for row in plan["recommended_grid"]
+                for c in row
+                if c["recommended_crop"]
+            }
+            for crop_name in ("Sunflower", "Moonflower", "Wild Rose"):
+                self.assertNotIn(crop_name, rec_crops, f"Lv {lvl} must not recommend {crop_name}")
+            self.assertNotIn(
+                plan["superfarm_lane"]["target_crop"],
+                {"Sunflower", "Moonflower", "Wild Rose"},
+            )
+
+        # Lv 11 unlocks Sunflower and Moonflower, but STILL excludes Wild Rose
+        detail["garden"]["level"] = 11
+        plan_11 = sb_garden.compute_garden_plot_plan(detail)
+        self.assertIn(plan_11["superfarm_lane"]["target_crop"], {"Sunflower", "Moonflower"})
+        rec_11 = {c["recommended_crop"] for row in plan_11["recommended_grid"] for c in row}
+        self.assertNotIn("Wild Rose", rec_11)
+
+        # Lv 12 unlocks Wild Rose (when Sunflower & Moonflower already have gold)
+        detail["garden"]["level"] = 12
+        detail["garden"]["crop_milestones"].update({"DOUBLE_PLANT": 1_000_000, "MOONFLOWER": 1_000_000})
+        detail["garden"]["jacobs_contest"]["unique_brackets"]["gold"].extend(["DOUBLE_PLANT", "MOONFLOWER"])
+        plan_12 = sb_garden.compute_garden_plot_plan(detail)
+        self.assertEqual(plan_12["superfarm_lane"]["target_crop"], "Wild Rose")
+
+        # Upstream neurepo crop_requirements cannot lower Sunflower/Moonflower below 11 or Wild Rose below 12
+        inst = self.root / "mc_neu_crop_req"
+        (inst / "skyhanni" / "neurepo" / "constants").mkdir(parents=True, exist_ok=True)
+        (inst / "skyhanni" / "neurepo" / "constants" / "garden.json").write_text(
+            json.dumps({"crop_requirements": {"DOUBLE_PLANT": 7, "MOONFLOWER": 8, "WILD_ROSE": 10}}),
+            encoding="utf-8",
+        )
+        cat = sb_garden.load_garden_catalog(inst)
+        req_by_id = {c["id"]: c["garden_req"] for c in cat["crops"]}
+        self.assertEqual(req_by_id["DOUBLE_PLANT"], 11)
+        self.assertEqual(req_by_id["MOONFLOWER"], 11)
+        self.assertEqual(req_by_id["WILD_ROSE"], 12)
+
+    def test_greenhouse_plot_skips_crop_detection_and_never_cannibalizes_lane(self):
+        detail = _make_unlocked_detail()
+        detail["garden"]["level"] = 8
+        # Unlock ONLY the 5 plots on Row y=1 [15, 5, 1, 6, 16]
+        detail["garden"]["unlocked_plots"] = 5
+        detail["garden"]["unlocked_plots_ids"] = [
+            "advanced_1", "intermediate_1", "beginner_2", "intermediate_3", "advanced_10",
+        ]
+
+        # Case A: Greenhouse plot with crop icon/name must NOT inflate identified_crops_count
+        inst = self.root / "mc_gh_crop_guard"
+        uuid = "0" * 32
+        (inst / "config" / "skyblockapi").mkdir(parents=True, exist_ok=True)
+        (inst / "config" / "skyblockapi" / "plots.json").write_text(
+            json.dumps({
+                "@skyblockapi:data": {
+                    uuid: {
+                        "Banana": [
+                            {"id": 1, "name": "Wheat GH", "deskIcon": "minecraft:wheat", "isGreenhouse": True, "locked": False},
+                        ]
+                    }
+                }
+            }),
+            encoding="utf-8",
+        )
+        grid = sb_garden.build_garden_plots_grid(detail, instance_dir=inst)
+        cells = {c["plot_id"]: c for row in grid["grid"] for c in row}
+        self.assertEqual(cells[1]["status"], "greenhouse")
+        self.assertIsNone(cells[1]["detected_crop"])
+        self.assertEqual(cells[1]["crop_source"], "none")
+        self.assertEqual(grid["identified_crops_count"], 0)
+
+        # Case B: No existing GH plot and all unlocked plots lie on best_lane -> do NOT cannibalize lane
+        plan = sb_garden.compute_garden_plot_plan(detail)
+        self.assertEqual(plan["superfarm_lane"]["plot_ids"], [15, 5, 1, 6, 16])
+        self.assertEqual(plan["greenhouse_reservation"]["recommended_greenhouse_plots"], [])
+        rec_cells = {c["plot_id"]: c for row in plan["recommended_grid"] for c in row}
+        for pid in (15, 5, 1, 6, 16):
+            self.assertEqual(rec_cells[pid]["recommended_role"], "superfarm_lane")
+        self.assertTrue(
+            any("off-lane" in act.lower() and "greenhouse" in act.lower() for act in plan["next_actions"]),
+            f"Expected off-lane Greenhouse note in next_actions, got: {plan['next_actions']}",
+        )
 
 
 if __name__ == "__main__":

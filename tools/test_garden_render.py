@@ -20,12 +20,6 @@ import sb_prices
 
 
 def _make_sample_detail() -> dict:
-    crops = {
-        "WHEAT": {"collected": 500_000, "highest_bracket": "gold", "personal_best": 1_000_000},
-        "CARROT_ITEM": {"collected": 200_000, "highest_bracket": "silver", "personal_best": 3_000_000},
-        "POTATO_ITEM": {"collected": 50_000, "highest_bracket": "bronze", "personal_best": 3_000_000},
-        "PUMPKIN": {"collected": 10_000, "highest_bracket": None, "personal_best": 1_000_000},
-    }
     return {
         "meta": {
             "uuid": "0" * 32,
@@ -48,7 +42,25 @@ def _make_sample_detail() -> dict:
                 "intermediate_3",
                 "advanced_4",
             ],
-            "crops": crops,
+            "crop_milestones": {
+                "WHEAT": 500_000,
+                "CARROT_ITEM": 200_000,
+                "POTATO_ITEM": 50_000,
+                "PUMPKIN": 10_000,
+            },
+            "jacobs_contest": {
+                "unique_brackets": {
+                    "gold": ["WHEAT"],
+                    "silver": ["CARROT_ITEM"],
+                    "bronze": ["POTATO_ITEM"],
+                },
+                "personal_bests": {
+                    "WHEAT": 1_000_000,
+                    "CARROT_ITEM": 3_000_000,
+                    "POTATO_ITEM": 3_000_000,
+                    "PUMPKIN": 1_000_000,
+                },
+            },
             "greenhouse": {
                 "upgrades": {"plot_limit": 1, "growth_speed": 2, "yield": 1},
             },
@@ -328,6 +340,21 @@ class TestGardenRender(unittest.TestCase):
             res = sb_garden_render._load_pil_font(_FakeFontCls, 14)
         self.assertEqual(res, "MAC_FONT")
         self.assertIn("/System/Library/Fonts/Supplemental/Arial.ttf", checked_paths)
+
+    def test_lane_highlight_rejects_bool_and_svg_strips_xml_control_chars(self):
+        import sb_garden_render
+
+        self.assertIsNone(sb_garden_render._lane_highlight_rect({"axis": "row", "index": True}))
+        self.assertIsNone(sb_garden_render._lane_highlight_rect({"axis": "col", "index": False}))
+        self.assertIsNone(sb_garden_render._lane_highlight_rect({"axis": "row", "index": 5}))
+
+        dirty_plan = json.loads(json.dumps(self.plan))
+        dirty_plan["current_grid"]["grid"][2][1]["name"] = "Bad\x00\x07\x0b\x0c\x1fName"
+        dirty_plan["next_actions"] = ["Action\x01\x08\x1eText"]
+        svg_str = sb_garden_render.render_garden_grid_svg(dirty_plan)
+        ET.fromstring(svg_str)
+        self.assertIn("BadName", svg_str)
+        self.assertIn("ActionText", svg_str)
 
 
 if __name__ == "__main__":

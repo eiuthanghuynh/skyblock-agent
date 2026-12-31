@@ -3261,6 +3261,11 @@ class TestCrossPlatformWatcherAndInspectJson(unittest.TestCase):
         (inst / "config" / "skyblocker" / "garden_plots" / f"{prof_dashed}-alpha.json").write_text(
             json.dumps([{"icon": "minecraft:cactus", "name": "Alpha"}] * 25), encoding="utf-8"
         )
+        # Escape file outside garden_plots/ to verify path-traversal guard
+        (inst / "config" / "skyblocker" / "escape.json").write_text(
+            json.dumps([{"icon": "minecraft:wheat", "name": "Escaped"}] * 25),
+            encoding="utf-8",
+        )
 
         before_files = sorted(str(p.relative_to(inst)) for p in inst.rglob("*"))
 
@@ -3292,6 +3297,10 @@ class TestCrossPlatformWatcherAndInspectJson(unittest.TestCase):
         )
         self.assertEqual(mc_local.read_skyblockapi_plots(bad_inst, uuid_dashless, "Banana"), {})
         self.assertEqual(mc_local.read_skyblocker_garden_plots(bad_inst, prof_dashless), [])
+
+        self.assertEqual(mc_local.read_skyblocker_garden_plots(inst, "../escape"), [])
+        self.assertEqual(mc_local.read_skyblocker_garden_plots(inst, "..\\escape"), [])
+        self.assertEqual(mc_local.read_skyblocker_garden_plots(inst, "sub/escape"), [])
 
         after_files = sorted(str(p.relative_to(inst)) for p in inst.rglob("*"))
         self.assertEqual(before_files, after_files)

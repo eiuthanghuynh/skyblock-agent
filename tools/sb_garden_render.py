@@ -5,9 +5,16 @@ from __future__ import annotations
 
 import math
 from pathlib import Path
+import re
 import sys
 from typing import Any
 from xml.sax.saxutils import escape as _xml_escape
+
+_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def _svg_text(val: Any) -> str:
+    return _xml_escape(_XML_CTRL_RE.sub("", "" if val is None else str(val)))
 
 TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
@@ -460,7 +467,7 @@ def _lane_highlight_rect(lane: dict[str, Any] | None) -> tuple[int, int, int, in
         return None
     axis = lane.get("axis")
     idx = lane.get("index")
-    if not isinstance(idx, int) or idx < 0 or idx > 4:
+    if isinstance(idx, bool) or not isinstance(idx, int) or not (0 <= idx <= 4):
         return None
     grid_x0 = _RIGHT_PANEL_X + _GRID_OFFSET_X
     grid_y0 = _PANEL_Y + _GRID_OFFSET_Y
@@ -518,7 +525,7 @@ def render_garden_grid_svg(plan_res: dict[str, Any], out_path: Path | None = Non
     meta_str = f"{vm['mode_text']}  ·  Garden Lv {vm['level']}  ·  Unlocked {vm['unlocked']}/{vm['total_plots']}"
     parts.append(
         f'<text x="{_MARGIN_X + 258}" y="{_HEADER_Y + 35}" fill="{TEXT_SECONDARY}" '
-        f'font-family="{font_sans}" font-size="14" font-weight="600">{_xml_escape(meta_str)}</text>'
+        f'font-family="{font_sans}" font-size="14" font-weight="600">{_svg_text(meta_str)}</text>'
     )
 
     # Right header pills (Stage + optional Pest alert)
@@ -531,7 +538,7 @@ def render_garden_grid_svg(plan_res: dict[str, Any], out_path: Path | None = Non
     )
     parts.append(
         f'<text x="{stage_x + stage_w / 2:.1f}" y="{_HEADER_Y + 34}" text-anchor="middle" fill="#93C5FD" '
-        f'font-family="{font_sans}" font-size="12" font-weight="700">{_xml_escape(stage_lbl)}</text>'
+        f'font-family="{font_sans}" font-size="12" font-weight="700">{_svg_text(stage_lbl)}</text>'
     )
 
     if vm["total_pests"] > 0:
@@ -544,7 +551,7 @@ def render_garden_grid_svg(plan_res: dict[str, Any], out_path: Path | None = Non
         )
         parts.append(
             f'<text x="{pest_x + pest_w / 2:.1f}" y="{_HEADER_Y + 34}" text-anchor="middle" fill="#FFD6DA" '
-            f'font-family="{font_mono}" font-size="12" font-weight="700">{_xml_escape(pest_lbl)}</text>'
+            f'font-family="{font_mono}" font-size="12" font-weight="700">{_svg_text(pest_lbl)}</text>'
         )
 
     def _append_panel(
@@ -560,11 +567,11 @@ def render_garden_grid_svg(plan_res: dict[str, Any], out_path: Path | None = Non
         )
         parts.append(
             f'<text x="{panel_x + 24}" y="{_PANEL_Y + 30}" fill="{TEXT_PRIMARY}" '
-            f'font-family="{font_sans}" font-size="16" font-weight="700">{_xml_escape(title)}</text>'
+            f'font-family="{font_sans}" font-size="16" font-weight="700">{_svg_text(title)}</text>'
         )
         parts.append(
             f'<text x="{panel_x + _PANEL_W - 24}" y="{_PANEL_Y + 30}" text-anchor="end" fill="{TEXT_SECONDARY}" '
-            f'font-family="{font_sans}" font-size="12" font-weight="600">{_xml_escape(subtitle)}</text>'
+            f'font-family="{font_sans}" font-size="12" font-weight="600">{_svg_text(subtitle)}</text>'
         )
 
         if lane_rect is not None:
@@ -605,7 +612,7 @@ def render_garden_grid_svg(plan_res: dict[str, Any], out_path: Path | None = Non
                     parts.append(
                         f'<text x="{bx + badge_w / 2:.1f}" y="{by + 11.5}" text-anchor="middle" '
                         f'fill="{spec["badge_fg"]}" font-family="{font_mono}" font-size="9.5" font-weight="700">'
-                        f'{_xml_escape(btxt)}</text>'
+                        f'{_svg_text(btxt)}</text>'
                     )
                 if spec["spray_dot"]:
                     sx = (tx + _TILE_W - 12 - badge_w - 4) if badge_w else (tx + _TILE_W - 12)
@@ -618,22 +625,22 @@ def render_garden_grid_svg(plan_res: dict[str, Any], out_path: Path | None = Non
                 if len(lines) == 1:
                     parts.append(
                         f'<text x="{cx:.1f}" y="{ty + 46}" text-anchor="middle" fill="{spec["main_color"]}" '
-                        f'font-family="{font_sans}" font-size="12.5" font-weight="700">{_xml_escape(lines[0])}</text>'
+                        f'font-family="{font_sans}" font-size="12.5" font-weight="700">{_svg_text(lines[0])}</text>'
                     )
                 else:
                     parts.append(
                         f'<text x="{cx:.1f}" y="{ty + 39}" text-anchor="middle" fill="{spec["main_color"]}" '
-                        f'font-family="{font_sans}" font-size="11.5" font-weight="700">{_xml_escape(lines[0])}</text>'
+                        f'font-family="{font_sans}" font-size="11.5" font-weight="700">{_svg_text(lines[0])}</text>'
                     )
                     parts.append(
                         f'<text x="{cx:.1f}" y="{ty + 53}" text-anchor="middle" fill="{spec["main_color"]}" '
-                        f'font-family="{font_sans}" font-size="11.5" font-weight="700">{_xml_escape(lines[1])}</text>'
+                        f'font-family="{font_sans}" font-size="11.5" font-weight="700">{_svg_text(lines[1])}</text>'
                     )
 
                 if spec["sub_label"]:
                     parts.append(
                         f'<text x="{cx:.1f}" y="{ty + 70}" text-anchor="middle" fill="{spec["sub_color"]}" '
-                        f'font-family="{font_sans}" font-size="10" font-weight="600">{_xml_escape(spec["sub_label"])}</text>'
+                        f'font-family="{font_sans}" font-size="10" font-weight="600">{_svg_text(spec["sub_label"])}</text>'
                     )
 
     _append_panel(
@@ -667,7 +674,7 @@ def render_garden_grid_svg(plan_res: dict[str, Any], out_path: Path | None = Non
         )
         parts.append(
             f'<text x="{lx + 19}" y="{ly + 11}" fill="{TEXT_SECONDARY}" '
-            f'font-family="{font_sans}" font-size="11.5" font-weight="600">{_xml_escape(label)}</text>'
+            f'font-family="{font_sans}" font-size="11.5" font-weight="600">{_svg_text(label)}</text>'
         )
         lx += 36 + len(label) * 7
 
@@ -681,7 +688,7 @@ def render_garden_grid_svg(plan_res: dict[str, Any], out_path: Path | None = Non
         parts.append(
             f'<text x="{_MARGIN_X + 20}" y="{ay}" fill="{TEXT_PRIMARY if idx == 0 else TEXT_SECONDARY}" '
             f'font-family="{font_sans}" font-size="12" font-weight="{"600" if idx == 0 else "500"}">'
-            f'• {_xml_escape(line_txt)}</text>'
+            f'• {_svg_text(line_txt)}</text>'
         )
 
     parts.append("</svg>")

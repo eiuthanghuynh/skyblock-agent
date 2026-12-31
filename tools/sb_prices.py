@@ -864,7 +864,7 @@ def load_neu_misc(
                     return local_data
 
     cache_path = Path(cache_dir) / "neu_misc.json"
-    if not allow_network and fetcher is None:
+    if not allow_network:
         cached = _read_json_safe(cache_path)
         return cached if isinstance(cached, dict) else {}
 
