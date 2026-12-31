@@ -742,6 +742,77 @@ class TestGarden(unittest.TestCase):
             self.assertIn("Plot Grid:", txt_out)
             self.assertIn("Pests:", txt_out)
 
+    def test_garden_lv6_gates_greenhouse_crops_and_preserves_lane_crop(self):
+        detail = _make_unlocked_detail()
+        detail["garden"]["level"] = 6
+        detail["garden"]["unlocked_plots"] = 5
+        detail["garden"]["unlocked_plots_ids"] = [
+            "beginner_1", "beginner_2", "beginner_3", "beginner_4", "intermediate_1",
+        ]  # 2, 1, 4, 3, 5 -> favors Row y=1 [15,5,1,6,16] (5, 1 unlocked)
+        detail["garden"]["crop_milestones"] = {
+            "WHEAT": 500_000,
+            "CARROT_ITEM": 400_000,
+            "POTATO_ITEM": 300_000,
+            "PUMPKIN": 200_000,
+            "SUGAR_CANE": 100_000,
+            "MELON": 50_000,
+            "DOUBLE_PLANT": 0,
+            "MOONFLOWER": 0,
+            "WILD_ROSE": 0,
+        }
+        detail["garden"]["jacobs_contest"] = {
+            "unique_brackets": {"gold": ["WHEAT", "CARROT_ITEM", "POTATO_ITEM"]},
+        }
+
+        # Case 1: No planted crops on lane -> Garden Lv 6 must NEVER recommend Sunflower/Moonflower/Wild Rose/Cactus+
+        plan_empty = sb_garden.compute_garden_plot_plan(detail)
+        forbidden_lv6 = {"Sunflower", "Moonflower", "Wild Rose", "Cactus", "Cocoa Beans", "Mushroom", "Nether Wart"}
+        for row in plan_empty["recommended_grid"]:
+            for cell in row:
+                self.assertNotIn(cell["recommended_crop"], forbidden_lv6)
+        self.assertNotIn(plan_empty["superfarm_lane"]["target_crop"], forbidden_lv6)
+
+        # Case 2: #5 already has eligible Pumpkin planted -> keep Pumpkin as the lane's target_crop
+        inst = self.root / "mc_lv6"
+        uuid = "0" * 32
+        (inst / "config" / "skyblockapi").mkdir(parents=True, exist_ok=True)
+        (inst / "config" / "skyblockapi" / "plots.json").write_text(
+            json.dumps({
+                "@skyblockapi:data": {
+                    uuid: {
+                        "Banana": [
+                            {"id": 5, "name": "5", "deskIcon": "minecraft:pumpkin", "locked": False},
+                        ]
+                    }
+                }
+            }),
+            encoding="utf-8",
+        )
+        plan_keep = sb_garden.compute_garden_plot_plan(detail, instance_dir=inst)
+        self.assertEqual(plan_keep["superfarm_lane"]["target_crop"], "Pumpkin")
+        rec_keep = {c["plot_id"]: c for row in plan_keep["recommended_grid"] for c in row}
+        self.assertEqual(rec_keep[5]["recommended_crop"], "Pumpkin")
+        self.assertEqual(rec_keep[5]["recommended_action"], "keep")
+
+    def test_skyhanni_inf_nan_plot_id_and_single_grid_build(self):
+        sh_garden = {
+            "plotData": {
+                "bad_inf": {"id": float("inf"), "name": "Inf"},
+                "bad_str_inf": {"id": "inf", "name": "StrInf"},
+                "bad_nan": {"id": float("nan"), "name": "NaN"},
+                "1": {"id": 1, "name": "Wheat Plot"},
+            }
+        }
+        plot_data, _, _ = sb_garden._extract_skyhanni_plot_maps(sh_garden)
+        self.assertEqual(list(plot_data.keys()), [1])
+
+        detail = _make_unlocked_detail()
+        with mock.patch.object(
+            sb_garden, "build_garden_plots_grid", wraps=sb_garden.build_garden_plots_grid
+        ) as m_grid:
+            sb_garden.compute_garden_plot_plan(detail)
+        self.assertEqual(m_grid.call_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

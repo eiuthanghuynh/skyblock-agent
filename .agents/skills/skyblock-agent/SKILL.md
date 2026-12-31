@@ -72,9 +72,10 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
     `python tools/sb_opt.py essence-shop [--shop <name>] [--top 15] [--buy-mode instant|order] [--gear] [--gear-filter <kw>] [--include-maxed]`
   - Cross-system SkyBlock XP optimizer (aggregates free & coin-buyable SB XP across accessories, museum, minions, attributes, pets, essence, bestiary, 8 Glacite Fossils [80 SB XP], 305 Composter SB XP, and 18 CI Trophy Fish + 12 Lotus Frog tiers):
     `python tools/sb_opt.py cheapest-sbxp [--budget COINS] [--top 20] [--buy-mode instant|order] [--include-locked]`
-  - Garden & Greenhouse ROI (Brass currency, 305 SB XP Composter, Skymart Brass ROI, Jacob's/Anita cap vs extra FF split, 40 Mutations, 10 Garden Chips / 250M Sowdust):
+  - Garden & Greenhouse ROI (Brass currency, 305 SB XP Composter, Skymart Brass ROI, Jacob's/Anita cap vs extra FF split, 40 Mutations, 10 Garden Chips / 250M Sowdust) + 5×5 Garden Plot Grid planner & renderer (zero-dep SVG / optional Pillow PNG):
     `python tools/sb_opt.py garden-roi [--top 15] [--buy-mode instant|order]`
     `python tools/sb_opt.py greenhouse-plan [--top 15] [--buy-mode instant|order]`
+    `python tools/sb_opt.py garden-plots [--render [PATH]] [--format text|json|md]`
   - Mining HOTM 10, Glacite Fossils/Corpses & Gear (powder goals, Drill/Armor/Equipment/Gemstone Chambers, Frozen Corpse keys, Golemforge `0.28` disclaimer):
     `python tools/sb_opt.py hotm-plan [--goal powder|gemstone|glacite] [--top 15]`
     `python tools/sb_opt.py mining-gear [--top 12] [--buy-mode instant|order]`
@@ -92,6 +93,13 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
   2. Grade the player's current owned gear honestly against that standard (**Keep for now / Upgrade / Replace**) based on real performance, budget, and unlock requirements — never rationalize keeping weak gear just because it is owned.
   3. Check `Auto Gap Flags` (including Croesus `<72h` chests), `sb_opt.py` outputs, and Museum/HOTM/HOTF status before recommending donations, MP purchases, minion crafts, Forge flips, or upgrades (never suggest donating an item already listed in `sb_inspect.py museum`).
 - Separate **[Verified]** facts from **[Strategy — X -> Y -> Z]** recommendations.
+- **Accessory Family Upgrade Gate (MANDATORY):**
+  - NEVER recommend buying an accessory from memory, Wiki, or a topical guide (e.g. Garden/Pests `Pesthunter Badge`, Slayer, Dungeon) without first running `python tools/sb_opt.py missing-mp` (or checking `python tools/sb_inspect.py accessories`) to confirm the player does NOT already own a higher tier in the same family (e.g. `Pesthunter Ring` > `Pesthunter Badge`) or have it stored in Museum (`Accessories Stored in Museum` — withdraw free for MP!).
+  - If `python tools/sb_inspect.py accessories` flags `[LOWER-TIER OF ...]` or `DUP`, tell the player to remove, sell, or upgrade the redundant accessory.
+- **Visual Garden Plot Grid Rule:**
+  - Whenever advising a player on Garden plots (what to plant where, 5-plot Superfarm lanes, Greenhouse placement, Pest clearing), run `python tools/sb_opt.py garden-plots --format json` (and optionally `--render [PATH]`) first.
+  - Present a **clean visual 5×5 grid** (interactive HTML/SVG diagram inline when the host supports it, OR attach/link the rendered PNG/SVG from `--render`) rather than dumping a cluttered multi-column ASCII table.
+  - Remind players clearly that Hypixel does not expose pasted preset names via API; setting Desk Icon or Name once in `/desk -> Configure Plots` keeps modpack detection 100% accurate.
 - **Content Shard Gate:** Whenever advising build, equipment, or gear preparation for any SkyBlock activity (Dungeons/F7, Slayer, Mining, Farming, Foraging, Fishing, Kuudra):
   1. Run `python tools/sb_opt.py shard-plan --content <domain>` (and follow up with specific meta shards if needed, e.g., `python tools/sb_opt.py shard-plan "<ShardA>" "<ShardB>"`) to inspect live Hunting Box (`syphoned` + `owned`), live Bazaar cost (Lv 5 / `--target-level` & Max 10), Hunting Level locks, and `%` of `purse + bank` (check `python tools/sb_inspect.py attributes [--filter <kw>] [--owned-only]` when inspecting owned shards directly).
   2. Include a concise **Attribute Shards** subsection grouped honestly into **Core / Worth Buying Now**, **Consider Later (Budget-Dependent)**, and **Skip / Locked for Now** — explicitly flagging any shards already free in the Hunting Box (`FREE IN BOX`).

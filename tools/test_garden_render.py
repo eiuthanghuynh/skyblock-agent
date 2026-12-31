@@ -276,6 +276,59 @@ class TestGardenRender(unittest.TestCase):
             self.assertTrue(auto_path.is_file())
             self.assertEqual(auto_path.parent, fake_cache)
 
+            # --format md includes rendered visual grid line and markdown wrapper
+            buf_md = io.StringIO()
+            with contextlib.redirect_stdout(buf_md):
+                rc_md = sb_opt.main(["garden-plots", "--render", str(tmp_svg), "--format", "md"])
+            self.assertEqual(rc_md, 0)
+            md_out = buf_md.getvalue()
+            self.assertIn("# Skyblock Optimizer: `garden-plots`", md_out)
+            self.assertIn(f"Rendered visual grid: {tmp_svg}", md_out)
+            ET.fromstring(tmp_svg.read_text(encoding="utf-8"))
+
+    def test_malformed_cells_and_macos_font_fallbacks(self):
+        import sb_garden_render
+
+        bad_grid = [[None, "bad", {"plot_id": None}, {"plot_id": True, "pests": True}, {"plot_id": 5}] for _ in range(5)]
+        bad_plan = {
+            "garden_level": None,
+            "unlocked_count": True,
+            "total_plots": 24,
+            "stage": "early",
+            "current_grid": {"grid": bad_grid, "total_pests": None},
+            "recommended_grid": bad_grid,
+        }
+        svg_str = sb_garden_render.render_garden_grid_svg(bad_plan)
+        ET.fromstring(svg_str)
+
+        checked_paths: list[str] = []
+
+        class _FakeFontCls:
+            @staticmethod
+            def truetype(path, size=12):
+                checked_paths.append(path)
+                if path == "/System/Library/Fonts/Helvetica.ttc":
+                    return "MAC_FONT"
+                raise OSError("missing")
+
+            @staticmethod
+            def load_default(size=12):
+                return "DEFAULT"
+
+        with mock.patch.object(
+            sb_garden_render.Path,
+            "is_file",
+            autospec=True,
+            side_effect=lambda self_p: str(self_p).replace("\\", "/") in (
+                "/System/Library/Fonts/Supplemental/Arial.ttf",
+                "/System/Library/Fonts/Helvetica.ttc",
+                "/Library/Fonts/Arial.ttf",
+            ),
+        ):
+            res = sb_garden_render._load_pil_font(_FakeFontCls, 14)
+        self.assertEqual(res, "MAC_FONT")
+        self.assertIn("/System/Library/Fonts/Supplemental/Arial.ttf", checked_paths)
+
 
 if __name__ == "__main__":
     unittest.main()

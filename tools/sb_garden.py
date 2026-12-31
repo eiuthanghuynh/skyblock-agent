@@ -188,6 +188,8 @@ _PLOT_NAME_CROP_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bwild\s*roses?\b", re.IGNORECASE), "Wild Rose"),
 )
 
+_GREENHOUSE_TIER_CROP_IDS: frozenset[str] = frozenset({"DOUBLE_PLANT", "MOONFLOWER", "WILD_ROSE"})
+
 _CROP_DEFS: tuple[dict[str, Any], ...] = (
     {"id": "WHEAT", "name": "Wheat", "garden_req": 1, "personal_best": 1_000_000},
     {"id": "CARROT_ITEM", "name": "Carrot", "garden_req": 2, "personal_best": 3_000_000},
@@ -199,9 +201,9 @@ _CROP_DEFS: tuple[dict[str, Any], ...] = (
     {"id": "INK_SACK:3", "name": "Cocoa Beans", "garden_req": 8, "personal_best": 3_000_000},
     {"id": "MUSHROOM_COLLECTION", "name": "Mushroom", "garden_req": 9, "personal_best": 1_000_000},
     {"id": "NETHER_STALK", "name": "Nether Wart", "garden_req": 10, "personal_best": 3_000_000},
-    {"id": "DOUBLE_PLANT", "name": "Sunflower", "garden_req": 1, "personal_best": 2_000_000},
-    {"id": "MOONFLOWER", "name": "Moonflower", "garden_req": 1, "personal_best": 2_000_000},
-    {"id": "WILD_ROSE", "name": "Wild Rose", "garden_req": 1, "personal_best": 2_000_000},
+    {"id": "DOUBLE_PLANT", "name": "Sunflower", "garden_req": GREENHOUSE_UNLOCK_GARDEN_LEVEL, "personal_best": 2_000_000},
+    {"id": "MOONFLOWER", "name": "Moonflower", "garden_req": GREENHOUSE_UNLOCK_GARDEN_LEVEL, "personal_best": 2_000_000},
+    {"id": "WILD_ROSE", "name": "Wild Rose", "garden_req": GREENHOUSE_UNLOCK_GARDEN_LEVEL, "personal_best": 2_000_000},
 )
 
 _CROP_ALIASES: dict[str, str] = {
@@ -816,6 +818,18 @@ def load_garden_catalog(instance_dir: Path | None = None) -> dict[str, Any]:
         raw_cu = neu_garden.get("crop_upgrades")
         if isinstance(raw_cu, list) and raw_cu:
             catalog["crop_upgrade_brass_costs"] = [_safe_nonneg_int(v, 0) for v in raw_cu]
+        raw_cr = neu_garden.get("crop_requirements")
+        if isinstance(raw_cr, dict):
+            req_overrides: dict[str, int] = {}
+            for k, v in raw_cr.items():
+                cid = _normalize_crop_id(str(k))
+                req_lvl = _safe_nonneg_int(v, 0)
+                if req_lvl > 0:
+                    req_overrides[cid] = req_lvl
+            for cdef in catalog["crops"]:
+                if cdef["id"] in req_overrides:
+                    min_req = GREENHOUSE_UNLOCK_GARDEN_LEVEL if cdef["id"] in _GREENHOUSE_TIER_CROP_IDS else 1
+                    cdef["garden_req"] = max(min_req, req_overrides[cdef["id"]])
 
     skymart_path = mc_local.resolve_modpack_repo_file(
         instance_dir,
@@ -1162,7 +1176,12 @@ def _read_skyhanni_garden_supplement(detail: dict[str, Any], instance_dir: Path 
     return {}
 
 
-def build_garden_inspect(detail: dict | None, instance_dir: Path | None = None) -> dict[str, Any]:
+def build_garden_inspect(
+    detail: dict | None,
+    instance_dir: Path | None = None,
+    *,
+    plots_grid: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Build structured Garden inspect summary (supports locked profiles and legacy copper key)."""
     d = detail if isinstance(detail, dict) else {}
     g_raw = d.get("garden")
@@ -1214,6 +1233,7 @@ def build_garden_inspect(detail: dict | None, instance_dir: Path | None = None) 
             {
                 "id": cid,
                 "name": cdef["name"],
+                "garden_req": _safe_nonneg_int(cdef.get("garden_req"), 1),
                 "collected": crops_collected_norm.get(cid, 0),
                 "upgrade_level": crop_up_norm.get(cid, 0),
                 "personal_best": jacobs["personal_bests"].get(cid, 0),
@@ -1227,7 +1247,8 @@ def build_garden_inspect(detail: dict | None, instance_dir: Path | None = None) 
     raw_skin = g.get("selected_barn_skin")
     selected_barn_skin = str(raw_skin).strip() if isinstance(raw_skin, str) and raw_skin.strip() else None
 
-    plots_grid = build_garden_plots_grid(d, instance_dir=instance_dir)
+    if plots_grid is None:
+        plots_grid = build_garden_plots_grid(d, instance_dir=instance_dir)
 
     return {
         "enabled": enabled,
@@ -2051,9 +2072,12 @@ def _extract_skyhanni_plot_maps(
             if isinstance(raw_pid, bool):
                 continue
             try:
-                pid = int(float(raw_pid))
+                pid_f = float(raw_pid)
             except (TypeError, ValueError):
                 continue
+            if not math.isfinite(pid_f):
+                continue
+            pid = int(pid_f)
             if 0 <= pid <= 24:
                 plot_data[pid] = v
 
@@ -2062,6 +2086,8 @@ def _extract_skyhanni_plot_maps(
     raw_list = raw_pi.get("plotList") if isinstance(raw_pi, dict) else None
     if isinstance(raw_list, dict):
         for k, v in raw_list.items():
+            if isinstance(k, bool):
+                continue
             try:
                 pid = int(k)
             except (TypeError, ValueError):
@@ -2293,7 +2319,9 @@ def _rank_priority_crops(insp: dict[str, Any]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for c in insp.get("crops") or []:
         cid = c["id"]
-        g_req = req_map.get(cid, 1)
+        g_req = _safe_nonneg_int(c.get("garden_req"), req_map.get(cid, 1))
+        if cid in _GREENHOUSE_TIER_CROP_IDS:
+            g_req = max(GREENHOUSE_UNLOCK_GARDEN_LEVEL, g_req)
         missing_gold = c.get("highest_bracket") not in ("gold", "platinum", "diamond")
         rows.append(
             {
@@ -2329,8 +2357,8 @@ def compute_garden_plot_plan(
 ) -> dict[str, Any]:
     """Build 2-layer 5x5 Garden plot plan: current_grid + stage-aware recommended_grid."""
     d = detail if isinstance(detail, dict) else {}
-    insp = build_garden_inspect(d, instance_dir=instance_dir)
     current_grid = build_garden_plots_grid(d, instance_dir=instance_dir, now_ms=now_ms)
+    insp = build_garden_inspect(d, instance_dir=instance_dir, plots_grid=current_grid)
     cells_by_id: dict[int, dict[str, Any]] = {
         cell["plot_id"]: cell
         for row in current_grid["grid"]
@@ -2387,17 +2415,6 @@ def compute_garden_plot_plan(
         lane_missing = [pid for pid in best_pids if cells_by_id[pid]["status"] == "locked"]
         unlock_next_ids.update(lane_missing)
 
-        top_crop_name = unlocked_crops[0]["name"] if unlocked_crops else "Wheat"
-        superfarm_lane = {
-            "axis": best_lane["axis"],
-            "index": best_lane["index"],
-            "label": best_lane["label"],
-            "plot_ids": best_pids,
-            "unlocked_in_lane": lane_unlocked,
-            "missing_plot_ids": lane_missing,
-            "target_crop": top_crop_name,
-        }
-
         if level >= GREENHOUSE_UNLOCK_GARDEN_LEVEL and not existing_gh_ids and unlocked_non_gh:
             best_lane_set = set(best_pids)
             max_reservable = max(1, len(unlocked_non_gh) - len(lane_unlocked)) if len(unlocked_non_gh) > len(lane_unlocked) else max(0, len(unlocked_non_gh) - 1)
@@ -2421,6 +2438,40 @@ def compute_garden_plot_plan(
             )
             reserved_gh_ids = set(candidates[:need_gh])
 
+        # Preserve existing eligible planted crop on the chosen Superfarm lane to avoid unnecessary teardown
+        unlocked_crop_names = {c["name"] for c in unlocked_crops}
+        missing_gold_names = {c["name"] for c in unlocked_crops if c["missing_gold"]}
+        crop_rank = {c["name"]: idx for idx, c in enumerate(unlocked_crops)}
+        planted_on_lane: dict[str, int] = {}
+        for pid in lane_unlocked:
+            if pid in reserved_gh_ids:
+                continue
+            existing = cells_by_id[pid]["detected_crop"]
+            if existing and existing in unlocked_crop_names:
+                planted_on_lane[existing] = planted_on_lane.get(existing, 0) + 1
+
+        if planted_on_lane:
+            top_crop_name = min(
+                planted_on_lane,
+                key=lambda name: (
+                    0 if name in missing_gold_names else 1,
+                    -planted_on_lane[name],
+                    crop_rank.get(name, 999),
+                ),
+            )
+        else:
+            top_crop_name = unlocked_crops[0]["name"] if unlocked_crops else "Wheat"
+
+        superfarm_lane = {
+            "axis": best_lane["axis"],
+            "index": best_lane["index"],
+            "label": best_lane["label"],
+            "plot_ids": best_pids,
+            "unlocked_in_lane": lane_unlocked,
+            "missing_plot_ids": lane_missing,
+            "target_crop": top_crop_name,
+        }
+
         # Assign primary crop to unlocked Superfarm lane plots, then secondary priority crops to other unlocked farming plots
         for pid in lane_unlocked:
             if pid not in reserved_gh_ids:
@@ -2430,7 +2481,7 @@ def compute_garden_plot_plan(
             pid for pid in unlocked_non_gh
             if pid not in plot_crop_targets and pid not in reserved_gh_ids
         )
-        secondary_crops = unlocked_crops[1:] if len(unlocked_crops) > 1 else unlocked_crops
+        secondary_crops = [c for c in unlocked_crops if c["name"] != top_crop_name] or unlocked_crops
         for idx, pid in enumerate(other_unlocked):
             existing_crop = cells_by_id[pid]["detected_crop"]
             if existing_crop and any(

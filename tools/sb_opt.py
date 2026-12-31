@@ -223,7 +223,9 @@ def _build_accessory_family_graph(
         for low_id, highs in (mapping or {}).items():
             low_str = str(low_id)
             find(low_str)
-            for high_id in highs or []:
+            if not isinstance(highs, (list, tuple, set)):
+                continue
+            for high_id in highs:
                 high_str = str(high_id)
                 upgrades_to.setdefault(low_str, set()).add(high_str)
                 union(low_str, high_str)

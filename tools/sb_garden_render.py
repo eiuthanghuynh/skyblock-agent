@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 import sys
 from typing import Any
@@ -140,6 +141,18 @@ def _split_crop_label(label: str) -> list[str]:
     return [" ".join(parts[:mid])[:10], " ".join(parts[mid:])[:10]]
 
 
+def _safe_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        fval = float(val)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(fval):
+        return default
+    return int(fval)
+
+
 def _extract_grid_rows(grid_obj: Any) -> list[list[dict[str, Any]]]:
     if isinstance(grid_obj, dict):
         rows = grid_obj.get("grid")
@@ -148,18 +161,28 @@ def _extract_grid_rows(grid_obj: Any) -> list[list[dict[str, Any]]]:
     else:
         rows = None
     if isinstance(rows, list) and len(rows) == 5 and all(isinstance(r, list) and len(r) == 5 for r in rows):
-        return rows
+        out: list[list[dict[str, Any]]] = []
+        for y, r in enumerate(rows):
+            out_row: list[dict[str, Any]] = []
+            for x, cell in enumerate(r):
+                if isinstance(cell, dict):
+                    out_row.append(cell)
+                else:
+                    out_row.append({"plot_id": 0 if (x == 2 and y == 2) else y * 5 + x, "x": x, "y": y})
+            out.append(out_row)
+        return out
     return [[{"plot_id": 0 if (x == 2 and y == 2) else y * 5 + x, "x": x, "y": y} for x in range(5)] for y in range(5)]
 
 
-def _build_current_tile_spec(cell: dict[str, Any]) -> dict[str, Any]:
-    pid = int(cell.get("plot_id", 0))
-    status = str(cell.get("status") or ("barn" if pid == 0 else "locked"))
-    crop = cell.get("detected_crop")
-    pests = int(cell.get("pests") or 0)
-    spray = bool(cell.get("spray_active"))
-    is_gh = bool(cell.get("is_greenhouse") or status == "greenhouse")
-    raw_name = str(cell.get("name") or "").strip()
+def _build_current_tile_spec(cell: Any) -> dict[str, Any]:
+    c = cell if isinstance(cell, dict) else {}
+    pid = _safe_int(c.get("plot_id"), 0)
+    status = str(c.get("status") or ("barn" if pid == 0 else "locked"))
+    crop = c.get("detected_crop")
+    pests = max(0, _safe_int(c.get("pests"), 0))
+    spray = bool(c.get("spray_active"))
+    is_gh = bool(c.get("is_greenhouse") or status == "greenhouse")
+    raw_name = str(c.get("name") or "").strip()
 
     bg = EMPTY_BG
     border = EMPTY_BORDER
@@ -244,15 +267,17 @@ def _build_current_tile_spec(cell: dict[str, Any]) -> dict[str, Any]:
 
 
 def _build_recommended_tile_spec(
-    cell: dict[str, Any],
-    cur_cell: dict[str, Any] | None = None,
+    cell: Any,
+    cur_cell: Any = None,
 ) -> dict[str, Any]:
-    pid = int(cell.get("plot_id", 0))
-    role = str(cell.get("recommended_role") or ("barn" if pid == 0 else "farming"))
-    action = str(cell.get("recommended_action") or "keep")
-    rec_crop = cell.get("recommended_crop")
-    cur_crop = cell.get("current_crop") or (cur_cell or {}).get("detected_crop")
-    pests = int((cur_cell or {}).get("pests") or 0)
+    c = cell if isinstance(cell, dict) else {}
+    cur_c = cur_cell if isinstance(cur_cell, dict) else {}
+    pid = _safe_int(c.get("plot_id"), 0)
+    role = str(c.get("recommended_role") or ("barn" if pid == 0 else "farming"))
+    action = str(c.get("recommended_action") or "keep")
+    rec_crop = c.get("recommended_crop")
+    cur_crop = c.get("current_crop") or cur_c.get("detected_crop")
+    pests = max(0, _safe_int(cur_c.get("pests"), 0))
 
     bg = EMPTY_BG
     border = EMPTY_BORDER
@@ -366,18 +391,18 @@ def _build_recommended_tile_spec(
 
 def _collect_plan_view_model(plan_res: dict[str, Any]) -> dict[str, Any]:
     d = plan_res if isinstance(plan_res, dict) else {}
-    cur_grid_obj = d.get("current_grid") or {}
+    cur_grid_obj = d.get("current_grid") if isinstance(d.get("current_grid"), dict) else {}
     cur_rows = _extract_grid_rows(cur_grid_obj)
     rec_rows = _extract_grid_rows(d.get("recommended_grid"))
 
-    level = int(d.get("garden_level") or 0)
-    unlocked = int(d.get("unlocked_count") or cur_grid_obj.get("unlocked_count") or 0)
-    total_plots = int(d.get("total_plots") or 24)
+    level = max(0, _safe_int(d.get("garden_level"), 0))
+    unlocked = max(0, _safe_int(d.get("unlocked_count"), _safe_int(cur_grid_obj.get("unlocked_count"), 0)))
+    total_plots = max(1, _safe_int(d.get("total_plots"), 24))
     stage_key = str(d.get("stage") or "early").lower()
     stage_text = _STAGE_LABELS.get(stage_key, stage_key.upper())
     mode_text = "IRONMAN" if d.get("ironman") else "NORMAL"
-    total_pests = int(cur_grid_obj.get("total_pests") or 0)
-    identified_crops = int(cur_grid_obj.get("identified_crops_count") or 0)
+    total_pests = max(0, _safe_int(cur_grid_obj.get("total_pests"), 0))
+    identified_crops = max(0, _safe_int(cur_grid_obj.get("identified_crops_count"), 0))
     gh_plots = list(cur_grid_obj.get("greenhouse_plots") or [])
     sources = list(cur_grid_obj.get("sources_used") or [])
     lane = d.get("superfarm_lane") if isinstance(d.get("superfarm_lane"), dict) else None
@@ -674,12 +699,18 @@ def _load_pil_font(ImageFont_cls: Any, size: int, *, bold: bool = False, mono: b
     if mono:
         candidates = (
             "C:/Windows/Fonts/consolab.ttf" if bold else "C:/Windows/Fonts/consola.ttf",
+            "/System/Library/Fonts/Supplemental/Courier New Bold.ttf" if bold else "/System/Library/Fonts/Supplemental/Courier New.ttf",
+            "/System/Library/Fonts/Menlo.ttc",
             "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
         )
     else:
         candidates = (
             "C:/Windows/Fonts/segoeuib.ttf" if bold else "C:/Windows/Fonts/segoeui.ttf",
             "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
+            "/System/Library/Fonts/Supplemental/Arial Bold.ttf" if bold else "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/Supplemental/Arial.ttf",
+            "/System/Library/Fonts/Helvetica.ttc",
+            "/Library/Fonts/Arial.ttf",
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         )
     for path_str in candidates:

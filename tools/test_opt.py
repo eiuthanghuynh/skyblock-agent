@@ -4551,6 +4551,16 @@ class TestOptFormatExport(unittest.TestCase):
         self.assertEqual(res_off["museum_stored"], [])
         self.assertIn("PESTHUNTER_RING", {c["id"] for c in res_off["buyable"]})
 
+    def test_add_upgrade_map_ignores_bare_string_without_char_splitting(self):
+        items = {
+            "FOO_BADGE": {"id": "FOO_BADGE", "name": "Foo Badge", "category": "ACCESSORY", "tier": "COMMON"},
+            "BAR_RING": {"id": "BAR_RING", "name": "Bar Ring", "category": "ACCESSORY", "tier": "UNCOMMON"},
+        }
+        parent, lower_than = sb_opt._build_accessory_family_graph(items, {"FOO_BADGE": "BAR_RING"})
+        self.assertNotIn("B", parent)
+        self.assertNotIn("R", parent)
+        self.assertNotIn("B", lower_than.get("FOO_BADGE", set()))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
