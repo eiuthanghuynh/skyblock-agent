@@ -106,6 +106,33 @@ class TestSbConstants(unittest.TestCase):
             self.assertIsInstance(entry.get("anchors"), list)
             self.assertGreater(len(entry["anchors"]), 0, f"{cid} missing anchors")
 
+    def test_essence_perk_sb_xp_and_minion_tier_sb_xp(self):
+        self.assertEqual(
+            sb_constants.ESSENCE_PERK_SB_XP,
+            (2, 2, 3, 5, 7, 8, 8, 8, 9, 10),
+        )
+        self.assertEqual(len(sb_constants.ESSENCE_PERK_SB_XP), 10)
+        self.assertEqual(sum(sb_constants.ESSENCE_PERK_SB_XP), 62)
+
+        self.assertEqual(
+            sb_constants.MINION_TIER_SB_XP,
+            {
+                1: 1,
+                2: 1,
+                3: 1,
+                4: 1,
+                5: 1,
+                6: 1,
+                7: 2,
+                8: 3,
+                9: 4,
+                10: 6,
+                11: 12,
+                12: 24,
+            },
+        )
+        self.assertEqual(sum(sb_constants.MINION_TIER_SB_XP.values()), 57)
+
 
 if __name__ == "__main__":
     unittest.main()

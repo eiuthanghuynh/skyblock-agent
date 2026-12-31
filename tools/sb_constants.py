@@ -180,6 +180,23 @@ FORGE_HOTM_OVERRIDES: dict[str, int] = {
 
 COSMETIC_SKILLS: set[str] = {"runecrafting", "social"}
 
+ESSENCE_PERK_SB_XP: tuple[int, ...] = (2, 2, 3, 5, 7, 8, 8, 8, 9, 10)
+
+MINION_TIER_SB_XP: dict[int, int] = {
+    1: 1,
+    2: 1,
+    3: 1,
+    4: 1,
+    5: 1,
+    6: 1,
+    7: 2,
+    8: 3,
+    9: 4,
+    10: 6,
+    11: 12,
+    12: 24,
+}
+
 # Accessory Power (MP) by rarity — SPECIAL and VERY_SPECIAL accessories grant 0 AP
 MP_BY_RARITY: dict[str, int] = {
     "COMMON": 3,

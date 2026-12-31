@@ -20,6 +20,7 @@ if str(TOOLS_DIR) not in sys.path:
 import mc_local  # noqa: E402
 import sb_bestiary  # noqa: E402
 import sb_bits  # noqa: E402
+import sb_essence  # noqa: E402
 from sb_constants import (  # noqa: E402
     HUNTING_REQ_BY_RARITY,
     IGNORED_ADMIN_ACCESSORIES,
@@ -3195,6 +3196,46 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include max-level pet purchases (+1 Pet Score bonus) for owned non-max families",
     )
+
+    p_ess = sub.add_parser(
+        "essence-shop",
+        parents=[common],
+        help="Rank Essence Shop perks by coins per SkyBlock XP or show gear star-upgrade costs",
+    )
+    p_ess.add_argument(
+        "--top",
+        type=int,
+        default=15,
+        help="Max rows to display (default 15; 0 = all)",
+    )
+    p_ess.add_argument(
+        "--shop",
+        type=str,
+        default=None,
+        help="Filter Essence shop (e.g. wither, dragon, ESSENCE_UNDEAD)",
+    )
+    p_ess.add_argument(
+        "--buy-mode",
+        choices=("instant", "order"),
+        default="instant",
+        help="Bazaar buy pricing mode for Essence and upgrade inputs (default instant)",
+    )
+    p_ess.add_argument(
+        "--gear",
+        action="store_true",
+        help="Show star-upgrade cost breakdown for player's starable gear",
+    )
+    p_ess.add_argument(
+        "--gear-filter",
+        type=str,
+        default=None,
+        help="Filter starable gear by case-insensitive name or ID substring",
+    )
+    p_ess.add_argument(
+        "--include-maxed",
+        action="store_true",
+        help="Include already maxed Essence perks in shop summary",
+    )
     return parser
 
 
@@ -3374,6 +3415,11 @@ def main(argv: list[str] | None = None) -> int:
             print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
             return 2
 
+    if args.command == "essence-shop":
+        if args.top is not None and args.top < 0:
+            print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
+            return 2
+
     detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
         refresh=refresh, need_prices=need_prices
     )
@@ -3385,6 +3431,7 @@ def main(argv: list[str] | None = None) -> int:
         "bits-roi",
         "bestiary-plan",
         "cheapest-pets",
+        "essence-shop",
     ):
         print(
             f"Missing {sb_sync.DETAIL_PATH}. Run tools/sb_sync.py first to sync profile data.",
@@ -3714,6 +3761,45 @@ def main(argv: list[str] | None = None) -> int:
             print(str(exc), file=sys.stderr)
             return 2
         print(sb_pets.format_cheapest_pets(res))
+        return 0
+
+    if args.command == "essence-shop":
+        if detail is None and need_prices:
+            prices = sb_prices.load_market_prices(refresh=refresh)
+        if args.gear or args.gear_filter:
+            costs_catalog, _costs_stale = sb_essence.load_essence_costs_catalog(
+                instance_dir, refresh=refresh
+            )
+            try:
+                res = sb_essence.compute_gear_star_costs(
+                    detail,
+                    costs_catalog,
+                    prices,
+                    buy_mode=args.buy_mode,
+                    gear_filter=args.gear_filter,
+                )
+            except ValueError as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+            print(sb_essence.format_gear_star_costs(res))
+            return 0
+        shops_catalog, _shops_stale = sb_essence.load_essence_shops_catalog(
+            instance_dir, refresh=refresh
+        )
+        try:
+            res = sb_essence.compute_essence_shop_plan(
+                detail,
+                shops_catalog,
+                prices,
+                shop=args.shop,
+                buy_mode=args.buy_mode,
+                top=args.top,
+                include_maxed=args.include_maxed,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(sb_essence.format_essence_shop_plan(res))
         return 0
 
     return 1
