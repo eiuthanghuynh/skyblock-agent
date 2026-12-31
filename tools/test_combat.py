@@ -676,8 +676,12 @@ class TestCrimsonInspect(unittest.TestCase):
         )
         prices = _make_prices()
         insp_norm = sb_combat.build_crimson_inspect(detail, prices, ironman=False, instance_dir=self.inst)
-        self.assertIn("~1.2M/day easy profit", insp_norm["matriarch"]["reminder"])
+        self.assertNotIn("~1.2M/day easy profit", insp_norm["matriarch"]["reminder"])
+        self.assertIn("/day", insp_norm["matriarch"]["reminder"])
         self.assertAlmostEqual(insp_norm["matriarch"]["daily_bz_profit"], 405_000.0 * (1 - 0.0125) * 3, delta=50000.0)
+        insp_fallback = sb_combat.build_crimson_inspect(detail, None, ironman=False, instance_dir=self.inst)
+        self.assertIn("~1.2M/day easy profit", insp_fallback["matriarch"]["reminder"])
+        self.assertIsNone(insp_fallback["matriarch"]["daily_bz_profit"])
         self.assertEqual(insp_norm["dojo"]["total_score"], 6_150)
         self.assertEqual(insp_norm["dojo"]["points_to_black_belt"], 850)
         self.assertEqual(insp_norm["dojo"]["weakest_tests"][0]["key"], "lock_head")
@@ -784,6 +788,44 @@ class TestCombatOptCli(unittest.TestCase):
             with contextlib.redirect_stderr(buf_err):
                 self.assertEqual(sb_opt.main(["dungeon-plan", "--stored-xp", "-1"]), 2)
                 self.assertEqual(sb_opt.main(["slayer-plan", "--boss", "unknown_boss"]), 2)
+
+    def test_v050_final_fix_wave_slayer_t4_key_aatrox_best_ev_and_gross_label(self):
+        # 1. sb_sync writes uppercase "T1".."T5" keys in kills_by_tier -> Sven T5 must pass prior-tier clear
+        detail = _make_ready_detail("normal")
+        detail["combat"]["slayers"]["wolf"]["kills_by_tier"] = {"T1": 5, "T2": 4, "T3": 3, "T4": 1}
+        rdy = sb_combat.evaluate_readiness(detail, "slayer", "wolf_t5")
+        self.assertNotIn("sven_t4_clear", rdy["gap_codes"])
+        self.assertEqual(rdy["status"], "READY")
+
+        # 2. Aatrox cost-modifier should NOT trigger on unrelated descriptions containing "cost"
+        unrelated_mayor = {
+            "mayor": {
+                "name": "Aatrox",
+                "perks": [{"name": "Pathfinder", "description": "Rare drops at no extra cost."}],
+            }
+        }
+        aatrox_unrel = sb_combat._parse_aatrox_modifiers(unrelated_mayor, 1.25)
+        self.assertEqual(aatrox_unrel["cost_multiplier"], 1.0)
+        slayer_cost_mayor = {
+            "mayor": {
+                "name": "Aatrox",
+                "perks": [{"name": "Slayer Discount", "description": "Slayer quest cost reduced by 50%."}],
+            }
+        }
+        aatrox_disc = sb_combat._parse_aatrox_modifiers(slayer_cost_mayor, 1.25)
+        self.assertEqual(aatrox_disc["cost_multiplier"], 0.5)
+
+        # 3. Slayer best_ev prefers top redeemable row over disabled 0.28 T5 chase drops
+        prices = _make_prices()
+        splan = sb_combat.compute_slayer_plan(detail, prices, boss="wolf", instance_dir=self.inst)
+        self.assertIsNotNone(splan["best_ev"])
+        self.assertFalse(splan["best_ev"].get("redemption_disabled_028"))
+        self.assertTrue(any(r.get("redemption_disabled_028") for r in splan["rows"]))
+
+        # 4. Dungeon EV text labels gross drop EV explicitly (chest cost not subtracted)
+        dplan = sb_combat.compute_dungeon_plan(detail, prices, floor="F7", instance_dir=self.inst)
+        dtxt = sb_combat.format_dungeon_plan(dplan)
+        self.assertIn("Gross EV/S+", dtxt)
 
 
 if __name__ == "__main__":

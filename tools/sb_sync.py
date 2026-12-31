@@ -675,24 +675,20 @@ def _safe_nonneg_int_dict(val: object) -> dict[str, int]:
     return out
 
 
+def _sanitize_value(v: object) -> object:
+    if isinstance(v, float) and not math.isfinite(v):
+        return 0.0
+    if isinstance(v, dict):
+        return _sanitize_dict(v)
+    if isinstance(v, list):
+        return [_sanitize_value(x) for x in v]
+    return v
+
+
 def _sanitize_dict(val: object) -> dict:
     if not isinstance(val, dict):
         return {}
-    out: dict = {}
-    for k, v in val.items():
-        if isinstance(v, float) and not math.isfinite(v):
-            out[str(k)] = 0.0
-        elif isinstance(v, dict):
-            out[str(k)] = _sanitize_dict(v)
-        elif isinstance(v, list):
-            out[str(k)] = [
-                _sanitize_dict(x) if isinstance(x, dict)
-                else (0.0 if isinstance(x, float) and not math.isfinite(x) else x)
-                for x in v
-            ]
-        else:
-            out[str(k)] = v
-    return out
+    return {str(k): _sanitize_value(v) for k, v in val.items()}
 
 
 def _parse_glacite(member: dict) -> dict:
@@ -1841,8 +1837,16 @@ def compute_sync_diff(prev_detail: dict | None, new_detail: dict | None) -> dict
     new_crimson = _as_dict(new_detail.get("crimson"))
     prev_tf_block = _as_dict(prev_fishing.get("trophy_fish"))
     new_tf_block = _as_dict(new_fishing.get("trophy_fish"))
-    prev_tf_total = prev_tf_block["total_caught"] if "total_caught" in prev_tf_block else prev_crimson.get("trophy_fish_total")
-    new_tf_total = new_tf_block["total_caught"] if "total_caught" in new_tf_block else new_crimson.get("trophy_fish_total")
+    prev_tf_total = (
+        prev_tf_block.get("total_caught")
+        if prev_tf_block.get("total_caught") is not None
+        else prev_crimson.get("trophy_fish_total")
+    )
+    new_tf_total = (
+        new_tf_block.get("total_caught")
+        if new_tf_block.get("total_caught") is not None
+        else new_crimson.get("trophy_fish_total")
+    )
     prev_matriarch = _as_dict(prev_crimson.get("matriarch"))
     new_matriarch = _as_dict(new_crimson.get("matriarch"))
 

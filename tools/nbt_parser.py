@@ -169,7 +169,7 @@ def extract_item_info(raw_item: dict, slot: int = -1) -> dict | None:
         else {}
     )
 
-    return {
+    item_dict = {
         "slot": slot,
         "name": name,
         "id": extra.get("id") or "",
@@ -189,6 +189,14 @@ def extract_item_info(raw_item: dict, slot: int = -1) -> dict | None:
         "enrichment": str(extra.get("talisman_enrichment") or ""),
         "attributes": attributes,
     }
+    raw_unlocked_slots = gems_raw.get("unlocked_slots")
+    if isinstance(raw_unlocked_slots, list):
+        item_dict["gem_unlocked_slots"] = [
+            str(s).strip().upper()
+            for s in raw_unlocked_slots
+            if isinstance(s, str) and s.strip()
+        ]
+    return item_dict
 
 
 def decode_inventory_b64(b64_data: str | None) -> list[dict]:

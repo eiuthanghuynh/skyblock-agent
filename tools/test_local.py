@@ -3133,6 +3133,11 @@ class TestCrossPlatformWatcherAndInspectJson(unittest.TestCase):
         # Verify zero files written inside fixture instance
         after_files = sorted(str(p.relative_to(inst)) for p in inst.rglob("*"))
         self.assertEqual(before_files, after_files)
+        self.assertIsNone(mc_local.resolve_modpack_repo_file(inst, "C:foo"))
+
+
+if __name__ == "__main__":
+    unittest.main()
 
 
 if __name__ == "__main__":

@@ -610,7 +610,10 @@ _LOCKED_FISHING_CHECKLIST: tuple[str, ...] = (
 _TROPHY_FROG_IDS: frozenset[str] = frozenset(f["id"] for f in _LOTUS_FROGS_028)
 _CI_FISH_IDS: frozenset[str] = frozenset(f["id"] for f in _CI_TROPHY_FISH_028)
 _CI_SQUASHED_TO_ID: dict[str, str] = {
-    fid.replace("_", "").lower(): fid for fid in _CI_FISH_IDS
+    **{fid.replace("_", "").lower(): fid for fid in _CI_FISH_IDS},
+    "obfuscated1": "obfuscated_fish_1",
+    "obfuscated2": "obfuscated_fish_2",
+    "obfuscated3": "obfuscated_fish_3",
 }
 
 
@@ -964,13 +967,15 @@ def _parse_lotus_frogs_from_detail(
             ),
         }
 
+    local_total_frogs = sum(info["local_total"] for info in by_id.values())
+
     return {
         "total_species": len(catalog_frogs),
         "unlocked_species": unlocked_species,
         "gold_or_better_species": gold_or_better,
         "diamond_species": diamond_species,
         "api_total_frogs_fished": api_frogs_fished_total,
-        "local_total_frogs": _safe_nonneg_int(sbapi_frogs.get("total_caught") if isinstance(sbapi_frogs, dict) else 0, 0),
+        "local_total_frogs": local_total_frogs,
         "local_mod_present": bool(local_frogs_map),
         "by_id": by_id,
     }

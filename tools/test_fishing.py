@@ -263,8 +263,12 @@ class TestFishingCatalogAndParsing(unittest.TestCase):
         # Local skyblockapi enrichment merged strictly into frogs
         self.assertEqual(frogs["by_id"]["COMMON_FROG"]["local_total"], 19)
         self.assertEqual(frogs["by_id"]["WETLANDS_FROG"]["local_total"], 3)
+        self.assertEqual(frogs["local_total_frogs"], 22)
         self.assertEqual(frogs["by_id"]["WETLANDS_FROG"]["local_highest_tier"], "bronze")
         self.assertEqual(frogs["unlocked_species"], 3)  # API completed_tasks unlocks
+        self.assertEqual(sb_fishing._CI_SQUASHED_TO_ID["obfuscated1"], "obfuscated_fish_1")
+        self.assertEqual(sb_fishing._CI_SQUASHED_TO_ID["obfuscated2"], "obfuscated_fish_2")
+        self.assertEqual(sb_fishing._CI_SQUASHED_TO_ID["obfuscated3"], "obfuscated_fish_3")
 
         # Feesh & SkyHanni local mod references preserved
         self.assertEqual(insp["local_mods"]["feesh"]["crimsonIsle"]["lordJawbus"]["catchesSinceLast"], 44)

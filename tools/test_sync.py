@@ -2954,6 +2954,17 @@ class TestSyncDiff(unittest.TestCase):
         self.assertNotIn("glacite_fossils_donated", res_bad["changes"])
         self.assertNotIn("glacite_corpses_total", res_bad["changes"])
 
+        # Nested lists-of-lists NaN/Inf sanitized recursively
+        san = sb_sync._sanitize_dict({"nested": [[float("nan"), {"x": float("inf")}]]})
+        self.assertEqual(san, {"nested": [[0.0, {"x": 0.0}]]})
+
+        # trophy_fish.total_caught None falls back to crimson.trophy_fish_total
+        prev_tf_none = json.loads(json.dumps(prev))
+        prev_tf_none["fishing"] = {"trophy_fish": {"total_caught": None}}
+        prev_tf_none["crimson"]["trophy_fish_total"] = 40
+        res_tf = sb_sync.compute_sync_diff(prev_tf_none, nxt)
+        self.assertEqual(res_tf["changes"]["trophy_fish_total"]["delta"], 15)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

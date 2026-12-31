@@ -1519,7 +1519,12 @@ def _collect_local_slayer_meters(d: dict | None) -> dict[str, dict]:
                 meter_xp = cur_m
         if meter_xp is None:
             continue
-        goal_needed = _safe_int(sh_entry.get("goalNeeded"), -1) if isinstance(sh_entry, dict) else -1
+        raw_goal_needed = sh_entry.get("goalNeeded") if isinstance(sh_entry, dict) else None
+        goal_needed = (
+            _safe_int(raw_goal_needed, -1)
+            if raw_goal_needed is not None and not isinstance(raw_goal_needed, bool)
+            else -1
+        )
         item_goal = str(sh_entry.get("itemGoal") or "").strip() if isinstance(sh_entry, dict) else ""
         out[sname] = {
             "meter_xp": meter_xp,
@@ -1712,7 +1717,7 @@ def inspect_section_json(
     if section == "foraging":
         _, _, _, instance_dir = _load_config()
         insp = sb_foraging.build_foraging_inspect(d, instance_dir=instance_dir)
-        return {"section": "foraging", "foraging": d.get("foraging") or {}, "hotf": d.get("hotf") or {}, **insp}
+        return {"section": "foraging", "foraging": d.get("foraging") or {}, **insp}
     if section == "safari":
         _, _, _, instance_dir = _load_config()
         insp = sb_foraging.build_safari_inspect(d, instance_dir=instance_dir)

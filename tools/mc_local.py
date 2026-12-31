@@ -812,7 +812,14 @@ def resolve_modpack_repo_file(instance_dir: Path | None, *rel_candidates: str) -
             continue
         norm_rel = raw_rel.replace("\\", "/")
         rel_path = Path(norm_rel)
-        if rel_path.is_absolute() or ".." in rel_path.parts or ".." in norm_rel.split("/"):
+        if (
+            rel_path.is_absolute()
+            or rel_path.drive
+            or rel_path.anchor
+            or (len(norm_rel) >= 2 and norm_rel[1] == ":" and norm_rel[0].isalpha())
+            or ".." in rel_path.parts
+            or ".." in norm_rel.split("/")
+        ):
             continue
         for root in roots:
             if not root.is_dir():

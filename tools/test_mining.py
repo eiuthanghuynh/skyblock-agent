@@ -17,6 +17,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import nbt_parser  # noqa: E402
 import sb_inspect  # noqa: E402
 import sb_mining  # noqa: E402
 import sb_opt  # noqa: E402
@@ -530,6 +531,52 @@ class TestMining(unittest.TestCase):
                 rc_norm = sb_opt.main(["mining-gear", "--format", "json"])
             self.assertEqual(rc_norm, 0)
             self.assertFalse(json.loads(buf_mg_norm.getvalue())["ironman"])
+
+    def test_cotm_powder_types_and_lv7_cost_schedule(self):
+        cat = sb_mining.load_mining_catalog(None)
+        cotm = cat["hotm_perks"]["core_of_the_mountain"]
+        self.assertEqual(sb_mining._next_perk_powder_cost(cotm, 3, hotm_tier=10), ("GEMSTONE", 200_000))
+        self.assertEqual(sb_mining._next_perk_powder_cost(cotm, 6, hotm_tier=10), ("GEMSTONE", 500_000))
+        self.assertEqual(sb_mining._next_perk_powder_cost(cotm, 7, hotm_tier=10), ("GLACITE", 750_000))
+
+    def test_divan_unlocked_slots_and_gem_metadata_dedup(self):
+        # 1. nbt_parser preserves gems.unlocked_slots as uppercase list without altering item["gems"]
+        parsed = nbt_parser.extract_item_info(
+            {
+                "Count": 1,
+                "tag": {
+                    "display": {"Name": "Helmet of Divan"},
+                    "ExtraAttributes": {
+                        "id": "DIVAN_HELMET",
+                        "gems": {
+                            "unlocked_slots": ["jade_0", "jade_1", "amber_0", "amber_1", "topaz_0"],
+                            "JADE_0": "PERFECT",
+                            "JADE_0_gem": "JADE",
+                        },
+                    },
+                },
+            }
+        )
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["gems"], {"JADE_0": "PERFECT", "JADE_0_gem": "JADE"})
+        self.assertEqual(parsed["gem_unlocked_slots"], ["JADE_0", "JADE_1", "AMBER_0", "AMBER_1", "TOPAZ_0"])
+
+        # 2. Unlocked-but-empty Divan chambers MUST NOT be flagged as missing GEMSTONE_CHAMBER
+        detail = _make_glacite_detail(mode="normal")
+        detail["gear"]["armor"] = [
+            parsed,
+            {
+                "id": "DIVAN_CHESTPLATE",
+                "name": "Chestplate of Divan",
+                # Absent gem_unlocked_slots fallback must exclude *_gem metadata from double-counting
+                "gems": {"JADE_0": "PERFECT", "JADE_0_gem": "JADE", "AMBER_0": "FLAWLESS", "AMBER_0_gem": "AMBER"},
+            },
+        ]
+        res = sb_mining.compute_mining_gear_plan(detail, _make_mining_prices(), ironman=False)
+        chambers = [g for g in res["gem_recommendations"] if g["id"] == "GEMSTONE_CHAMBER"]
+        targets = {g["target"]: g["qty"] for g in chambers}
+        self.assertNotIn("DIVAN_HELMET", targets)
+        self.assertEqual(targets.get("DIVAN_CHESTPLATE"), 3)
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ from copy import deepcopy
 import json
 import math
 from pathlib import Path
+import re
 import sys
 from typing import Any
 
@@ -585,9 +586,12 @@ def _extract_whisper_bucket(
     total = max(total, avail + spent)
 
     if total == 0 and isinstance(sbapi_whispers, dict) and sbapi_whispers:
-        sb_tot = _safe_nonneg_int((sbapi_whispers.get("total") or {}).get(short_key), 0)
-        sb_spent = _safe_nonneg_int((sbapi_whispers.get("spent") or {}).get(short_key), 0)
-        sb_avail = _safe_nonneg_int((sbapi_whispers.get("available") or {}).get(short_key), 0)
+        tot_map = sbapi_whispers.get("total")
+        spent_map = sbapi_whispers.get("spent")
+        avail_map = sbapi_whispers.get("available")
+        sb_tot = _safe_nonneg_int(tot_map.get(short_key), 0) if isinstance(tot_map, dict) else 0
+        sb_spent = _safe_nonneg_int(spent_map.get(short_key), 0) if isinstance(spent_map, dict) else 0
+        sb_avail = _safe_nonneg_int(avail_map.get(short_key), 0) if isinstance(avail_map, dict) else 0
         if sb_tot > 0 or sb_avail > 0 or sb_spent > 0:
             total = max(sb_tot, sb_avail + sb_spent)
             spent = sb_spent
@@ -595,11 +599,35 @@ def _extract_whisper_bucket(
     return {"available": avail, "spent": spent, "total": total}
 
 
+def _norm_hotf_key(raw: object) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(raw or "").strip().lower())
+
+
 def _collect_hotf_nodes_and_toggles(
-    hotf: dict[str, Any], sbapi_hotf: dict[str, Any]
+    hotf: dict[str, Any],
+    sbapi_hotf: dict[str, Any],
+    catalog_perks: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[dict[str, int], dict[str, bool]]:
+    perks_src = catalog_perks if isinstance(catalog_perks, dict) else {p["id"]: p for p in _DEFAULT_HOTF_PERKS}
+    alias_to_id: dict[str, str] = {}
+    for pid, pdata in perks_src.items():
+        alias_to_id[_norm_hotf_key(pid)] = pid
+        if isinstance(pdata, dict) and pdata.get("name"):
+            alias_to_id[_norm_hotf_key(pdata["name"])] = pid
+
     raw_nodes = hotf.get("nodes") if isinstance(hotf.get("nodes"), dict) else {}
-    nodes = {str(k): _safe_nonneg_int(v, 0) for k, v in raw_nodes.items() if _safe_nonneg_int(v, 0) > 0}
+    nodes: dict[str, int] = {}
+    for k, v in raw_nodes.items():
+        lvl = _safe_nonneg_int(v, 0)
+        if lvl <= 0:
+            continue
+        k_str = str(k).strip()
+        if k_str.startswith(("toggle_", "tier_", "spacer")) or k_str in ("enabled",):
+            continue
+        canon = alias_to_id.get(_norm_hotf_key(k_str))
+        if canon:
+            nodes[canon] = max(nodes.get(canon, 0), lvl)
+
     raw_toggles = hotf.get("toggles") if isinstance(hotf.get("toggles"), dict) else {}
     toggles = {str(k): bool(v) for k, v in raw_toggles.items() if isinstance(v, bool)}
 
@@ -610,11 +638,14 @@ def _collect_hotf_nodes_and_toggles(
             key = str(pid).strip()
             if not key:
                 continue
+            canon = alias_to_id.get(_norm_hotf_key(key))
+            if not canon:
+                continue
             lvl = _safe_nonneg_int(pinfo.get("level"), 0)
-            if key not in nodes and lvl > 0:
-                nodes[key] = lvl
-            if key not in toggles and f"toggle_{key}" not in toggles and pinfo.get("disabled"):
-                toggles[key] = False
+            if pinfo.get("unlocked") is not False and lvl > 0:
+                nodes[canon] = max(nodes.get(canon, 0), lvl)
+            if canon not in toggles and f"toggle_{canon}" not in toggles and pinfo.get("disabled"):
+                toggles[canon] = False
     return nodes, toggles
 
 
@@ -735,11 +766,15 @@ def _next_perk_whisper_cost(
     style = str(perk.get("cost_style") or "math")
     if pid == "center_of_the_forest":
         whisper = "NONE" if cur_level == 0 else ("FOREST" if cur_level < 3 else "DESERT")
-        arg_lvl = cur_level if style == "sexp" else cur_level + 1
+        arg_lvl = cur_level
     else:
+        if cur_level == 0:
+            # Unlocking Lv 1 uses 1 Token of the Forest (0 Whispers)
+            return ("NONE", 0)
         tier_val = _safe_nonneg_int(perk.get("tier"), 1)
         whisper = "FOREST" if tier_val <= 3 else "DESERT"
-        arg_lvl = cur_level if style == "sexp" else cur_level + 1
+        # meowdding hotf.json uses 1-based cur_level (e.g. floor((level + 1)^3) -> Lv 1->2 = 8)
+        arg_lvl = cur_level
 
     val = sb_mining.eval_sexp_formula(formula, arg_lvl, hotm=hotf_tier)
     return (whisper, max(0, int(math.floor(val))))
@@ -767,7 +802,7 @@ def build_foraging_inspect(
     hotf_xp = _safe_nonneg_float(hotf.get("xp"), 0.0)
     forest_whispers = _extract_whisper_bucket(hotf, "forest_whispers", sup["sbapi_whispers"], "forest")
     desert_whispers = _extract_whisper_bucket(hotf, "desert_whispers", sup["sbapi_whispers"], "desert")
-    nodes, toggles = _collect_hotf_nodes_and_toggles(hotf, sup["sbapi_hotf"])
+    nodes, toggles = _collect_hotf_nodes_and_toggles(hotf, sup["sbapi_hotf"], catalog["hotf_perks"])
 
     cotf_level = min(5, _safe_nonneg_int(nodes.get("center_of_the_forest"), 0))
     extra_cap = min(7, _safe_nonneg_int(foraging.get("extra_level_cap"), 0))
@@ -1271,7 +1306,7 @@ def compute_hotf_plan(
         "FOREST": _extract_whisper_bucket(hotf, "forest_whispers", sup["sbapi_whispers"], "forest"),
         "DESERT": _extract_whisper_bucket(hotf, "desert_whispers", sup["sbapi_whispers"], "desert"),
     }
-    nodes, toggles = _collect_hotf_nodes_and_toggles(hotf, sup["sbapi_hotf"])
+    nodes, toggles = _collect_hotf_nodes_and_toggles(hotf, sup["sbapi_hotf"], catalog["hotf_perks"])
 
     perks = catalog["hotf_perks"]
     recs: list[dict[str, Any]] = []

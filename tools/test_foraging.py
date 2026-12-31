@@ -478,6 +478,76 @@ class TestForaging(unittest.TestCase):
             self.assertEqual(rc_none, 0)
             self.assertTrue(json.loads(buf_none.getvalue())["early_profile"])
 
+    def test_v050_final_fix_wave_perks_dedup_whisper_guard_and_meowdding_cost(self):
+        # 1. Live smoke Perks 43/36 regression: sbapi display names + non-perk keys must not double-count
+        inst = self.root / "inst_hotf_dedup"
+        uuid = "0" * 32
+        _write_json(
+            inst / "config" / "skyblockapi" / "hotf.json",
+            {
+                "@skyblockapi:data": {
+                    uuid: {
+                        "Banana": {
+                            "currentLoadoutName": "Main",
+                            "loadouts": [
+                                {
+                                    "name": "Main",
+                                    "index": 0,
+                                    "perks": {
+                                        "Sweep": {"level": 26, "unlocked": True, "disabled": False},
+                                        "Foraging Fortune": {"level": 11, "unlocked": True, "disabled": False},
+                                        "Hunter's Luck": {"level": 13, "unlocked": True, "disabled": False},
+                                        "Galatea's Might": {"level": 1, "unlocked": True, "disabled": False},
+                                        "Iron Lungs": {"level": 1, "unlocked": True, "disabled": False},
+                                        "Two-for-one": {"level": 1, "unlocked": True, "disabled": False},
+                                        "Center of the Forest": {"level": 2, "unlocked": True, "disabled": False},
+                                        "Beekeeper": {"level": 1, "unlocked": False, "disabled": False},
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                }
+            },
+        )
+        # Non-dict total/spent/available in whisper.json must not crash
+        _write_json(
+            inst / "config" / "skyblockapi" / "whisper.json",
+            {
+                "@skyblockapi:data": {
+                    uuid: {
+                        "Banana": {
+                            "total": "corrupt",
+                            "spent": [],
+                            "available": None,
+                        }
+                    }
+                }
+            },
+        )
+        detail = _make_foraging_detail()
+        detail["hotf"]["forest_whispers"] = {}
+        detail["hotf"]["nodes"].update({"enabled": 1, "tier_1": 1, "toggle_sweep": 1, "iron_lungs": 1})
+        insp = sb_foraging.build_foraging_inspect(detail, instance_dir=inst)
+        self.assertLessEqual(insp["hotf"]["unlocked_perks_count"], 36)
+        self.assertEqual(insp["hotf"]["unlocked_perks_count"], 11)
+        self.assertNotIn("Sweep", insp["hotf"]["nodes"])
+        self.assertNotIn("enabled", insp["hotf"]["nodes"])
+        self.assertIn("two_for_one", insp["hotf"]["nodes"])
+
+        # 2. inspect_section_json("foraging") exposes enriched hotf without redundant raw overwrite
+        sec = sb_inspect.inspect_section_json("foraging", detail)
+        self.assertIn("unlocked_perks_count", sec["hotf"])
+
+        # 3. meowdding hotf.json uses cur_level (1-based current level): Sweep 1->2 = 8, Timber 1->2 = 32768
+        cat = sb_foraging.load_foraging_catalog(None)
+        sweep = cat["hotf_perks"]["sweep"]
+        timber = cat["hotf_perks"]["timber"]
+        self.assertEqual(sb_foraging._next_perk_whisper_cost(sweep, 0, hotf_tier=8), ("NONE", 0))
+        self.assertEqual(sb_foraging._next_perk_whisper_cost(sweep, 1, hotf_tier=8), ("FOREST", 8))
+        self.assertEqual(sb_foraging._next_perk_whisper_cost(sweep, 49, hotf_tier=8), ("FOREST", 125_000))
+        self.assertEqual(sb_foraging._next_perk_whisper_cost(timber, 1, hotf_tier=8), ("DESERT", 32_768))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

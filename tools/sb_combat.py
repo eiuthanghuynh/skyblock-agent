@@ -315,7 +315,7 @@ _COMBAT_PET_IDS: frozenset[str] = frozenset({
     "ENDER_DRAGON", "GOLDEN_DRAGON", "BLAZE", "WISP", "JELLYFISH",
     "SHEEP", "BLACK_CAT", "GRIFFIN", "HOUND", "WOLF", "PHOENIX",
     "SPIRIT", "GOLEM", "MEGALODON", "SPIDER", "TARANTULA", "ENDERMAN",
-    "SKELETON", "ZOMBIE", "GHOUL", "GUARDIAN", "MAGMA_CUBE", "PHOENIX",
+    "SKELETON", "ZOMBIE", "GHOUL", "GUARDIAN", "MAGMA_CUBE",
 })
 _KEY_ARMOR_ENCHANTS: frozenset[str] = frozenset({"growth", "protection"})
 _KEY_WEAPON_ENCHANTS: frozenset[str] = frozenset({
@@ -757,7 +757,14 @@ def evaluate_readiness(
             _add_hard(code, f"{binfo['display']} Slayer Lv {s_lvl} < required Lv {s_req}")
         if prev_t:
             prev_kills = _safe_nonneg_int(
-                kills_map.get(f"tier_{prev_t}", kills_map.get(str(prev_t))), 0
+                kills_map.get(
+                    f"T{prev_t}",
+                    kills_map.get(
+                        f"t{prev_t}",
+                        kills_map.get(f"tier_{prev_t}", kills_map.get(str(prev_t))),
+                    ),
+                ),
+                0,
             )
             if prev_kills <= 0:
                 code = "sven_t4_clear" if boss_key == "wolf" and tier == 5 else "prev_tier_clear"
@@ -941,7 +948,15 @@ def build_crimson_inspect(
     pearls_collected = _safe_nonneg_int(raw_mat.get("pearls_collected"), 0)
     pearl_sell, pearl_src = _safe_sell_value(prices, "HEAVY_PEARL", ironman=ironman)
     daily_bz_profit = (pearl_sell * HEAVY_PEARL_DAILY_LIMIT) if (not ironman and pearl_sell is not None) else None
-    matriarch_reminder = HEAVY_PEARL_IRONMAN_REMINDER if ironman else HEAVY_PEARL_NORMAL_REMINDER
+    if ironman:
+        matriarch_reminder = HEAVY_PEARL_IRONMAN_REMINDER
+    elif daily_bz_profit is not None:
+        matriarch_reminder = (
+            f"{sb_prices.fmt_coins(daily_bz_profit)}/day via Bazaar "
+            "(3 Heavy Pearls/24h + Perfume reset)"
+        )
+    else:
+        matriarch_reminder = HEAVY_PEARL_NORMAL_REMINDER
 
     # Dojo 7-test breakdown & weakest-link gap to 7,000 Black Belt
     raw_dojo_tests = crm.get("dojo_tests") if isinstance(crm.get("dojo_tests"), dict) else {}
@@ -1259,7 +1274,10 @@ def compute_dungeon_plan(
             r["item_id"],
         )
     )
-    best_ev = rows[0] if rows else None
+    best_ev = next(
+        (r for r in rows if not r.get("redemption_disabled_028")),
+        rows[0] if rows else None,
+    )
 
     target_row: dict[str, Any] | None = None
     target_query = str(target or api_selected or "").strip()
@@ -1316,16 +1334,16 @@ def format_dungeon_plan(res: dict[str, Any]) -> str:
 
     tgt = res.get("target_row")
     if tgt:
-        ev_str = f" | EV/S+: {sb_prices.fmt_coins(tgt['ev_per_s_plus_run'])}" if tgt.get("ev_per_s_plus_run") is not None else ""
+        ev_str = f" | Gross EV/S+: {sb_prices.fmt_coins(tgt['ev_per_s_plus_run'])}" if tgt.get("ev_per_s_plus_run") is not None else ""
         lines.append(
             f"Target Drop: {tgt['item_id']} ({tgt['progress_pct']}% | {tgt['remaining_xp']:,} XP left -> "
             f"{tgt['runs_s_plus']} S+ / {tgt['runs_s']} S runs{ev_str})"
         )
 
-    lines.append(f"RNG Meter EV Table ({len(res.get('rows') or [])}/{res.get('total_rows', 0)} shown):")
+    lines.append(f"RNG Meter Gross Drop EV Table (chest cost not subtracted; {len(res.get('rows') or [])}/{res.get('total_rows', 0)} shown):")
     for idx, r in enumerate(res.get("rows") or [], start=1):
         val_part = (
-            f" | Sell {sb_prices.fmt_coins(r['sell_value'])} | EV/S+ {sb_prices.fmt_coins(r['ev_per_s_plus_run'])}"
+            f" | Sell {sb_prices.fmt_coins(r['sell_value'])} | Gross EV/S+ {sb_prices.fmt_coins(r['ev_per_s_plus_run'])}"
             if r.get("sell_value") is not None
             else " | Ironman (coins N/A)"
         )
@@ -1378,7 +1396,7 @@ def _parse_aatrox_modifiers(mayor_info: dict | None, aatrox_xp_mult: float) -> d
                 perk_names.append(pname)
             if "slayer xp" in combo or "more slayer" in combo:
                 xp_mult = max(xp_mult, aatrox_xp_mult)
-            if "slashed pricing" in combo or "half price" in combo or "cost" in combo:
+            if "slashed pricing" in combo or "half price" in combo or "slayer quest cost" in combo:
                 cost_mult = min(cost_mult, 0.5)
         if not raw_perks:
             xp_mult = aatrox_xp_mult
@@ -1540,7 +1558,10 @@ def compute_slayer_plan(
             r["item_id"],
         )
     )
-    best_ev = rows[0] if rows else None
+    best_ev = next(
+        (r for r in rows if not r.get("redemption_disabled_028")),
+        rows[0] if rows else None,
+    )
 
     target_row: dict[str, Any] | None = None
     target_query = str(target or (sh_item_goal if sh_item_goal and sh_item_goal != "?" else "")).strip()

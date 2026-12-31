@@ -725,6 +725,22 @@ class TestCheapestSbxp(unittest.TestCase):
         out = sb_sbxp.format_cheapest_sbxp(res_im)
         self.assertIn("Trophy", out)
 
+        # Trophy Frog-only caller (leveling without fishing dict) + buy_mode fallback preserved
+        frog_only_detail = {
+            "misc": {"fairy_souls": 295},
+            "leveling": {"completed_tasks": ["TROPHY_COMMON_FROG_BRONZE"]},
+            "garden": {"enabled": True, "level": 5, "brass": 10_000, "composter": {"upgrades": {}}},
+        }
+        frog_prices = sb_prices.MarketPrices(
+            bazaar={"ENCHANTED_WHEAT": {"quick_status": {"buyPrice": 500.0, "sellPrice": 450.0}}}
+        )
+        res_frog_only = sb_sbxp.compute_cheapest_sbxp(detail=frog_only_detail, prices=frog_prices, buy_mode="order", top=0)
+        self.assertEqual(res_frog_only["buy_mode"], "order")
+        self.assertEqual(res_frog_only["free_summary"]["trophy_fishing_summary"]["frogs_earned_xp"], 3)
+        comp_rows = [c for c in res_frog_only["coin_opportunities"] if c["system"] == "composter"]
+        self.assertTrue(comp_rows)
+        self.assertIn("non-buyable", comp_rows[0]["notes"][0].lower())
+
 
 if __name__ == "__main__":
     unittest.main()

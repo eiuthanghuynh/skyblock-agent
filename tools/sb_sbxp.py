@@ -887,7 +887,7 @@ def _extract_composter_opps(
                     "effective_sb_xp": xp,
                     "raw_sb_xp": xp,
                     "coins_per_sb_xp": total_cost / xp,
-                    "notes": [f"[{brass:,} Brass]"],
+                    "notes": [f"[{brass:,} Brass (non-buyable, time-gated)]"],
                     "meta": {
                         "track": track,
                         "from_level": to_level - 1,
@@ -1264,7 +1264,10 @@ def compute_cheapest_sbxp(
         )
     if garden_res is None and isinstance(safe_detail.get("garden"), dict):
         garden_res = sb_garden.build_garden_inspect(safe_detail, instance_dir=instance_dir)
-    if fishing_res is None and isinstance(safe_detail.get("fishing"), dict):
+    if fishing_res is None and (
+        isinstance(safe_detail.get("fishing"), dict)
+        or isinstance(safe_detail.get("leveling"), dict)
+    ):
         fishing_res = sb_fishing.build_fishing_inspect(safe_detail, instance_dir=instance_dir)
 
     owned_pool = _collect_owned_item_counts(safe_detail, island_chests=island_chests)
@@ -1388,14 +1391,16 @@ def compute_cheapest_sbxp(
                     if src:
                         stale_set.add(str(src))
 
+    caller_buy_mode = buy_mode
     if ironman:
         buy_mode = "ironman"
     else:
-        buy_mode = None
+        resolved_buy_mode = None
         for res_obj in (missing_mp_res, minions_res, attributes_res, essence_res):
             if isinstance(res_obj, dict) and res_obj.get("buy_mode"):
-                buy_mode = str(res_obj["buy_mode"])
+                resolved_buy_mode = str(res_obj["buy_mode"])
                 break
+        buy_mode = resolved_buy_mode or caller_buy_mode
 
     include_locked = bool(
         (isinstance(missing_mp_res, dict) and missing_mp_res.get("include_locked"))

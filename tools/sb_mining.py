@@ -150,7 +150,7 @@ _DEFAULT_HOTM_PERKS: tuple[dict[str, Any], ...] = (
     {"id": "front_loaded", "name": "Front Loaded", "tier": 4, "x": 6, "max_level": 1, "powder": "NONE", "cost_formula": "0", "cost_style": "math", "type": "UNLEVELABLE"},
     # Tier 5 (y=5)
     {"id": "daily_grind", "name": "Daily Grind", "tier": 5, "x": 1, "max_level": 1, "powder": "NONE", "cost_formula": "0", "cost_style": "math", "type": "UNLEVELABLE"},
-    {"id": "core_of_the_mountain", "name": "Core of the Mountain", "tier": 5, "x": 3, "max_level": 10, "powder": "VARIES", "cost_formula": "(list.at (list.new 0 50000 100000 200000 300000 400000 600000 750000 1000000 1250000 0) level)", "cost_style": "sexp", "type": "CORE"},
+    {"id": "core_of_the_mountain", "name": "Core of the Mountain", "tier": 5, "x": 3, "max_level": 10, "powder": "VARIES", "cost_formula": "(list.at (list.new 0 50000 100000 200000 300000 400000 500000 750000 1000000 1250000 0) level)", "cost_style": "sexp", "type": "CORE"},
     {"id": "daily_powder", "name": "Daily Powder", "tier": 5, "x": 5, "max_level": 1, "powder": "NONE", "cost_formula": "0", "cost_style": "math", "type": "UNLEVELABLE"},
     # Tier 6 (y=4)
     {"id": "anomalous_desire", "name": "Anomalous Desire", "tier": 6, "x": 0, "max_level": 1, "powder": "NONE", "cost_formula": "0", "cost_style": "math", "type": "ABILITY"},
@@ -921,12 +921,14 @@ def load_mining_catalog(instance_dir: Path | None = None) -> dict[str, Any]:
                     existing["cost_formula"] = "0"
                     existing["cost_style"] = "math"
                 else:
-                    if raw_powder in ("MITHRIL", "GEMSTONE", "GLACITE"):
-                        existing["powder"] = raw_powder
-                    elif perk_id == "core_of_the_mountain":
+                    if perk_id == "core_of_the_mountain":
                         existing["powder"] = "VARIES"
-                    existing["cost_formula"] = raw_cost
-                    existing["cost_style"] = "sexp"
+                        # Keep corrected embedded Lv 6->7 (500k) cost_formula
+                    else:
+                        if raw_powder in ("MITHRIL", "GEMSTONE", "GLACITE"):
+                            existing["powder"] = raw_powder
+                        existing["cost_formula"] = raw_cost
+                        existing["cost_style"] = "sexp"
                 perks[perk_id] = existing
 
     hm_path = mc_local.resolve_modpack_repo_file(
@@ -1345,7 +1347,7 @@ def _next_perk_powder_cost(
 
     style = str(perk.get("cost_style") or "math")
     if pid == "core_of_the_mountain":
-        powder = "MITHRIL" if cur_level < 4 else ("GEMSTONE" if cur_level < 8 else "GLACITE")
+        powder = "MITHRIL" if cur_level < 3 else ("GEMSTONE" if cur_level < 7 else "GLACITE")
         arg_lvl = cur_level if style == "sexp" else cur_level + 1
     else:
         powder = str(perk.get("powder") or "NONE")
@@ -1595,15 +1597,21 @@ def compute_mining_gear_plan(
             if pid in by_id:
                 it, loc = by_id[pid]
                 raw_gems = it.get("gems") if isinstance(it.get("gems"), dict) else {}
-                owned_armor.append(
-                    {
-                        "id": pid,
-                        "set_id": aset["id"],
-                        "tier": aset["tier"],
-                        "location": loc,
-                        "gems": dict(raw_gems),
-                    }
-                )
+                arm_entry: dict[str, Any] = {
+                    "id": pid,
+                    "set_id": aset["id"],
+                    "tier": aset["tier"],
+                    "location": loc,
+                    "gems": dict(raw_gems),
+                }
+                raw_unlocked = it.get("gem_unlocked_slots")
+                if isinstance(raw_unlocked, list):
+                    arm_entry["gem_unlocked_slots"] = [
+                        str(s).strip().upper()
+                        for s in raw_unlocked
+                        if isinstance(s, str) and s.strip()
+                    ]
+                owned_armor.append(arm_entry)
                 highest_armor_tier = max(highest_armor_tier, aset["tier"])
 
     # Drill part upgrades relative to owned drill parts (or all top-tier parts if no drill)
@@ -1683,8 +1691,23 @@ def compute_mining_gear_plan(
     for arm in owned_armor:
         if arm["set_id"] == "DIVAN":
             gems = arm["gems"]
-            filled_slots = sum(1 for k in gems if str(k).upper().startswith(("JADE", "AMBER", "TOPAZ")))
-            missing_chambers = max(0, 5 - filled_slots)
+            raw_unlocked = arm.get("gem_unlocked_slots")
+            if isinstance(raw_unlocked, list):
+                unlocked_slots = {
+                    str(s).strip().upper()
+                    for s in raw_unlocked
+                    if isinstance(s, str) and s.strip()
+                }
+                unlocked_count = len(unlocked_slots)
+            else:
+                slot_keys = {
+                    str(k).strip().upper()
+                    for k in gems
+                    if str(k).strip().upper().startswith(("JADE", "AMBER", "TOPAZ"))
+                    and not str(k).strip().upper().endswith("_GEM")
+                }
+                unlocked_count = len(slot_keys)
+            missing_chambers = max(0, 5 - unlocked_count)
             if missing_chambers > 0:
                 gem_recommendations.append(
                     {
