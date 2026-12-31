@@ -805,8 +805,10 @@ def _compute_missing_mp_ironman(
     include_locked: bool,
     stale_sources: list[str],
 ) -> dict:
-    owned_pool = sb_ironman.build_owned_pool(detail, island_chests=island_chests)
-    recipes_index = sb_ironman._index_catalog_recipes(catalog)
+    owned_pool = sb_ironman.build_owned_pool(
+        detail, island_chests=island_chests, include_talisman_bag=True
+    )
+    recipes_index = sb_ironman.index_catalog_recipes(catalog)
     craftable_all: list[dict] = []
     non_craftable_all: list[dict] = []
     locked_all: list[dict] = []
@@ -846,7 +848,11 @@ def _compute_missing_mp_ironman(
         norm_id = item_id.strip().upper()
         if norm_id in recipes_index:
             flat = sb_ironman.flatten_recipe_to_raw_materials(
-                norm_id, catalog, owned_pool=owned_pool
+                norm_id,
+                catalog,
+                owned_pool=owned_pool,
+                recipes_index=recipes_index,
+                pool_is_normalized=True,
             )
             craft_req_err: str | None = None
             rec = crafting_map.get(item_id)
@@ -868,7 +874,7 @@ def _compute_missing_mp_ironman(
                     "upgrade_from": upgrade_from,
                     "raw_materials": flat["raw_materials"],
                     "missing_materials": flat["missing_materials"],
-                    "npc_coins": flat["npc_coins"],
+                    "npc_coins": flat["missing_npc_coins"],
                     "ready_to_craft": flat["ready_to_craft"],
                     "total_missing_count": flat["total_missing_count"],
                     "craft_req_err": craft_req_err,
@@ -1959,6 +1965,7 @@ def compute_cheapest_minions(
         "grouped_chains": grouped_chains,
         "total_candidates": len(ranked),
         "buy_mode": buy_mode,
+        "top": top,
         "catalog_empty": catalog_empty,
         "diagnostic": diagnostic,
         "stale_sources": list(prices.stale_sources),
@@ -1979,6 +1986,7 @@ def _compute_cheapest_minions_ironman(
     top: int | None,
     island_chests: list[dict] | None,
 ) -> dict:
+    recipes_index = sb_ironman.index_catalog_recipes(catalog)
     chains: list[list[dict]] = []
     for cat_key in sorted(minions_catalog):
         if cat_key in LEGACY_GENERATOR_TYPES:
@@ -2004,7 +2012,9 @@ def _compute_cheapest_minions_ironman(
             inputs = list(entry.get("inputs") or [])
             if not inputs:
                 break
-            static_flat = sb_ironman.flatten_inputs_to_raw_materials(inputs, catalog)
+            static_flat = sb_ironman.flatten_inputs_to_raw_materials(
+                inputs, catalog, recipes_index=recipes_index
+            )
             raw_mats = static_flat["raw_materials"]
             raw_total = sum(raw_mats.values())
             chain.append(
@@ -2047,11 +2057,17 @@ def _compute_cheapest_minions_ironman(
                 continue
             step = chain[pos]
             eval_flat = sb_ironman.flatten_inputs_to_raw_materials(
-                step["inputs"], catalog, owned_pool=working_pool, mutate_pool=False
+                step["inputs"],
+                catalog,
+                owned_pool=working_pool,
+                mutate_pool=False,
+                recipes_index=recipes_index,
+                compute_raw=False,
+                pool_is_normalized=True,
             )
             key = (
                 eval_flat["total_missing_count"],
-                step["npc_coins"],
+                eval_flat["missing_npc_coins"],
                 step["raw_total_count"],
                 step["minion_type"],
                 step["tier"],
@@ -2065,10 +2081,17 @@ def _compute_cheapest_minions_ironman(
         chosen = chains[best_idx][positions[best_idx]]
         positions[best_idx] += 1
         consumed = sb_ironman.flatten_inputs_to_raw_materials(
-            chosen["inputs"], catalog, owned_pool=working_pool, mutate_pool=True
+            chosen["inputs"],
+            catalog,
+            owned_pool=working_pool,
+            mutate_pool=True,
+            recipes_index=recipes_index,
+            compute_raw=False,
+            pool_is_normalized=True,
         )
         chosen["missing_materials"] = consumed["missing_materials"]
         chosen["missing_raw_count"] = consumed["total_missing_count"]
+        chosen["npc_coins"] = consumed["missing_npc_coins"]
         chosen["owned_used"] = consumed["owned_used"]
         chosen["ready_to_craft"] = consumed["ready_to_craft"]
         chosen["missing_inputs"] = list(consumed["missing_materials"].items())
@@ -2508,6 +2531,7 @@ def _compute_forge_ironman(
     island_chests: list[dict] | None,
 ) -> dict:
     owned_pool = sb_ironman.build_owned_pool(detail, island_chests=island_chests)
+    recipes_index = sb_ironman.index_catalog_recipes(catalog)
     recipes: list[dict] = []
 
     for rec in forge_catalog:
@@ -2526,7 +2550,11 @@ def _compute_forge_ironman(
 
         inputs = list(rec.get("inputs") or [])
         flat = sb_ironman.flatten_inputs_to_raw_materials(
-            inputs, catalog, owned_pool=owned_pool
+            inputs,
+            catalog,
+            owned_pool=owned_pool,
+            recipes_index=recipes_index,
+            pool_is_normalized=True,
         )
         output_id = str(rec.get("output_id") or "")
         count = int(rec.get("count") or 1)
@@ -2543,7 +2571,7 @@ def _compute_forge_ironman(
                 "inputs": inputs,
                 "raw_materials": flat["raw_materials"],
                 "missing_materials": flat["missing_materials"],
-                "npc_coins": flat["npc_coins"],
+                "npc_coins": flat["missing_npc_coins"],
                 "ready_to_craft": flat["ready_to_craft"],
                 "total_raw_count": sum(flat["raw_materials"].values()),
                 "total_missing_count": flat["total_missing_count"],

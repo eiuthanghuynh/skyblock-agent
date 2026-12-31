@@ -125,6 +125,21 @@ class TestBuildOwnedPool(unittest.TestCase):
         self.assertNotIn("COAL", pool)
         self.assertNotIn("NEG", pool)
 
+    def test_supports_qty_amount_and_optional_talisman_bag(self):
+        detail = {
+            "gear": {
+                "inventory": [{"id": "SCARF_STUDIES", "qty": 2}],
+                "ender_chest": [{"id": "REFINED_MITHRIL", "amount": 3}],
+                "talisman_bag": [{"id": "SCARF_STUDIES", "count": 1}],
+            }
+        }
+        pool_default = sb_ironman.build_owned_pool(detail)
+        self.assertEqual(pool_default["SCARF_STUDIES"], 2)
+        self.assertEqual(pool_default["REFINED_MITHRIL"], 3)
+
+        pool_with_bag = sb_ironman.build_owned_pool(detail, include_talisman_bag=True)
+        self.assertEqual(pool_with_bag["SCARF_STUDIES"], 3)
+
 
 class TestFlattenRecipeToRawMaterials(unittest.TestCase):
     def test_multilevel_craft_and_forge_with_npc_coins(self):
@@ -200,6 +215,43 @@ class TestFlattenRecipeToRawMaterials(unittest.TestCase):
         self.assertIn("WOOD", res["raw_materials"])
         self.assertIn("STONE", res["raw_materials"])
 
+    def test_uncraftable_item_not_deducted_at_depth_zero_and_preindex_fast_path(self):
+        catalog = {
+            "crafting": {
+                "ENCHANTED_MITHRIL": {"inputs": [("MITHRIL_ORE", 160)]},
+            },
+            "forge": [
+                {
+                    "output_id": "REFINED_MITHRIL",
+                    "count": 1,
+                    "duration": 3600,
+                    "inputs": [("ENCHANTED_MITHRIL", 10), ("SKYBLOCK_COIN", 5000)],
+                }
+            ],
+        }
+        # Uncraftable leaf item at depth 0 is NOT self-deducted
+        res_uncraft = sb_ironman.flatten_recipe_to_raw_materials(
+            "EVENT_DROP_RING", catalog, owned_pool={"EVENT_DROP_RING": 1}
+        )
+        self.assertFalse(res_uncraft["craftable"])
+        self.assertEqual(res_uncraft["missing_materials"], {"EVENT_DROP_RING": 1})
+        self.assertFalse(res_uncraft["ready_to_craft"])
+
+        # Pre-indexed normalized fast path matches full pass and does not mutate pool
+        idx = sb_ironman.index_catalog_recipes(catalog)
+        pool = {"REFINED_MITHRIL": 1}
+        res_fast = sb_ironman.flatten_inputs_to_raw_materials(
+            [("REFINED_MITHRIL", 2)],
+            catalog,
+            owned_pool=pool,
+            recipes_index=idx,
+            compute_raw=False,
+            pool_is_normalized=True,
+        )
+        self.assertEqual(pool, {"REFINED_MITHRIL": 1})
+        self.assertEqual(res_fast["missing_materials"], {"MITHRIL_ORE": 1600})
+        self.assertEqual(res_fast["missing_npc_coins"], 5000.0)
+
 
 class TestIronmanOptimizers(unittest.TestCase):
     def test_missing_mp_ironman_splits_craftable_and_non_craftable(self):
@@ -267,6 +319,61 @@ class TestIronmanOptimizers(unittest.TestCase):
         self.assertNotIn("Coins/MP", text)
         self.assertNotIn("0-AH-supply", text)
 
+    def test_missing_mp_ironman_credits_talisman_bag_and_deducts_intermediate_npc_coins(self):
+        detail = {
+            "meta": {"mode": "Ironman"},
+            "gear": {
+                "talisman_bag": [{"id": "SCARF_STUDIES", "count": 1}],
+                "sacks": {"REFINED_MITHRIL": 1},
+            },
+        }
+        items_by_id = {
+            "SCARF_STUDIES": {
+                "name": "Scarf's Studies",
+                "category": "ACCESSORY",
+                "tier": "RARE",
+            },
+            "SCARF_THESIS": {
+                "name": "Scarf's Thesis",
+                "category": "ACCESSORY",
+                "tier": "EPIC",
+            },
+            "MITHRIL_RING": {
+                "name": "Mithril Ring",
+                "category": "ACCESSORY",
+                "tier": "RARE",
+            },
+        }
+        catalog = {
+            "crafting": {
+                "SCARF_THESIS": {"inputs": [("SCARF_STUDIES", 4)]},
+                "MITHRIL_RING": {"inputs": [("REFINED_MITHRIL", 1)]},
+            },
+            "forge": [
+                {
+                    "output_id": "REFINED_MITHRIL",
+                    "count": 1,
+                    "duration": 3600,
+                    "inputs": [("MITHRIL_ORE", 160), ("SKYBLOCK_COIN", 25000)],
+                }
+            ],
+        }
+        res = sb_opt.compute_missing_mp(
+            detail,
+            items_by_id,
+            {"ignored_talisman": [], "talisman_upgrades": {"SCARF_STUDIES": ["SCARF_THESIS"]}},
+            sb_prices.MarketPrices(),
+            catalog=catalog,
+            ironman=True,
+        )
+        by_id = {c["id"]: c for c in res["craftable"]}
+        # Owning REFINED_MITHRIL in sacks means MITHRIL_RING needs 0 mats AND 0 missing NPC coins
+        self.assertTrue(by_id["MITHRIL_RING"]["ready_to_craft"])
+        self.assertEqual(by_id["MITHRIL_RING"]["npc_coins"], 0.0)
+        # Owning SCARF_STUDIES in talisman_bag credits 1 toward SCARF_THESIS (needs 3 instead of 4)
+        self.assertEqual(by_id["SCARF_THESIS"]["missing_materials"], {"SCARF_STUDIES": 3})
+        self.assertEqual(by_id["SCARF_THESIS"]["total_missing_count"], 3)
+
     def test_cheapest_minions_ironman_vs_normal(self):
         detail = {
             "meta": {"mode": "Ironman"},
@@ -309,10 +416,11 @@ class TestIronmanOptimizers(unittest.TestCase):
         placed = [{"name": "Diamond Minion I", "pos": [10, 70, -5]}]
         prices = _make_prices()
 
-        # Normal mode unchanged: Diamond (80 * 8 = 640c) < Cobblestone (1280 * 4 = 5120c)
+        # Normal mode unchanged: Diamond (80 * 8 = 640c) < Cobblestone (1280 * 4 = 5120c), preserves "top"
         res_norm = sb_opt.compute_cheapest_minions(
-            detail, catalog, prices, placed_minions=placed, ironman=False
+            detail, catalog, prices, top=5, placed_minions=placed, ironman=False
         )
+        self.assertEqual(res_norm["top"], 5)
         self.assertEqual(res_norm["candidates"][0]["minion_type"], "DIAMOND")
 
         # Ironman mode: Cobblestone needs 0 remaining raw mats (2000 in sacks >= 1280) -> ranks first!
@@ -373,6 +481,38 @@ class TestIronmanOptimizers(unittest.TestCase):
         self.assertNotIn("Profit/hr", text)
         self.assertNotIn("All-Slots/hr", text)
         self.assertIn("MITHRIL_ORE", text)
+
+    def test_forge_ironman_deducts_intermediate_npc_coins(self):
+        detail = {
+            "meta": {"mode": "Ironman"},
+            "hotm": {"tier": 5, "nodes": {}},
+            "gear": {"sacks": {"REFINED_MITHRIL": 1}},
+        }
+        catalog = {
+            "crafting": {},
+            "forge": [
+                {
+                    "output_id": "REFINED_MITHRIL",
+                    "name": "Refined Mithril",
+                    "count": 1,
+                    "duration": 3600,
+                    "inputs": [("MITHRIL_ORE", 160), ("SKYBLOCK_COIN", 10000)],
+                    "hotm_req": 2,
+                },
+                {
+                    "output_id": "MITHRIL_PLATE",
+                    "name": "Mithril Plate",
+                    "count": 1,
+                    "duration": 7200,
+                    "inputs": [("REFINED_MITHRIL", 1), ("GOLDEN_PLATE", 1)],
+                    "hotm_req": 3,
+                },
+            ],
+        }
+        res = sb_opt.compute_forge_profit(detail, catalog, sb_prices.MarketPrices(), ironman=True)
+        by_id = {r["output_id"]: r for r in res["recipes"]}
+        self.assertEqual(by_id["MITHRIL_PLATE"]["missing_materials"], {"GOLDEN_PLATE": 1})
+        self.assertEqual(by_id["MITHRIL_PLATE"]["npc_coins"], 0.0)
 
     def test_bits_roi_ironman_special_bz_cookie_and_utility_table(self):
         catalog = [

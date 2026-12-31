@@ -84,8 +84,18 @@ def _positive_int(raw: object, *, default_if_none: int = 0) -> int:
     return int(val)
 
 
+def _extract_item_qty(item: dict) -> object:
+    for key in ("count", "qty", "amount"):
+        if key in item and item[key] is not None:
+            return item[key]
+    return None
+
+
 def build_owned_pool(
-    detail: dict | None, island_chests: list[dict] | None = None
+    detail: dict | None,
+    island_chests: list[dict] | None = None,
+    *,
+    include_talisman_bag: bool = False,
 ) -> dict[str, int]:
     """Sum owned item counts across inventory, ender chest, backpacks, vault, sacks, and island chests."""
     pool: dict[str, int] = {}
@@ -105,12 +115,15 @@ def build_owned_pool(
             return
         for item in entries:
             if isinstance(item, dict):
-                _add(item.get("id"), item.get("count"), default_if_none=1)
+                _add(item.get("id"), _extract_item_qty(item), default_if_none=1)
 
     if isinstance(detail, dict):
         gear = detail.get("gear")
         if isinstance(gear, dict):
-            for key in ("inventory", "ender_chest", "personal_vault"):
+            containers = ("inventory", "ender_chest", "personal_vault")
+            if include_talisman_bag:
+                containers = containers + ("talisman_bag",)
+            for key in containers:
                 _scan_item_list(gear.get(key))
 
             backpacks = gear.get("backpacks")
@@ -166,7 +179,8 @@ def _extract_recipe_entry(raw_entry: object) -> tuple[list[tuple[str, int]], int
     return None
 
 
-def _index_catalog_recipes(catalog: dict | None) -> dict[str, tuple[list[tuple[str, int]], int]]:
+def index_catalog_recipes(catalog: dict | None) -> dict[str, tuple[list[tuple[str, int]], int]]:
+    """Build a normalized lookup index over catalog crafting and forge recipes."""
     recipes: dict[str, tuple[list[tuple[str, int]], int]] = {}
     if not isinstance(catalog, dict):
         return recipes
@@ -202,6 +216,9 @@ def _index_catalog_recipes(catalog: dict | None) -> dict[str, tuple[list[tuple[s
                 recipes.setdefault(norm_id, parsed)
 
     return recipes
+
+
+_index_catalog_recipes = index_catalog_recipes
 
 
 def _copy_pool(owned_pool: dict[str, int] | None) -> dict[str, int]:
@@ -274,7 +291,7 @@ def _expand_missing(
     missing_out: dict[str, int],
     owned_used: dict[str, int],
     state: dict,
-    consume_at_depth0: bool = False,
+    consumed_delta: dict[str, int] | None = None,
 ) -> None:
     if qty <= 0:
         return
@@ -282,13 +299,21 @@ def _expand_missing(
         state["missing_npc_coins"] += float(qty)
         return
 
-    if depth >= 1 or consume_at_depth0:
-        have = working_pool.get(norm_id, 0)
-        if have > 0:
-            take = min(have, qty)
-            working_pool[norm_id] = have - take
-            owned_used[norm_id] = owned_used.get(norm_id, 0) + take
-            qty -= take
+    if depth >= 1:
+        if consumed_delta is None:
+            have = working_pool.get(norm_id, 0)
+            if have > 0:
+                take = min(have, qty)
+                working_pool[norm_id] = have - take
+                owned_used[norm_id] = owned_used.get(norm_id, 0) + take
+                qty -= take
+        else:
+            have = max(0, working_pool.get(norm_id, 0) - consumed_delta.get(norm_id, 0))
+            if have > 0:
+                take = min(have, qty)
+                consumed_delta[norm_id] = consumed_delta.get(norm_id, 0) + take
+                owned_used[norm_id] = owned_used.get(norm_id, 0) + take
+                qty -= take
         if qty <= 0:
             return
 
@@ -318,19 +343,9 @@ def _expand_missing(
                 missing_out=missing_out,
                 owned_used=owned_used,
                 state=state,
-                consume_at_depth0=False,
+                consumed_delta=consumed_delta,
             )
         return
-
-    if depth == 0 and not consume_at_depth0:
-        have = working_pool.get(norm_id, 0)
-        if have > 0:
-            take = min(have, qty)
-            working_pool[norm_id] = have - take
-            owned_used[norm_id] = owned_used.get(norm_id, 0) + take
-            qty -= take
-        if qty <= 0:
-            return
 
     missing_out[norm_id] = missing_out.get(norm_id, 0) + qty
 
@@ -342,29 +357,41 @@ def flatten_inputs_to_raw_materials(
     owned_pool: dict[str, int] | None = None,
     max_depth: int = 8,
     mutate_pool: bool = False,
+    recipes_index: dict[str, tuple[list[tuple[str, int]], int]] | None = None,
+    compute_raw: bool = True,
+    pool_is_normalized: bool = False,
 ) -> dict:
     """Flatten a list of (item_id, qty) recipe inputs into raw farmable materials and NPC coins."""
-    recipes = _index_catalog_recipes(catalog)
+    recipes = recipes_index if recipes_index is not None else index_catalog_recipes(catalog)
     parsed_inputs = _parse_inputs(list(inputs or []))
     eff_depth = max(0, int(max_depth))
 
     raw_materials: dict[str, int] = {}
     raw_state = {"npc_coins": 0.0, "cycle_detected": False, "depth_truncated": False}
-    for ing_id, qty in parsed_inputs:
-        _expand_raw(
-            ing_id,
-            qty,
-            recipes,
-            depth=1,
-            max_depth=eff_depth + 1,
-            visiting=frozenset(),
-            raw_out=raw_materials,
-            state=raw_state,
-        )
+    if compute_raw or owned_pool is None:
+        for ing_id, qty in parsed_inputs:
+            _expand_raw(
+                ing_id,
+                qty,
+                recipes,
+                depth=1,
+                max_depth=eff_depth + 1,
+                visiting=frozenset(),
+                raw_out=raw_materials,
+                state=raw_state,
+            )
 
     owned_used: dict[str, int] = {}
     if owned_pool is not None:
-        working_pool = owned_pool if mutate_pool else _copy_pool(owned_pool)
+        if mutate_pool:
+            working_pool = owned_pool
+            consumed_delta = None
+        elif pool_is_normalized:
+            working_pool = owned_pool
+            consumed_delta = {}
+        else:
+            working_pool = _copy_pool(owned_pool)
+            consumed_delta = None
         missing_materials: dict[str, int] = {}
         miss_state = {
             "missing_npc_coins": 0.0,
@@ -383,12 +410,16 @@ def flatten_inputs_to_raw_materials(
                 missing_out=missing_materials,
                 owned_used=owned_used,
                 state=miss_state,
-                consume_at_depth0=True,
+                consumed_delta=consumed_delta,
             )
         missing_npc_coins = miss_state["missing_npc_coins"]
+        cycle_detected = raw_state["cycle_detected"] or miss_state["cycle_detected"]
+        depth_truncated = raw_state["depth_truncated"] or miss_state["depth_truncated"]
     else:
         missing_materials = dict(raw_materials)
         missing_npc_coins = raw_state["npc_coins"]
+        cycle_detected = raw_state["cycle_detected"]
+        depth_truncated = raw_state["depth_truncated"]
 
     total_missing_count = sum(missing_materials.values())
     return {
@@ -399,8 +430,8 @@ def flatten_inputs_to_raw_materials(
         "owned_used": owned_used,
         "ready_to_craft": not missing_materials,
         "total_missing_count": total_missing_count,
-        "cycle_detected": raw_state["cycle_detected"],
-        "depth_truncated": raw_state["depth_truncated"],
+        "cycle_detected": cycle_detected,
+        "depth_truncated": depth_truncated,
     }
 
 
@@ -411,15 +442,18 @@ def flatten_recipe_to_raw_materials(
     owned_pool: dict[str, int] | None = None,
     max_depth: int = 8,
     mutate_pool: bool = False,
+    recipes_index: dict[str, tuple[list[tuple[str, int]], int]] | None = None,
+    compute_raw: bool = True,
+    pool_is_normalized: bool = False,
 ) -> dict:
     """Recursively flatten a crafting or forge item recipe to raw farmable items and NPC coins."""
     norm_id = str(item_id or "").strip().upper()
-    recipes = _index_catalog_recipes(catalog)
+    recipes = recipes_index if recipes_index is not None else index_catalog_recipes(catalog)
     eff_depth = max(0, int(max_depth))
 
     raw_materials: dict[str, int] = {}
     raw_state = {"npc_coins": 0.0, "cycle_detected": False, "depth_truncated": False}
-    if norm_id:
+    if norm_id and (compute_raw or owned_pool is None):
         _expand_raw(
             norm_id,
             1,
@@ -433,7 +467,15 @@ def flatten_recipe_to_raw_materials(
 
     owned_used: dict[str, int] = {}
     if owned_pool is not None:
-        working_pool = owned_pool if mutate_pool else _copy_pool(owned_pool)
+        if mutate_pool:
+            working_pool = owned_pool
+            consumed_delta = None
+        elif pool_is_normalized:
+            working_pool = owned_pool
+            consumed_delta = {}
+        else:
+            working_pool = _copy_pool(owned_pool)
+            consumed_delta = None
         missing_materials: dict[str, int] = {}
         miss_state = {
             "missing_npc_coins": 0.0,
@@ -452,12 +494,16 @@ def flatten_recipe_to_raw_materials(
                 missing_out=missing_materials,
                 owned_used=owned_used,
                 state=miss_state,
-                consume_at_depth0=False,
+                consumed_delta=consumed_delta,
             )
         missing_npc_coins = miss_state["missing_npc_coins"]
+        cycle_detected = raw_state["cycle_detected"] or miss_state["cycle_detected"]
+        depth_truncated = raw_state["depth_truncated"] or miss_state["depth_truncated"]
     else:
         missing_materials = dict(raw_materials)
         missing_npc_coins = raw_state["npc_coins"]
+        cycle_detected = raw_state["cycle_detected"]
+        depth_truncated = raw_state["depth_truncated"]
 
     total_missing_count = sum(missing_materials.values())
     return {
@@ -470,8 +516,8 @@ def flatten_recipe_to_raw_materials(
         "owned_used": owned_used,
         "ready_to_craft": not missing_materials,
         "total_missing_count": total_missing_count,
-        "cycle_detected": raw_state["cycle_detected"],
-        "depth_truncated": raw_state["depth_truncated"],
+        "cycle_detected": cycle_detected,
+        "depth_truncated": depth_truncated,
     }
 
 
