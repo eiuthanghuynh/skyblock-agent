@@ -184,28 +184,28 @@ class TestGarden(unittest.TestCase):
         self.assertTrue(len(gh["unlock_checklist"]) >= 2)
         self.assertIn("Garden 7", sb_garden.format_greenhouse_plan(gh))
 
-    def test_composter_244_sbxp_and_missing_om_fuel_fallback(self):
-        # 1. All 0 -> 244 SB XP remaining
+    def test_composter_305_sbxp_and_missing_om_fuel_fallback(self):
+        # 1. All 0 -> 305 SB XP remaining
         zero_detail = _make_unlocked_detail()
         zero_detail["garden"]["composter"] = {"upgrades": {}}
         insp_zero = sb_garden.build_garden_inspect(zero_detail)
-        self.assertEqual(insp_zero["composter"]["sb_xp_max"], 244)
+        self.assertEqual(insp_zero["composter"]["sb_xp_max"], 305)
         self.assertEqual(insp_zero["composter"]["sb_xp_earned"], 0)
-        self.assertEqual(insp_zero["composter"]["sb_xp_remaining"], 244)
+        self.assertEqual(insp_zero["composter"]["sb_xp_remaining"], 305)
         self.assertEqual(insp_zero["composter"]["organic_matter"], 0.0)
         self.assertEqual(insp_zero["composter"]["fuel"], 0.0)
         self.assertEqual(insp_zero["composter"]["effective_om_per_compost"], 4000)
         self.assertEqual(insp_zero["composter"]["effective_fuel_per_compost"], 2000)
 
-        # 2. Speed at tier 7 -> +7 SB XP earned, 237 remaining; cost_reduction 2 -> 2% reduction (3920 / 1960)
+        # 2. Speed 7 (7 SB XP) + cost_reduction 2 (2 SB XP) -> 9 earned, 296 remaining; 2% reduction (3920 / 1960)
         part_detail = _make_unlocked_detail()
         insp_part = sb_garden.build_garden_inspect(part_detail)
-        self.assertEqual(insp_part["composter"]["sb_xp_earned"], 7)
-        self.assertEqual(insp_part["composter"]["sb_xp_remaining"], 237)
+        self.assertEqual(insp_part["composter"]["sb_xp_earned"], 9)
+        self.assertEqual(insp_part["composter"]["sb_xp_remaining"], 296)
         self.assertEqual(insp_part["composter"]["effective_om_per_compost"], 3920)
         self.assertEqual(insp_part["composter"]["effective_fuel_per_compost"], 1960)
 
-        # 3. All 25 -> 244 earned, 0 remaining
+        # 3. All 25 -> 305 earned, 0 remaining
         max_detail = _make_unlocked_detail()
         max_detail["garden"]["composter"]["upgrades"] = {
             "speed": 25,
@@ -215,7 +215,7 @@ class TestGarden(unittest.TestCase):
             "cost_reduction": 25,
         }
         insp_max = sb_garden.build_garden_inspect(max_detail)
-        self.assertEqual(insp_max["composter"]["sb_xp_earned"], 244)
+        self.assertEqual(insp_max["composter"]["sb_xp_earned"], 305)
         self.assertEqual(insp_max["composter"]["sb_xp_remaining"], 0)
         self.assertEqual(insp_max["composter"]["effective_om_per_compost"], 3000)
         self.assertEqual(insp_max["composter"]["effective_fuel_per_compost"], 1500)
@@ -339,7 +339,7 @@ class TestGarden(unittest.TestCase):
             j_out = json.loads(buf_j.getvalue())
             self.assertEqual(j_out["section"], "garden")
             self.assertEqual(j_out["currency"], "Brass")
-            self.assertEqual(j_out["composter"]["sb_xp_max"], 244)
+            self.assertEqual(j_out["composter"]["sb_xp_max"], 305)
 
             buf_t = io.StringIO()
             with contextlib.redirect_stdout(buf_t):
@@ -381,7 +381,7 @@ class TestGarden(unittest.TestCase):
         self.assertEqual(insp["composter"]["organic_matter"], 0.0)
         self.assertEqual(insp["composter"]["fuel"], 0.0)
         self.assertEqual(insp["composter"]["sb_xp_earned"], 0)
-        self.assertEqual(insp["composter"]["sb_xp_remaining"], 244)
+        self.assertEqual(insp["composter"]["sb_xp_remaining"], 305)
         self.assertEqual(insp["larva_consumed"], 0)
         self.assertEqual(insp["greenhouse"]["analyzed_count"], 1)
         chips_map = {c["id"]: c for c in insp["chips"]["rows"]}
@@ -437,6 +437,27 @@ class TestGarden(unittest.TestCase):
         self.assertIsNotNone(roi["composter"]["profit_per_hour"])
         self.assertEqual(roi["jacobs"]["brackets_pct"], {"diamond": 2, "platinum": 5, "gold": 10, "silver": 30, "bronze": 60})
         self.assertEqual(roi["jacobs"]["anita_next_cap"]["tier"], 3)
+        self.assertEqual(roi["jacobs"]["anita_next_cap"]["gold_medals"], 1)
+        self.assertEqual(roi["jacobs"]["anita_next_cap"]["jacob_tickets"], 50)
+        self.assertEqual(roi["jacobs"]["anita_next_extra_ff"]["tier"], 4)
+        self.assertEqual(roi["jacobs"]["anita_next_extra_ff"]["gold_medals"], 2)
+        self.assertEqual(roi["jacobs"]["anita_next_extra_ff"]["jacob_tickets"], 100)
+
+        # Tier 10 Anita Cap (3 gold, 500 tickets) != Tier 10 Anita Extra FF (5 gold, 250 tickets)
+        t10_detail = _make_unlocked_detail(mode="normal")
+        t10_detail["garden"]["jacobs_contest"]["perks"] = {"farming_level_cap": 9, "double_drops": 9}
+        roi_t10 = sb_garden.compute_garden_roi(t10_detail, prices, ironman=False, instance_dir=inst)
+        self.assertEqual(roi_t10["jacobs"]["anita_next_cap"]["tier"], 10)
+        self.assertEqual(roi_t10["jacobs"]["anita_next_cap"]["gold_medals"], 3)
+        self.assertEqual(roi_t10["jacobs"]["anita_next_cap"]["jacob_tickets"], 500)
+        self.assertEqual(roi_t10["jacobs"]["anita_next_extra_ff"]["tier"], 10)
+        self.assertEqual(roi_t10["jacobs"]["anita_next_extra_ff"]["gold_medals"], 5)
+        self.assertEqual(roi_t10["jacobs"]["anita_next_extra_ff"]["jacob_tickets"], 250)
+
+        # _normalize_composter_tier_entry: bool brass falls back to copper cleanly
+        norm_entry = sb_garden._normalize_composter_tier_entry({"brass": True, "copper": 100, "ENCHANTED_WHEAT": 128})
+        self.assertEqual(norm_entry["brass"], 100)
+        self.assertEqual(norm_entry["items"], {"ENCHANTED_WHEAT": 128})
         self.assertTrue(len(roi["skymart_rows"]) > 0)
         self.assertIsNotNone(roi["skymart_rows"][0]["coins_per_brass"])
         txt = sb_garden.format_garden_roi(roi)

@@ -24,7 +24,7 @@ _MC_COLOR_RE = re.compile(r"§[0-9a-fk-orA-FK-OR]")
 
 CURRENCY_NAME = "Brass"
 
-COMPOSTER_MAX_SB_XP = 244
+COMPOSTER_MAX_SB_XP = 305
 COMPOSTER_MAX_TIER = 25
 COMPOSTER_BASE_OM_PER_COMPOST = 4000
 COMPOSTER_BASE_FUEL_PER_COMPOST = 2000
@@ -37,16 +37,12 @@ COMPOSTER_TRACKS: tuple[str, ...] = (
     "cost_reduction",
 )
 
-# 61 SB XP per track across 4 tracks = 244 SB XP total; cost_reduction gives 0 SB XP.
+# 61 SB XP per track across all 5 tracks = 305 SB XP total.
 _TRACK_SB_XP_CURVE: tuple[int, ...] = (
     (1,) * 7 + (2,) * 6 + (3,) * 6 + (4,) * 6
 )
 COMPOSTER_TIER_SB_XP: dict[str, tuple[int, ...]] = {
-    "speed": _TRACK_SB_XP_CURVE,
-    "multi_drop": _TRACK_SB_XP_CURVE,
-    "fuel_cap": _TRACK_SB_XP_CURVE,
-    "organic_matter_cap": _TRACK_SB_XP_CURVE,
-    "cost_reduction": (0,) * COMPOSTER_MAX_TIER,
+    track: _TRACK_SB_XP_CURVE for track in COMPOSTER_TRACKS
 }
 
 GREENHOUSE_UNLOCK_GARDEN_LEVEL = 7
@@ -399,6 +395,19 @@ _DEFAULT_FUEL: dict[str, int] = {
     "SUNFLOWER_OIL": 20000,
 }
 
+_DEFAULT_ANITA_CAP_TIERS: dict[int, dict[str, int]] = {
+    1: {"gold_medals": 1, "jacob_tickets": 0},
+    2: {"gold_medals": 1, "jacob_tickets": 50},
+    3: {"gold_medals": 1, "jacob_tickets": 50},
+    4: {"gold_medals": 1, "jacob_tickets": 100},
+    5: {"gold_medals": 1, "jacob_tickets": 100},
+    6: {"gold_medals": 2, "jacob_tickets": 150},
+    7: {"gold_medals": 2, "jacob_tickets": 150},
+    8: {"gold_medals": 2, "jacob_tickets": 200},
+    9: {"gold_medals": 2, "jacob_tickets": 250},
+    10: {"gold_medals": 3, "jacob_tickets": 500},
+}
+
 _DEFAULT_ANITA_TIERS: dict[int, dict[str, int]] = {
     1: {"gold_medals": 1, "jacob_tickets": 0},
     2: {"gold_medals": 1, "jacob_tickets": 50},
@@ -439,7 +448,7 @@ _LOCKED_UNLOCK_CHECKLIST: tuple[str, ...] = (
     "Reach SkyBlock Level 5 / Farming V and talk to Sam on the Hub to unlock The Garden.",
     "Complete Sam's starter visitor request to earn initial Brass and unlock Crop Milestones.",
     "Unlock beginner plots (+3 Farming Fortune per unlocked plot) using Compost and Brass.",
-    "Unlock the Composter to convert Organic Matter (4,000 base) + Fuel (2,000 base) into Compost (244 SB XP across upgrades).",
+    "Unlock the Composter to convert Organic Matter (4,000 base) + Fuel (2,000 base) into Compost (305 SB XP across upgrades).",
     "Reach Garden 7 to unlock the Greenhouse (40 unique Mutations, 10 Garden Chips, unique-crop bonus cap 10).",
 )
 
@@ -524,10 +533,7 @@ def _normalize_bz_item_id(item_id: str) -> str:
 
 
 def _normalize_composter_tier_entry(raw_entry: dict[str, Any]) -> dict[str, Any]:
-    brass = _safe_nonneg_int(
-        raw_entry.get("brass") if raw_entry.get("brass") is not None else raw_entry.get("copper"),
-        0,
-    )
+    brass = _extract_brass(raw_entry)
     items: dict[str, int] = {}
     nested_items = raw_entry.get("items")
     if isinstance(nested_items, dict):
@@ -582,6 +588,7 @@ def load_garden_catalog(instance_dir: Path | None = None) -> dict[str, Any]:
         },
         "jacobs_brackets": dict(JACOBS_BRACKETS),
         "farming_cap_gold_unique_required": FARMING_CAP_GOLD_UNIQUE_REQUIRED,
+        "anita_cap_tiers": deepcopy(_DEFAULT_ANITA_CAP_TIERS),
         "anita_tiers": deepcopy(_DEFAULT_ANITA_TIERS),
         "skymart": deepcopy(_DEFAULT_SKYMART),
         "garden_xp": list(GARDEN_XP),
@@ -663,6 +670,15 @@ def load_garden_catalog(instance_dir: Path | None = None) -> dict[str, Any]:
                 catalog["chip_sowdust_per_chip"] = sum(curve)
                 catalog["chip_sowdust_total"] = sum(curve) * len(catalog["garden_chips"])
 
+        misc_raw = pv_data.get("misc")
+        if isinstance(misc_raw, dict):
+            parsed_cap = _parse_anita_tier_list(misc_raw.get("farming_level_cap"))
+            if parsed_cap:
+                catalog["anita_cap_tiers"].update(parsed_cap)
+            parsed_ff = _parse_anita_tier_list(misc_raw.get("extra_farming_fortune"))
+            if parsed_ff:
+                catalog["anita_tiers"].update(parsed_ff)
+
     neu_garden_path = mc_local.resolve_modpack_repo_file(
         instance_dir,
         "skyhanni/neurepo/constants/garden.json",
@@ -743,21 +759,43 @@ def load_garden_catalog(instance_dir: Path | None = None) -> dict[str, Any]:
                     "jacob_tickets": _safe_nonneg_int(v.get("jacob_tickets"), 0),
                 }
         if parsed_anita:
-            catalog["anita_tiers"] = parsed_anita
+            catalog["anita_tiers"].update(parsed_anita)
 
     return catalog
 
 
+def _parse_anita_tier_list(raw_list: object) -> dict[int, dict[str, int]]:
+    if not isinstance(raw_list, list):
+        return {}
+    out: dict[int, dict[str, int]] = {}
+    for idx, entry in enumerate(raw_list, start=1):
+        if not isinstance(entry, dict):
+            continue
+        g_raw = entry.get("gold_medals") if entry.get("gold_medals") is not None else entry.get("gold_medal")
+        t_raw = entry.get("jacob_tickets") if entry.get("jacob_tickets") is not None else entry.get("JACOBS_TICKET")
+        out[idx] = {
+            "gold_medals": _safe_nonneg_int(g_raw, 0),
+            "jacob_tickets": _safe_nonneg_int(t_raw, 0),
+        }
+    return out
+
+
 def _extract_brass(garden: dict[str, Any]) -> int:
-    raw = garden.get("brass")
-    if raw is None or isinstance(raw, bool):
-        raw = garden.get("copper")
-    else:
-        val = _safe_nonneg_int(raw, -1)
-        if val >= 0:
-            return val
-        raw = garden.get("copper")
-    return _safe_nonneg_int(raw, 0)
+    for key in ("brass", "copper"):
+        raw = garden.get(key)
+        if raw is None or isinstance(raw, bool):
+            continue
+        if isinstance(raw, (int, float)):
+            if not math.isfinite(raw) or raw < 0:
+                continue
+            return int(raw)
+        try:
+            parsed = float(str(raw).strip())
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(parsed) and parsed >= 0:
+            return int(parsed)
+    return 0
 
 
 def _compute_composter_state(garden: dict[str, Any], catalog: dict[str, Any]) -> dict[str, Any]:
@@ -1398,12 +1436,23 @@ def compute_garden_roi(
     anita_next_cap = None
     if jac["farming_cap_tier"] < 10:
         nxt_t = jac["farming_cap_tier"] + 1
-        t_cost = catalog["anita_tiers"].get(nxt_t) or {}
+        t_cost = catalog["anita_cap_tiers"].get(nxt_t) or {}
         anita_next_cap = {
             "tier": nxt_t,
             "target_farming_cap": 50 + nxt_t,
             "gold_medals": _safe_nonneg_int(t_cost.get("gold_medals"), 0),
             "jacob_tickets": _safe_nonneg_int(t_cost.get("jacob_tickets"), 0),
+        }
+
+    anita_next_extra_ff = None
+    if jac["extra_ff_tier"] < 15:
+        nxt_ff_t = jac["extra_ff_tier"] + 1
+        ff_cost = catalog["anita_tiers"].get(nxt_ff_t) or {}
+        anita_next_extra_ff = {
+            "tier": nxt_ff_t,
+            "target_extra_ff": 4 * nxt_ff_t,
+            "gold_medals": _safe_nonneg_int(ff_cost.get("gold_medals"), 0),
+            "jacob_tickets": _safe_nonneg_int(ff_cost.get("jacob_tickets"), 0),
         }
 
     limit = None if top_n == 0 else top_n
@@ -1432,6 +1481,7 @@ def compute_garden_roi(
             **jac,
             "missing_gold_crops": missing_gold_crops,
             "anita_next_cap": anita_next_cap,
+            "anita_next_extra_ff": anita_next_extra_ff,
         },
         "stale_sources": list(getattr(prices, "stale_sources", []) or []),
     }
@@ -1514,6 +1564,12 @@ def format_garden_roi(res: dict[str, Any]) -> str:
         lines.append(
             f"  Next Anita Cap (Farming {anc['target_farming_cap']}): "
             f"{anc['gold_medals']} Gold Medal(s) + {anc['jacob_tickets']} Jacob's Ticket(s)"
+        )
+    if jac.get("anita_next_extra_ff"):
+        anf = jac["anita_next_extra_ff"]
+        lines.append(
+            f"  Next Anita Extra FF (+{anf['target_extra_ff']} FF, Tier {anf['tier']}/15): "
+            f"{anf['gold_medals']} Gold Medal(s) + {anf['jacob_tickets']} Jacob's Ticket(s)"
         )
     return "\n".join(lines)
 
