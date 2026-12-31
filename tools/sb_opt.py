@@ -29,6 +29,7 @@ from sb_constants import (  # noqa: E402
     MP_BY_RARITY,
 )
 import sb_ledger  # noqa: E402
+import sb_ironman  # noqa: E402
 import sb_lookup  # noqa: E402
 import sb_pets  # noqa: E402
 import sb_prices  # noqa: E402
@@ -536,8 +537,9 @@ def compute_missing_mp(
     include_unavailable: bool = False,
     island_chests: list[dict] | None = None,
     catalog: dict | None = None,
+    ironman: bool = False,
 ) -> dict:
-    """Rank missing accessories by coins/MP using live AH supply, unlocked Bazaar craft, and requirement gating."""
+    """Rank missing accessories by coins/MP (or Ironman raw materials) with requirement gating."""
     ignored = set(str(x) for x in (neu_misc.get("ignored_talisman") or [])) | set(
         IGNORED_ADMIN_ACCESSORIES
     )
@@ -587,6 +589,25 @@ def compute_missing_mp(
     unavailable_all: list[dict] = []
     soulbound_all: list[dict] = []
     craft_memo: dict[str, tuple[float | None, str | None]] = {}
+
+    if ironman:
+        return _compute_missing_mp_ironman(
+            detail=detail,
+            accessories=accessories,
+            ignored=ignored,
+            owned_ids=owned_ids,
+            excluded_lower=excluded_lower,
+            family_of=family_of,
+            family_best=family_best,
+            abiphone_contacts=abiphone_contacts,
+            collections_enabled=collections_enabled,
+            coll_tiers=coll_tiers,
+            crafting_map=crafting_map,
+            catalog=catalog,
+            island_chests=island_chests,
+            include_locked=include_locked,
+            stale_sources=list(prices.stale_sources),
+        )
 
     for item_id, item in accessories.items():
         if item_id in ignored or item_id in owned_ids or item_id in excluded_lower:
@@ -760,6 +781,167 @@ def compute_missing_mp(
         "total_buyable_cost": sum(c["cost"] for c in buyable),
         "total_buyable_mp": sum(c["delta_mp"] for c in buyable),
         "stale_sources": list(prices.stale_sources),
+        "ironman": False,
+    }
+
+
+def _compute_missing_mp_ironman(
+    *,
+    detail: dict,
+    accessories: dict[str, dict],
+    ignored: set[str],
+    owned_ids: set[str],
+    excluded_lower: set[str],
+    family_of: dict[str, str],
+    family_best: dict[str, tuple[int, str]],
+    abiphone_contacts: int,
+    collections_enabled: bool,
+    coll_tiers: dict[str, int],
+    crafting_map: dict[str, dict],
+    catalog: dict | None,
+    island_chests: list[dict] | None,
+    include_locked: bool,
+    stale_sources: list[str],
+) -> dict:
+    owned_pool = sb_ironman.build_owned_pool(detail, island_chests=island_chests)
+    recipes_index = sb_ironman._index_catalog_recipes(catalog)
+    craftable_all: list[dict] = []
+    non_craftable_all: list[dict] = []
+    locked_all: list[dict] = []
+
+    for item_id, item in accessories.items():
+        if item_id in ignored or item_id in owned_ids or item_id in excluded_lower:
+            continue
+        fam = family_of.get(item_id, item_id)
+        owned_mp, upgrade_from = family_best.get(fam, (0, None))
+        tier = str(item.get("tier") or "COMMON").upper()
+        target_mp = accessory_mp(
+            item_id, tier, recomb=0, abiphone_contacts=abiphone_contacts
+        )
+        delta_mp = target_mp - owned_mp
+        if target_mp <= 0 or delta_mp <= 0:
+            continue
+
+        name = str(item.get("name") or item_id)
+        reqs_met, unmet_reasons = _check_item_requirements(item, detail)
+        if not reqs_met:
+            locked_all.append(
+                {
+                    "id": item_id,
+                    "family_id": fam,
+                    "name": name,
+                    "tier": tier,
+                    "target_mp": target_mp,
+                    "owned_mp": owned_mp,
+                    "delta_mp": delta_mp,
+                    "cost": None,
+                    "reasons": unmet_reasons,
+                    "upgrade_from": upgrade_from,
+                }
+            )
+            continue
+
+        norm_id = item_id.strip().upper()
+        if norm_id in recipes_index:
+            flat = sb_ironman.flatten_recipe_to_raw_materials(
+                norm_id, catalog, owned_pool=owned_pool
+            )
+            craft_req_err: str | None = None
+            rec = crafting_map.get(item_id)
+            if isinstance(rec, dict):
+                ok_req, req_err = _check_craft_requirement(
+                    rec.get("craft_req"), detail, collections_enabled, coll_tiers
+                )
+                if not ok_req:
+                    craft_req_err = req_err
+            craftable_all.append(
+                {
+                    "id": item_id,
+                    "family_id": fam,
+                    "name": name,
+                    "tier": tier,
+                    "target_mp": target_mp,
+                    "owned_mp": owned_mp,
+                    "delta_mp": delta_mp,
+                    "upgrade_from": upgrade_from,
+                    "raw_materials": flat["raw_materials"],
+                    "missing_materials": flat["missing_materials"],
+                    "npc_coins": flat["npc_coins"],
+                    "ready_to_craft": flat["ready_to_craft"],
+                    "total_missing_count": flat["total_missing_count"],
+                    "craft_req_err": craft_req_err,
+                }
+            )
+        else:
+            sb_flag = item.get("soulbound")
+            non_craftable_all.append(
+                {
+                    "id": item_id,
+                    "family_id": fam,
+                    "name": name,
+                    "tier": tier,
+                    "target_mp": target_mp,
+                    "owned_mp": owned_mp,
+                    "delta_mp": delta_mp,
+                    "upgrade_from": upgrade_from,
+                    "soulbound": sb_flag,
+                    "tag": "[NON-CRAFTABLE / EVENT / NPC]",
+                }
+            )
+
+    craftable_all.sort(
+        key=lambda c: (
+            not c["ready_to_craft"],
+            c["total_missing_count"],
+            c["npc_coins"],
+            -c["delta_mp"],
+            c["id"],
+        )
+    )
+    craftable: list[dict] = []
+    seen_families: set[str] = set()
+    for cand in craftable_all:
+        fam = cand["family_id"]
+        if fam in seen_families:
+            continue
+        seen_families.add(fam)
+        craftable.append(cand)
+
+    non_craftable_all.sort(key=lambda c: (-c["delta_mp"], c["id"]))
+    non_craftable: list[dict] = []
+    for cand in non_craftable_all:
+        fam = cand["family_id"]
+        if fam in seen_families:
+            continue
+        seen_families.add(fam)
+        non_craftable.append(cand)
+
+    locked_all.sort(key=lambda c: (-c["delta_mp"], c["id"]))
+    current_mp = sum(mp for mp, _ in family_best.values() if mp > 0)
+    return {
+        "owned_count": len(owned_ids),
+        "current_mp": current_mp,
+        "abiphone_contacts": abiphone_contacts,
+        "collections_enabled": collections_enabled,
+        "ironman": True,
+        "craftable": craftable,
+        "non_craftable": non_craftable,
+        "buyable": [],
+        "locked": locked_all if include_locked else [],
+        "locked_omitted_count": 0 if include_locked else len(locked_all),
+        "unavailable": [],
+        "unavailable_omitted_count": 0,
+        "soulbound": [],
+        "soulbound_omitted_count": 0,
+        "buy_mode": "ironman",
+        "budget": None,
+        "include_soulbound": True,
+        "include_locked": include_locked,
+        "include_unavailable": True,
+        "total_buyable_count": 0,
+        "total_buyable_cost": 0.0,
+        "total_buyable_mp": sum(c["delta_mp"] for c in craftable),
+        "stale_sources": stale_sources,
     }
 
 
@@ -774,8 +956,94 @@ def _format_mp_source(cand: dict) -> str:
     return src or "-"
 
 
+def _format_missing_mp_ironman(result: dict, top: int = 15) -> str:
+    lines = [
+        f"Missing Accessory Power (MP) [IRONMAN] (owned accessories: {result['owned_count']}, base MP from gear: {result['current_mp']})"
+    ]
+    if result.get("mode_warning"):
+        lines.append(f"[!] {result['mode_warning']}")
+    if result.get("collections_enabled") is False:
+        lines.append(
+            "[!] Collections API is OFF — collection-gated craft recipes cannot be verified."
+        )
+
+    craftable = result.get("craftable") or []
+    shown_craft = craftable[:top] if top and top > 0 else craftable
+    lines.append(f"Craftable Accessories ({len(craftable)} candidates):")
+    if not shown_craft:
+        lines.append("  (none)")
+    else:
+        lines.append(
+            f"  {'Item':<30} {'ID':<26} {'+MP':>4} {'Status':<16}  Raw Materials"
+        )
+        for cand in shown_craft:
+            up_note = f" <- {cand['upgrade_from']}" if cand.get("upgrade_from") else ""
+            label = f"{cand['name']}{up_note}"
+            if len(label) > 30:
+                label = label[:27] + "..."
+            status = "[READY]" if cand["ready_to_craft"] else f"need {cand['total_missing_count']:,}"
+            mats = (
+                sb_ironman.format_material_summary(
+                    cand["raw_materials"], npc_coins=cand["npc_coins"]
+                )
+                if cand["ready_to_craft"]
+                else sb_ironman.format_material_summary(
+                    cand["missing_materials"], npc_coins=cand["npc_coins"]
+                )
+            )
+            req_note = f" [LOCKED: {cand['craft_req_err']}]" if cand.get("craft_req_err") else ""
+            lines.append(
+                f"  {label:<30} {cand['id']:<26} {cand['delta_mp']:>4} {status:<16}  {mats}{req_note}"
+            )
+        if len(craftable) > len(shown_craft):
+            lines.append(
+                f"  ... ({len(craftable) - len(shown_craft)} more craftable; use --top {len(craftable)} to view all)"
+            )
+
+    non_craftable = result.get("non_craftable") or []
+    shown_nc = non_craftable[:top] if top and top > 0 else non_craftable
+    lines.append("")
+    lines.append(
+        f"Non-Craftable / Event / NPC / Mob Drop Accessories ({len(non_craftable)} candidates):"
+    )
+    if not shown_nc:
+        lines.append("  (none)")
+    else:
+        for cand in shown_nc:
+            up_note = f" <- {cand['upgrade_from']}" if cand.get("upgrade_from") else ""
+            lines.append(
+                f"  {cand['name']}{up_note} ({cand['id']}) +{cand['delta_mp']} MP {cand['tag']}"
+            )
+        if len(non_craftable) > len(shown_nc):
+            lines.append(
+                f"  ... ({len(non_craftable) - len(shown_nc)} more non-craftable; use --top {len(non_craftable)} to view all)"
+            )
+        lines.append(
+            "  Tip: Check `python tools/sb_lookup.py wiki <item>` for exact event, NPC, or mob-drop acquisition."
+        )
+
+    locked = result.get("locked") or []
+    if result.get("include_locked"):
+        lines.append(f"Locked Accessories (unmet requirements: {len(locked)}):")
+        if not locked:
+            lines.append("  (none)")
+        else:
+            for cand in locked:
+                reasons = ", ".join(cand.get("reasons") or [])
+                lines.append(
+                    f"  {cand['name']} ({cand['id']}) +{cand['delta_mp']} MP [LOCKED: {reasons}]"
+                )
+    elif result.get("locked_omitted_count"):
+        lines.append(
+            f"({result['locked_omitted_count']} requirement-locked accessories hidden; pass --include-locked to show)"
+        )
+    return "\n".join(lines)
+
+
 def format_missing_mp(result: dict, top: int = 15) -> str:
     """Format compute_missing_mp output as a concise CLI report."""
+    if result.get("ironman"):
+        return _format_missing_mp_ironman(result, top=top)
     lines = [
         f"Missing Accessory Power (MP) (owned accessories: {result['owned_count']}, base MP from gear: {result['current_mp']})"
     ]
@@ -1516,8 +1784,9 @@ def compute_cheapest_minions(
     top: int | None = None,
     island_chests: list[dict] | None = None,
     placed_minions: list[dict] | None = None,
+    ironman: bool = False,
 ) -> dict:
-    """Rank next uncrafted minion tiers globally by marginal step cost while respecting prerequisites."""
+    """Rank next uncrafted minion tiers globally by marginal step cost (or Ironman raw materials)."""
     minions_info = detail.get("minions") or {}
     unique_crafted = int(minions_info.get("unique_crafted") or 0)
     next_slot_at = minions_info.get("next_slot_at")
@@ -1535,6 +1804,20 @@ def compute_cheapest_minions(
     )
 
     minions_catalog = (catalog or {}).get("minions") or {}
+    if ironman:
+        return _compute_cheapest_minions_ironman(
+            detail=detail,
+            catalog=catalog,
+            minions_catalog=minions_catalog,
+            by_type_norm=by_type_norm,
+            owned_locations=owned_locations,
+            unique_crafted=unique_crafted,
+            next_slot_at=next_slot_at,
+            to_next_slot=to_next_slot,
+            top=top,
+            island_chests=island_chests,
+        )
+
     chains: list[list[dict]] = []
     for cat_key in sorted(minions_catalog):
         if cat_key in LEGACY_GENERATOR_TYPES:
@@ -1673,10 +1956,200 @@ def compute_cheapest_minions(
         "grouped_chains": grouped_chains,
         "total_candidates": len(ranked),
         "buy_mode": buy_mode,
-        "top": top,
         "catalog_empty": catalog_empty,
         "diagnostic": diagnostic,
         "stale_sources": list(prices.stale_sources),
+        "ironman": False,
+    }
+
+
+def _compute_cheapest_minions_ironman(
+    *,
+    detail: dict,
+    catalog: dict,
+    minions_catalog: dict,
+    by_type_norm: dict[str, int],
+    owned_locations: dict[str, str],
+    unique_crafted: int,
+    next_slot_at: int | None,
+    to_next_slot: int,
+    top: int | None,
+    island_chests: list[dict] | None,
+) -> dict:
+    chains: list[list[dict]] = []
+    for cat_key in sorted(minions_catalog):
+        if cat_key in LEGACY_GENERATOR_TYPES:
+            continue
+        tiers_map = minions_catalog.get(cat_key)
+        if not isinstance(tiers_map, dict) or not tiers_map:
+            continue
+        base_type = _minion_base_type(cat_key)
+        current_max = by_type_norm.get(base_type, 0)
+        unlocked, unlock_status = _minion_unlock_status(base_type, current_max, detail)
+        owned_loc = owned_locations.get(base_type)
+        prev_tier = current_max
+        chain: list[dict] = []
+
+        for tier in sorted(tiers_map):
+            if tier <= current_max:
+                continue
+            entry = tiers_map[tier]
+            if not isinstance(entry, dict):
+                break
+            if tier != prev_tier + 1 and entry.get("requires_prev") is not None:
+                break
+            inputs = list(entry.get("inputs") or [])
+            if not inputs:
+                break
+            static_flat = sb_ironman.flatten_inputs_to_raw_materials(inputs, catalog)
+            raw_mats = static_flat["raw_materials"]
+            raw_total = sum(raw_mats.values())
+            chain.append(
+                {
+                    "id": str(entry.get("id") or f"{cat_key}_{tier}"),
+                    "name": str(entry.get("name") or f"{base_type} T{tier}"),
+                    "minion_type": base_type,
+                    "catalog_key": str(cat_key),
+                    "tier": int(tier),
+                    "current_tier": current_max,
+                    "step_cost": None,
+                    "cumulative_cost": None,
+                    "net_buy_cost": None,
+                    "inputs": inputs,
+                    "raw_materials": raw_mats,
+                    "raw_total_count": raw_total,
+                    "npc_coins": static_flat["npc_coins"],
+                    "in_next_slot": False,
+                    "unlocked": unlocked,
+                    "unlock_status": unlock_status,
+                    "owned_location": owned_loc,
+                }
+            )
+            prev_tier = tier
+
+        if chain:
+            chains.append(chain)
+
+    working_pool = sb_ironman.build_owned_pool(detail, island_chests=island_chests)
+    positions = [0] * len(chains)
+    ranked: list[dict] = []
+
+    while True:
+        best_idx = -1
+        best_key: tuple | None = None
+        for idx, chain in enumerate(chains):
+            pos = positions[idx]
+            if pos >= len(chain):
+                continue
+            step = chain[pos]
+            eval_flat = sb_ironman.flatten_inputs_to_raw_materials(
+                step["inputs"], catalog, owned_pool=working_pool, mutate_pool=False
+            )
+            key = (
+                eval_flat["total_missing_count"],
+                step["npc_coins"],
+                step["raw_total_count"],
+                step["minion_type"],
+                step["tier"],
+            )
+            if best_key is None or key < best_key:
+                best_key = key
+                best_idx = idx
+        if best_idx < 0:
+            break
+
+        chosen = chains[best_idx][positions[best_idx]]
+        positions[best_idx] += 1
+        consumed = sb_ironman.flatten_inputs_to_raw_materials(
+            chosen["inputs"], catalog, owned_pool=working_pool, mutate_pool=True
+        )
+        chosen["missing_materials"] = consumed["missing_materials"]
+        chosen["missing_raw_count"] = consumed["total_missing_count"]
+        chosen["owned_used"] = consumed["owned_used"]
+        chosen["ready_to_craft"] = consumed["ready_to_craft"]
+        chosen["missing_inputs"] = list(consumed["missing_materials"].items())
+        ranked.append(chosen)
+
+    slot_craftable_count = min(to_next_slot, len(ranked)) if to_next_slot > 0 else 0
+    for idx in range(slot_craftable_count):
+        ranked[idx]["in_next_slot"] = True
+    slot_picks = ranked[:slot_craftable_count]
+
+    slot_missing_raw = sum(c["missing_raw_count"] for c in slot_picks)
+    slot_total_raw = sum(c["raw_total_count"] for c in slot_picks)
+    slot_npc_coins = sum(c["npc_coins"] for c in slot_picks)
+
+    displayed = ranked[:top] if top is not None and top > 0 else ranked
+    grouped_chains: list[dict] = []
+    order: list[str] = []
+    groups: dict[str, list[dict]] = {}
+    for cand in displayed:
+        mtype = str(cand["minion_type"])
+        if mtype not in groups:
+            order.append(mtype)
+            groups[mtype] = []
+        groups[mtype].append(cand)
+    for mtype in order:
+        grp = groups[mtype]
+        first = grp[0]
+        cur_tier = int(first.get("current_tier") or 0)
+        tiers = [int(c["tier"]) for c in grp]
+        action = "Craft" if cur_tier == 0 else "Upgrade"
+        from_tier = tiers[0] if cur_tier == 0 else cur_tier
+        to_tier = tiers[-1]
+        total_missing = sum(int(c["missing_raw_count"]) for c in grp)
+        total_raw = sum(int(c["raw_total_count"]) for c in grp)
+        total_npc = sum(float(c["npc_coins"]) for c in grp)
+        grouped_chains.append(
+            {
+                "minion_type": mtype,
+                "label": _strip_minion_tier_suffix(str(first.get("name") or mtype)),
+                "action": action,
+                "current_tier": cur_tier,
+                "from_tier": from_tier,
+                "to_tier": to_tier,
+                "steps_count": len(grp),
+                "total_missing_raw": total_missing,
+                "total_raw": total_raw,
+                "total_npc_coins": total_npc,
+                "ready_to_craft": total_missing == 0,
+                "unlock_status": str(first.get("unlock_status") or "OK"),
+                "unlocked": bool(first.get("unlocked", True)),
+                "owned_location": first.get("owned_location"),
+                "in_next_slot": any(bool(c.get("in_next_slot")) for c in grp),
+                "tiers": tiers,
+            }
+        )
+
+    catalog_empty = not bool(minions_catalog)
+    diagnostic: str | None = None
+    if catalog_empty:
+        diagnostic = (
+            "No minion recipes found in catalog (configure local Minecraft mod repo or run with local item data)."
+        )
+    elif not ranked:
+        diagnostic = "No uncrafted minion tiers remain."
+
+    return {
+        "unique_crafted": unique_crafted,
+        "next_slot_at": next_slot_at,
+        "to_next_slot": to_next_slot,
+        "slot_craftable_count": slot_craftable_count,
+        "slot_total_cost": None,
+        "slot_net_buy_cost": None,
+        "slot_missing_raw": slot_missing_raw,
+        "slot_total_raw": slot_total_raw,
+        "slot_npc_coins": slot_npc_coins,
+        "slot_picks": slot_picks,
+        "candidates": displayed,
+        "grouped_chains": grouped_chains,
+        "total_candidates": len(ranked),
+        "buy_mode": "ironman",
+        "top": top,
+        "catalog_empty": catalog_empty,
+        "diagnostic": diagnostic,
+        "stale_sources": [],
+        "ironman": True,
     }
 
 
@@ -1690,8 +2163,97 @@ def _format_chain_range(chain: dict) -> str:
     return f"{action} {from_r} -> {to_r} (+{steps})"
 
 
+def _format_cheapest_minions_ironman(result: dict, *, flat: bool = False) -> str:
+    next_slot_at = result.get("next_slot_at")
+    to_next = int(result.get("to_next_slot") or 0)
+    slot_label = (
+        f"next slot at {next_slot_at} ({to_next} crafts needed)"
+        if next_slot_at is not None
+        else "max slot threshold reached"
+    )
+    lines = [
+        f"Cheapest Minion Crafts [IRONMAN] (unique crafted: {result.get('unique_crafted', 0)}, {slot_label}, raw mats after Sacks/Storage/Chests)"
+    ]
+    if result.get("mode_warning"):
+        lines.append(f"[!] {result['mode_warning']}")
+
+    if result.get("diagnostic"):
+        lines.append(result["diagnostic"])
+        return "\n".join(lines)
+
+    if to_next > 0:
+        covered = result.get("slot_craftable_count", 0)
+        suffix = f" ({covered}/{to_next} craftable)" if covered < to_next else ""
+        lines.append(
+            f"Next {to_next} crafts{suffix}: Need {int(result.get('slot_missing_raw') or 0):,} raw mats "
+            f"(of {int(result.get('slot_total_raw') or 0):,} total) | NPC Coins: {_fmt_coins_zero(result.get('slot_npc_coins'))}"
+        )
+
+    cands = result.get("candidates") or []
+    total_cands = result.get("total_candidates", len(cands))
+    if not flat:
+        chains = result.get("grouped_chains") or []
+        lines.append(
+            f"Grouped Minion Chains ({len(chains)} chains across {len(cands)} of {total_cands} tiers, *=in next slot):"
+        )
+        label_w = max((len(str(c["label"])) for c in chains), default=15)
+        action_strs = [_format_chain_range(c) for c in chains]
+        act_w = max((len(s) for s in action_strs), default=16)
+        for chain, act_s in zip(chains, action_strs):
+            mark = "*" if chain.get("in_next_slot") else " "
+            miss_n = int(chain.get("total_missing_raw") or 0)
+            tot_n = int(chain.get("total_raw") or 0)
+            need_s = "[READY]" if miss_n == 0 else f"Need {miss_n:,} raw"
+            npc_s = _fmt_coins_zero(chain.get("total_npc_coins"))
+            unlock_s = str(chain.get("unlock_status") or "OK")
+            have_s = str(chain.get("owned_location") or "-")
+            lines.append(
+                f"  {mark} {chain['label']:<{label_w}} | {act_s:<{act_w}} | "
+                f"{need_s:<15} (Total: {tot_n:,}) | NPC: {npc_s:<7} | Unlock: {unlock_s} | Have: {have_s}"
+            )
+        if total_cands > len(cands):
+            lines.append(
+                f"  ... ({total_cands - len(cands)} more tiers; use --top {total_cands} to view all)"
+            )
+        return "\n".join(lines)
+
+    lines.append(f"Ranked Minion Tiers ({len(cands)} shown of {total_cands}):")
+    lines.append(
+        f"  {'Minion':<24} {'Tier':>4} {'Need Raw':>10} {'Total Raw':>10} {'NPC':>8} {'Slot':>4}  {'Unlock':<26}  Missing Raw Materials"
+    )
+    for cand in cands:
+        mats = (
+            "[READY]"
+            if cand["ready_to_craft"]
+            else sb_ironman.format_material_summary(cand["missing_materials"], max_items=3)
+        )
+        if len(mats) > 40:
+            mats = mats[:37] + "..."
+        slot_mark = "*" if cand.get("in_next_slot") else ""
+        name = cand["name"]
+        if len(name) > 24:
+            name = name[:21] + "..."
+        unlock_s = str(cand.get("unlock_status") or "OK")
+        if len(unlock_s) > 26:
+            unlock_s = unlock_s[:23] + "..."
+        lines.append(
+            f"  {name:<24} {cand['tier']:>4} "
+            f"{cand['missing_raw_count']:>10,} "
+            f"{cand['raw_total_count']:>10,} "
+            f"{_fmt_coins_zero(cand.get('npc_coins')):>8} "
+            f"{slot_mark:>4}  {unlock_s:<26}  {mats}"
+        )
+    if total_cands > len(cands):
+        lines.append(
+            f"  ... ({total_cands - len(cands)} more; use --top {total_cands} to view all)"
+        )
+    return "\n".join(lines)
+
+
 def format_cheapest_minions(result: dict, *, flat: bool = False) -> str:
     """Format compute_cheapest_minions output as compact grouped chains (default) or flat per-tier table."""
+    if result.get("ironman"):
+        return _format_cheapest_minions_ironman(result, flat=flat)
     next_slot_at = result.get("next_slot_at")
     to_next = int(result.get("to_next_slot") or 0)
     slot_label = (
@@ -1796,8 +2358,10 @@ def compute_forge_profit(
     max_hours: float = 0.0,
     all_tiers: bool = False,
     min_listings: int = 1,
+    ironman: bool = False,
+    island_chests: list[dict] | None = None,
 ) -> dict:
-    """Rank Forge recipes by after-tax coins/hour adjusted for Quick Forge, HOTM slots, and live AH supply."""
+    """Rank Forge recipes by after-tax coins/hour (or Ironman raw materials) adjusted for Quick Forge."""
     hotm = detail.get("hotm") or {}
     hotm_tier = int(hotm.get("tier") or 0)
     nodes = hotm.get("nodes") or {}
@@ -1809,6 +2373,20 @@ def compute_forge_profit(
     eff_min_listings = max(1, int(min_listings or 1))
 
     forge_catalog = (catalog or {}).get("forge") or []
+    if ironman:
+        return _compute_forge_ironman(
+            detail=detail,
+            catalog=catalog,
+            forge_catalog=forge_catalog,
+            hotm_tier=hotm_tier,
+            qf_level=qf_level,
+            reduction=reduction,
+            unlocked_slots=unlocked_slots,
+            max_hours=max_hours,
+            all_tiers=all_tiers,
+            island_chests=island_chests,
+        )
+
     recipes: list[dict] = []
     excluded_no_ah_count = 0
     excluded_low_liq_count = 0
@@ -1908,6 +2486,108 @@ def compute_forge_profit(
         "catalog_empty": catalog_empty,
         "diagnostic": diagnostic,
         "stale_sources": list(prices.stale_sources),
+        "ironman": False,
+    }
+
+
+def _compute_forge_ironman(
+    *,
+    detail: dict,
+    catalog: dict,
+    forge_catalog: list,
+    hotm_tier: int,
+    qf_level: int,
+    reduction: float,
+    unlocked_slots: int,
+    max_hours: float,
+    all_tiers: bool,
+    island_chests: list[dict] | None,
+) -> dict:
+    owned_pool = sb_ironman.build_owned_pool(detail, island_chests=island_chests)
+    recipes: list[dict] = []
+
+    for rec in forge_catalog:
+        if not isinstance(rec, dict):
+            continue
+        hotm_req = rec.get("hotm_req")
+        if not all_tiers and hotm_req is not None and int(hotm_req) > hotm_tier:
+            continue
+        duration = int(rec.get("duration") or 0)
+        if duration <= 0:
+            continue
+        adj_seconds = duration * (1.0 - reduction)
+        adj_hours = adj_seconds / 3600.0
+        if max_hours and max_hours > 0 and adj_hours > max_hours:
+            continue
+
+        inputs = list(rec.get("inputs") or [])
+        flat = sb_ironman.flatten_inputs_to_raw_materials(
+            inputs, catalog, owned_pool=owned_pool
+        )
+        output_id = str(rec.get("output_id") or "")
+        count = int(rec.get("count") or 1)
+        recipes.append(
+            {
+                "output_id": output_id,
+                "name": str(rec.get("name") or output_id),
+                "count": count,
+                "hotm_req": int(hotm_req) if hotm_req is not None else None,
+                "base_duration": duration,
+                "adj_duration": adj_seconds,
+                "base_hours": duration / 3600.0,
+                "adj_hours": adj_hours,
+                "inputs": inputs,
+                "raw_materials": flat["raw_materials"],
+                "missing_materials": flat["missing_materials"],
+                "npc_coins": flat["npc_coins"],
+                "ready_to_craft": flat["ready_to_craft"],
+                "total_raw_count": sum(flat["raw_materials"].values()),
+                "total_missing_count": flat["total_missing_count"],
+                "input_cost": None,
+                "sell_value": None,
+                "net_profit": None,
+                "profit_per_hour": None,
+                "all_slots_profit_per_hour": None,
+            }
+        )
+
+    recipes.sort(
+        key=lambda r: (
+            not r["ready_to_craft"],
+            r["total_missing_count"],
+            r["npc_coins"],
+            r["adj_hours"],
+            r["output_id"],
+        )
+    )
+    catalog_empty = not bool(forge_catalog)
+    diagnostic: str | None = None
+    if catalog_empty:
+        diagnostic = (
+            "No Forge recipes found in catalog (configure local Minecraft mod repo or run with local item data)."
+        )
+    elif not recipes:
+        diagnostic = "No Forge recipes matched your current HOTM/time filters."
+
+    return {
+        "hotm_tier": hotm_tier,
+        "quick_forge_level": qf_level,
+        "quick_forge_reduction": reduction,
+        "unlocked_slots": unlocked_slots,
+        "buy_mode": "ironman",
+        "sell_mode": "ironman",
+        "min_profit": 0.0,
+        "max_hours": float(max_hours),
+        "all_tiers": bool(all_tiers),
+        "min_listings": 0,
+        "excluded_no_ah_count": 0,
+        "excluded_low_liq_count": 0,
+        "recipes": recipes,
+        "catalog_empty": catalog_empty,
+        "diagnostic": diagnostic,
+        "stale_sources": [],
+        "ironman": True,
+        "ironman_banner": "AH/BZ flipping disabled on Ironman",
     }
 
 
@@ -1922,8 +2602,64 @@ def _format_forge_market(rec: dict) -> str:
     return src or "-"
 
 
+def _format_forge_ironman(result: dict, top: int = 15) -> str:
+    slots = int(result.get("unlocked_slots") or 0)
+    qf_lvl = int(result.get("quick_forge_level") or 0)
+    red_pct = float(result.get("quick_forge_reduction") or 0.0) * 100.0
+    lines = [
+        "=== Ironman Forge Recipe & Raw Materials Breakdown ===",
+        f"[IRONMAN] {result.get('ironman_banner') or 'AH/BZ flipping disabled on Ironman'} — showing raw base mats & Quick Forge durations.",
+    ]
+    if result.get("mode_warning"):
+        lines.append(f"[!] {result['mode_warning']}")
+    lines.append(
+        f"HOTM {result.get('hotm_tier', 0)} | Slots: {slots} | Quick Forge Lv {qf_lvl} (-{red_pct:.1f}%)"
+    )
+
+    if result.get("diagnostic"):
+        lines.append(result["diagnostic"])
+        return "\n".join(lines)
+
+    recipes = result.get("recipes") or []
+    shown = recipes[:top] if top and top > 0 else recipes
+    lines.append(f"Forge Recipes ({len(shown)} shown of {len(recipes)}):")
+    lines.append(
+        f"  {'Item':<26} {'HOTM':>4} {'Time':>7} {'Status':<16}  Raw Base Materials (Missing / Total)"
+    )
+    for rec in shown:
+        name = rec["name"]
+        if len(name) > 26:
+            name = name[:23] + "..."
+        req_str = f"T{rec['hotm_req']}" if rec.get("hotm_req") is not None else "-"
+        status = (
+            "[READY]"
+            if rec["ready_to_craft"]
+            else f"need {rec['total_missing_count']:,}"
+        )
+        mats_s = (
+            sb_ironman.format_material_summary(
+                rec["raw_materials"], max_items=4, npc_coins=rec["npc_coins"]
+            )
+            if rec["ready_to_craft"]
+            else sb_ironman.format_material_summary(
+                rec["missing_materials"], max_items=4, npc_coins=rec["npc_coins"]
+            )
+            + f" (total raw: {rec['total_raw_count']:,})"
+        )
+        lines.append(
+            f"  {name:<26} {req_str:>4} {rec['adj_hours']:>6.2f}h {status:<16}  {mats_s}"
+        )
+    if len(recipes) > len(shown):
+        lines.append(
+            f"  ... ({len(recipes) - len(shown)} more; use --top {len(recipes)} to view all)"
+        )
+    return "\n".join(lines)
+
+
 def format_forge_profit(result: dict, top: int = 15) -> str:
     """Format compute_forge_profit output as a scannable CLI report."""
+    if result.get("ironman"):
+        return _format_forge_ironman(result, top=top)
     slots = int(result.get("unlocked_slots") or 0)
     qf_lvl = int(result.get("quick_forge_level") or 0)
     red_pct = float(result.get("quick_forge_reduction") or 0.0) * 100.0
@@ -2582,8 +3318,9 @@ def compute_cheapest_attributes(
     alignment: str | None = None,
     include_locked: bool = False,
     top: int | None = None,
+    ironman: bool = False,
 ) -> dict:
-    """Rank Hunting Attribute Shard level-ups by marginal coins per +1 SkyBlock XP."""
+    """Rank Hunting Attribute Shard level-ups by marginal coins/XP (or Ironman box/remaining shards)."""
     api_loaded, skills_enabled, hunting_level = _extract_hunting_level(detail)
 
     norm_user: dict[str, dict] = {}
@@ -2611,6 +3348,21 @@ def compute_cheapest_attributes(
 
     chains: list[list[dict]] = []
     locked_all: list[dict] = []
+
+    if ironman:
+        return _compute_attributes_ironman(
+            api_loaded=api_loaded,
+            skills_enabled=skills_enabled,
+            hunting_level=hunting_level,
+            attrs_raw=attrs_raw,
+            norm_user=norm_user,
+            levelling=levelling,
+            unconsumable=unconsumable,
+            alignment_filter=alignment_filter,
+            alignment_needle=alignment_needle,
+            include_locked=include_locked,
+            top=top,
+        )
 
     for attr in attrs_raw:
         if not isinstance(attr, dict):
@@ -2733,11 +3485,250 @@ def compute_cheapest_attributes(
         "locked_omitted_count": 0 if include_locked else len(locked_all),
         "catalog_empty": not bool(attrs_raw),
         "stale_sources": list(prices.stale_sources),
+        "ironman": False,
     }
+
+
+def _compute_attributes_ironman(
+    *,
+    api_loaded: bool,
+    skills_enabled: bool,
+    hunting_level: int,
+    attrs_raw: list,
+    norm_user: dict[str, dict],
+    levelling: dict[str, list[int]],
+    unconsumable: set[str],
+    alignment_filter: str | None,
+    alignment_needle: str | None,
+    include_locked: bool,
+    top: int | None,
+) -> dict:
+    chains: list[list[dict]] = []
+    locked_all: list[dict] = []
+
+    for attr in attrs_raw:
+        if not isinstance(attr, dict):
+            continue
+        shard_id = str(attr.get("shardId") or "").strip()
+        shard_key = shard_id.lower()
+        bazaar_name = str(attr.get("bazaarName") or "").strip()
+        bazaar_key = bazaar_name.upper()
+        internal_name = str(attr.get("internalName") or "").strip().upper()
+        if (
+            (bazaar_key and bazaar_key in unconsumable)
+            or (internal_name and internal_name in unconsumable)
+            or (shard_key and shard_key.upper() in unconsumable)
+        ):
+            continue
+
+        attr_alignment = str(attr.get("alignment") or "").strip()
+        if alignment_needle is not None and attr_alignment.lower() != alignment_needle:
+            continue
+
+        rarity = str(attr.get("rarity") or "COMMON").strip().upper()
+        increments = levelling.get(rarity) or []
+        if not increments:
+            continue
+
+        display_name = str(
+            attr.get("displayName") or attr.get("abilityName") or shard_id or bazaar_name
+        ).strip()
+        u_entry = norm_user.get(shard_key) or {}
+        owned = _clamp_nonneg_int(u_entry.get("owned"))
+        syphoned = _clamp_nonneg_int(u_entry.get("syphoned"))
+        current_level, partial = attribute_level_from_syphoned(syphoned, increments)
+        if current_level >= len(increments):
+            continue
+
+        hunting_req = HUNTING_REQ_BY_RARITY.get(rarity, 0)
+        owned_rem = owned
+        chain: list[dict] = []
+        for target_lvl in range(current_level + 1, len(increments) + 1):
+            inc = increments[target_lvl - 1]
+            needed_shards = max(0, inc - partial) if target_lvl == current_level + 1 else inc
+            owned_used = min(owned_rem, needed_shards)
+            owned_rem -= owned_used
+            rem_shards = needed_shards - owned_used
+            free_in_box = rem_shards == 0
+            chain.append(
+                {
+                    "shard_id": shard_id,
+                    "bazaar_name": bazaar_name,
+                    "name": display_name,
+                    "rarity": rarity,
+                    "alignment": attr_alignment,
+                    "from_level": target_lvl - 1,
+                    "to_level": target_lvl,
+                    "xp": 1,
+                    "needed_shards": needed_shards,
+                    "owned_used": owned_used,
+                    "buy_shards": rem_shards,
+                    "remaining_shards": rem_shards,
+                    "free_in_box": free_in_box,
+                    "unit_price": None,
+                    "step_cost": None,
+                    "free": free_in_box,
+                    "hunting_req": hunting_req,
+                }
+            )
+        if not chain:
+            continue
+        if hunting_level < hunting_req:
+            locked_all.append(chain[0])
+        else:
+            chains.append(chain)
+
+    heap: list[tuple[int, int, int, str, str, int, int]] = []
+    for chain_idx, chain in enumerate(chains):
+        first = chain[0]
+        heapq.heappush(
+            heap,
+            (
+                0 if first["free_in_box"] else 1,
+                first["remaining_shards"],
+                first["needed_shards"],
+                first["name"].lower(),
+                first["shard_id"],
+                chain_idx,
+                0,
+            ),
+        )
+
+    picked_steps: list[dict] = []
+    while heap:
+        _free_r, _rem, _need, _nm, _sid, chain_idx, pos = heapq.heappop(heap)
+        step = chains[chain_idx][pos]
+        picked_steps.append(step)
+        nxt_pos = pos + 1
+        if nxt_pos < len(chains[chain_idx]):
+            nxt = chains[chain_idx][nxt_pos]
+            heapq.heappush(
+                heap,
+                (
+                    0 if nxt["free_in_box"] else 1,
+                    nxt["remaining_shards"],
+                    nxt["needed_shards"],
+                    nxt["name"].lower(),
+                    nxt["shard_id"],
+                    chain_idx,
+                    nxt_pos,
+                ),
+            )
+
+    locked_all.sort(
+        key=lambda c: (
+            0 if c["free_in_box"] else 1,
+            c["remaining_shards"],
+            c["hunting_req"],
+            c["name"].lower(),
+            c["shard_id"],
+        )
+    )
+    steps_out = picked_steps[:top] if top is not None and top > 0 else picked_steps
+    total_xp = sum(s["xp"] for s in picked_steps)
+    free_steps_count = sum(1 for s in picked_steps if s["free_in_box"])
+    return {
+        "api_loaded": api_loaded,
+        "skills_enabled": skills_enabled,
+        "hunting_level": hunting_level,
+        "buy_mode": "ironman",
+        "budget": None,
+        "alignment": alignment_filter,
+        "include_locked": include_locked,
+        "top": top,
+        "steps": steps_out,
+        "total_steps": len(picked_steps),
+        "shopping_list": [],
+        "total_attributes": len({s["shard_id"] for s in picked_steps}),
+        "total_xp": total_xp,
+        "total_cost": None,
+        "free_steps_count": free_steps_count,
+        "locked": locked_all if include_locked else [],
+        "locked_omitted_count": 0 if include_locked else len(locked_all),
+        "catalog_empty": not bool(attrs_raw),
+        "stale_sources": [],
+        "ironman": True,
+    }
+
+
+def _format_attributes_ironman(result: dict, top: int = 15) -> str:
+    align_note = f", alignment={result['alignment']}" if result.get("alignment") else ""
+    lines = [
+        f"Attribute Shards [IRONMAN] (Hunting {result.get('hunting_level', 0)}{align_note}) — Bazaar costs omitted"
+    ]
+    if result.get("mode_warning"):
+        lines.append(f"[!] {result['mode_warning']}")
+    if not result.get("api_loaded"):
+        lines.append(
+            "[!] API profile not loaded (missing profile_detail.json); assuming Hunting 0 (COMMON unlocked only)."
+        )
+    elif result.get("skills_enabled") is False:
+        lines.append(
+            "[!] Skills API is OFF — assuming Hunting 0 (COMMON unlocked only)."
+        )
+    if result.get("catalog_empty"):
+        lines.append("No attribute shards found in catalog.")
+        return "\n".join(lines)
+
+    steps = result.get("steps") or []
+    shown = steps[:top] if top and top > 0 else steps
+    total_steps = result.get("total_steps", len(steps))
+    lines.append(
+        f"Syphon & Hunting Steps ({len(shown)} shown of {total_steps}, "
+        f"FREE IN BOX steps: {result.get('free_steps_count', 0)}, total +{result.get('total_xp', 0)} SB XP):"
+    )
+    if not shown:
+        lines.append("  (none)")
+    else:
+        lines.append(
+            f"  {'Attribute':<24} {'Rarity':<9} {'Step':<9} {'+XP':>4} {'Box':>5} {'Need':>5}  {'Status'}"
+        )
+        for step in shown:
+            name = step["name"]
+            if len(name) > 24:
+                name = name[:21] + "..."
+            lv_str = f"Lv {step['from_level']}->{step['to_level']}"
+            status = (
+                "FREE IN BOX"
+                if step.get("free_in_box")
+                else f"Need {step['remaining_shards']} shards"
+            )
+            lines.append(
+                f"  {name:<24} {step['rarity']:<9} {lv_str:<9} "
+                f"{'+1':>4} {step['owned_used']:>5} {step['remaining_shards']:>5}  {status}"
+            )
+        if total_steps > len(shown):
+            lines.append(
+                f"  ... ({total_steps - len(shown)} more; use --top {total_steps} to view all)"
+            )
+
+    locked = result.get("locked") or []
+    if result.get("include_locked"):
+        lines.append(f"Locked Attributes (unmet Hunting level: {len(locked)}):")
+        if not locked:
+            lines.append("  (none)")
+        else:
+            for cand in locked:
+                st = (
+                    "FREE IN BOX"
+                    if cand.get("free_in_box")
+                    else f"Need {cand['remaining_shards']} shards"
+                )
+                lines.append(
+                    f"  {cand['name']} ({cand['rarity']}) Lv {cand['from_level']}->{cand['to_level']} "
+                    f"+1 SB XP, {st} [LOCKED: Hunting {cand['hunting_req']}]"
+                )
+    elif result.get("locked_omitted_count"):
+        lines.append(
+            f"({result['locked_omitted_count']} locked attributes hidden; pass --include-locked to show)"
+        )
+    return "\n".join(lines)
 
 
 def format_cheapest_attributes(result: dict, top: int = 15) -> str:
     """Format compute_cheapest_attributes output as a concise CLI report."""
+    if result.get("ironman"):
+        return _format_attributes_ironman(result, top=top)
     align_note = f", alignment={result['alignment']}" if result.get("alignment") else ""
     budget_note = (
         f", budget={sb_prices.fmt_coins(result['budget'])}"
@@ -2853,6 +3844,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="Bypass price/static TTL caches and fetch live data",
     )
+    common.add_argument(
+        "--mode",
+        choices=("auto", "normal", "ironman"),
+        default=argparse.SUPPRESS,
+        help="Profile mode override (auto detects Ironman/Stranded from profile, default auto)",
+    )
 
     parser = argparse.ArgumentParser(
         description="Hypixel SkyBlock optimizers (missing-mp, donatable-museum, cheapest-minions, forge-profit, rift-checklist, cheapest-attributes, shard-plan)."
@@ -2862,6 +3859,12 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="Bypass price/static TTL caches and fetch live data",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("auto", "normal", "ironman"),
+        default=argparse.SUPPRESS,
+        help="Profile mode override (auto detects Ironman/Stranded from profile, default auto)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -3365,7 +4368,22 @@ def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:]) if argv is None else list(argv)
     args = parser.parse_args(_prepare_rift_mark_argv(raw_argv))
     refresh = bool(getattr(args, "refresh", False))
-    need_prices = args.command not in ("rift-checklist", "rift-mark", "bestiary-plan")
+    mode_arg = getattr(args, "mode", "auto")
+    need_prices = args.command not in (
+        "rift-checklist",
+        "rift-mark",
+        "bestiary-plan",
+    ) and not (
+        mode_arg == "ironman"
+        and args.command
+        in (
+            "missing-mp",
+            "cheapest-minions",
+            "forge-profit",
+            "cheapest-attributes",
+            "shard-plan",
+        )
+    )
 
     if args.command == "shard-plan":
         valid_domains = ", ".join(sorted(sb_shards.CONTENT_DOMAINS.keys()))
@@ -3423,6 +4441,8 @@ def main(argv: list[str] | None = None) -> int:
     detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
         refresh=refresh, need_prices=need_prices
     )
+    effective_mode, mode_warning = sb_ironman.resolve_profile_mode(detail, mode_arg)
+    is_ironman = effective_mode == "ironman"
     if detail is None and args.command not in (
         "rift-checklist",
         "rift-mark",
@@ -3501,7 +4521,10 @@ def main(argv: list[str] | None = None) -> int:
             alignment=args.alignment,
             include_locked=args.include_locked,
             top=args.top,
+            ironman=is_ironman,
         )
+        if mode_warning:
+            res["mode_warning"] = mode_warning
         print(format_cheapest_attributes(res, top=args.top))
         return 0
 
@@ -3538,7 +4561,10 @@ def main(argv: list[str] | None = None) -> int:
             top=args.top,
             skyblockapi_loaded=skyblockapi_loaded,
             lore_loaded=lore_loaded,
+            ironman=is_ironman,
         )
+        if mode_warning:
+            res["mode_warning"] = mode_warning
         print(sb_shards.format_shard_plan(res))
         return 0
 
@@ -3618,7 +4644,10 @@ def main(argv: list[str] | None = None) -> int:
             include_unavailable=args.include_unavailable,
             island_chests=island_chests,
             catalog=catalog,
+            ironman=is_ironman,
         )
+        if mode_warning:
+            res["mode_warning"] = mode_warning
         print(format_missing_mp(res, top=args.top))
         return 0
 
@@ -3657,7 +4686,10 @@ def main(argv: list[str] | None = None) -> int:
             top=args.top,
             island_chests=island_chests,
             placed_minions=placed_minions,
+            ironman=is_ironman,
         )
+        if mode_warning:
+            res["mode_warning"] = mode_warning
         print(format_cheapest_minions(res, flat=args.flat))
         return 0
 
@@ -3673,7 +4705,11 @@ def main(argv: list[str] | None = None) -> int:
             max_hours=args.max_hours,
             all_tiers=args.all_tiers,
             min_listings=args.min_listings,
+            ironman=is_ironman,
+            island_chests=island_chests,
         )
+        if mode_warning:
+            res["mode_warning"] = mode_warning
         print(format_forge_profit(res, top=args.top))
         return 0
 
@@ -3711,10 +4747,13 @@ def main(argv: list[str] | None = None) -> int:
                 sell_mode=args.sell_mode,
                 include_all=args.include_all,
                 top=args.top,
+                ironman=is_ironman,
             )
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
+        if mode_warning:
+            res["mode_warning"] = mode_warning
         print(sb_bits.format_bits_roi(res))
         return 0
 

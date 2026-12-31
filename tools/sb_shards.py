@@ -680,31 +680,45 @@ def _compute_milestone(
     milestone_level: int,
     unit_price: float | None,
     cash_baseline: float | None,
+    ironman: bool = False,
 ) -> dict:
     if current_level >= milestone_level:
         shards_needed = 0
         owned_used = 0
         buy_count = 0
-        cost: float | None = 0.0
+        cost: float | None = None if ironman else 0.0
     else:
         total_req = sum(increments[:milestone_level])
         shards_needed = max(0, total_req - syphoned)
         owned_used = min(owned, shards_needed)
         buy_count = shards_needed - owned_used
-        if buy_count == 0:
+        if ironman:
+            cost = None
+        elif buy_count == 0:
             cost = 0.0
         elif unit_price is not None:
             cost = float(buy_count) * float(unit_price)
         else:
             cost = None
 
-    pct, affordability = classify_affordability(
-        cost,
-        cash_baseline,
-        current_level=current_level,
-        buy_count=buy_count,
-        target_level=milestone_level,
-    )
+    if ironman:
+        pct = None
+        if current_level >= 10:
+            affordability = "MAXED"
+        elif current_level >= milestone_level:
+            affordability = "REACHED"
+        elif buy_count <= 0:
+            affordability = "FREE IN BOX"
+        else:
+            affordability = f"NEED {buy_count}"
+    else:
+        pct, affordability = classify_affordability(
+            cost,
+            cash_baseline,
+            current_level=current_level,
+            buy_count=buy_count,
+            target_level=milestone_level,
+        )
     return {
         "level": milestone_level,
         "shards_needed": shards_needed,
@@ -792,6 +806,7 @@ def _build_plan_entry(
     cash_baseline: float | None,
     match_tier: str,
     match_score: int,
+    ironman: bool = False,
 ) -> dict | None:
     shard_id = str(attr.get("shardId") or "").strip()
     shard_key = shard_id.lower()
@@ -816,14 +831,28 @@ def _build_plan_entry(
     syphoned = _clamp_nonneg_int(u_entry.get("syphoned"))
     current_level, partial = sb_prices.attribute_level_from_syphoned(syphoned, increments)
 
-    unit_price, price_source = (
-        prices.buy_price(bazaar_key, mode=buy_mode)
-        if (bazaar_key and prices is not None)
-        else (None, "missing")
-    )
+    if ironman:
+        unit_price, price_source = (None, "ironman")
+    else:
+        unit_price, price_source = (
+            prices.buy_price(bazaar_key, mode=buy_mode)
+            if (bazaar_key and prices is not None)
+            else (None, "missing")
+        )
     hunting_req = HUNTING_REQ_BY_RARITY.get(rarity, 0)
     locked = hunting_level < hunting_req
 
+    next_level = min(len(increments), current_level + 1)
+    next_m = _compute_milestone(
+        current_level=current_level,
+        syphoned=syphoned,
+        owned=owned,
+        increments=increments,
+        milestone_level=next_level,
+        unit_price=unit_price,
+        cash_baseline=cash_baseline,
+        ironman=ironman,
+    )
     target_m = _compute_milestone(
         current_level=current_level,
         syphoned=syphoned,
@@ -832,6 +861,7 @@ def _build_plan_entry(
         milestone_level=target_level,
         unit_price=unit_price,
         cash_baseline=cash_baseline,
+        ironman=ironman,
     )
     max_m = _compute_milestone(
         current_level=current_level,
@@ -841,6 +871,7 @@ def _build_plan_entry(
         milestone_level=len(increments),
         unit_price=unit_price,
         cash_baseline=cash_baseline,
+        ironman=ironman,
     )
 
     return {
@@ -863,9 +894,29 @@ def _build_plan_entry(
         "price_source": price_source,
         "match_tier": match_tier,
         "match_score": match_score,
+        "next": next_m,
         "target": target_m,
         "max": max_m,
     }
+
+
+def _ironman_sort_key(item: dict) -> tuple:
+    target_free = item["target"]["affordability"] == "FREE IN BOX"
+    next_free = item["next"]["affordability"] == "FREE IN BOX"
+    free_rank = 0 if target_free else (1 if next_free else 2)
+    tier_rank = {"Explicit": 0, "Direct": 1, "Stat": 2}.get(item["match_tier"], 3)
+    rarity_rank = _RARITY_ORDER.get(item["rarity"], 99)
+    return (
+        free_rank,
+        tier_rank,
+        -item["match_score"],
+        item["next"]["buy_count"],
+        item["target"]["buy_count"],
+        item["max"]["buy_count"],
+        rarity_rank,
+        item["display_name"].lower(),
+        item["shard_id"],
+    )
 
 
 def _tier_sort_key(item: dict) -> tuple:
@@ -903,6 +954,7 @@ def compute_shard_plan(
     top: int = 15,
     skyblockapi_loaded: bool = True,
     lore_loaded: bool = True,
+    ironman: bool = False,
 ) -> dict:
     """Compute a content-aware and/or explicit Attribute Shard upgrade plan."""
     if buy_mode not in ("instant", "order"):
@@ -961,6 +1013,7 @@ def compute_shard_plan(
                 cash_baseline=cash_baseline,
                 match_tier="Explicit",
                 match_score=100,
+                ironman=ironman,
             )
             if entry is not None:
                 seen_ids.add(sid_key)
@@ -1012,6 +1065,7 @@ def compute_shard_plan(
                 cash_baseline=cash_baseline,
                 match_tier=tier,
                 match_score=score,
+                ironman=ironman,
             )
             if entry is None:
                 continue
@@ -1026,30 +1080,46 @@ def compute_shard_plan(
             seen_ids.add(sid_key)
             domain_items.append(entry)
 
-    domain_items.sort(key=_tier_sort_key)
+    if ironman:
+        explicit_items.sort(key=_ironman_sort_key)
+        domain_items.sort(key=_ironman_sort_key)
+    else:
+        domain_items.sort(key=_tier_sort_key)
     combined = explicit_items + domain_items
     total_matched = len(combined)
     displayed = combined[:top] if (top is not None and top > 0) else combined
 
-    total_target_cost = sum(
-        item["target"]["cost"] for item in displayed if item["target"]["cost"] is not None
+    total_target_cost = (
+        None
+        if ironman
+        else sum(
+            item["target"]["cost"] for item in displayed if item["target"]["cost"] is not None
+        )
     )
-    total_max_cost = sum(
-        item["max"]["cost"] for item in displayed if item["max"]["cost"] is not None
+    total_max_cost = (
+        None
+        if ironman
+        else sum(
+            item["max"]["cost"] for item in displayed if item["max"]["cost"] is not None
+        )
     )
     free_in_box_count = sum(
         1
         for item in displayed
-        if item["target"]["affordability"] == "FREE IN BOX"
+        if item["next"]["affordability"] == "FREE IN BOX"
+        or item["target"]["affordability"] == "FREE IN BOX"
         or item["max"]["affordability"] == "FREE IN BOX"
     )
+    total_next_shards = sum(item["next"]["buy_count"] for item in displayed)
+    total_target_shards = sum(item["target"]["buy_count"] for item in displayed)
+    total_max_shards = sum(item["max"]["buy_count"] for item in displayed)
 
     return {
         "content_domain": domain,
         "target_level": clamped_target,
         "buy_mode": buy_mode,
-        "cash_baseline": cash_baseline,
-        "cash_source": cash_source,
+        "cash_baseline": None if ironman else cash_baseline,
+        "cash_source": "ironman" if ironman else cash_source,
         "hunting_level": hunting_level,
         "api_loaded": api_loaded,
         "skills_enabled": skills_enabled,
@@ -1062,7 +1132,11 @@ def compute_shard_plan(
         "skipped_maxed_count": skipped_maxed_count,
         "total_target_cost": total_target_cost,
         "total_max_cost": total_max_cost,
+        "total_next_shards": total_next_shards,
+        "total_target_shards": total_target_shards,
+        "total_max_shards": total_max_shards,
         "free_in_box_count": free_in_box_count,
+        "ironman": ironman,
     }
 
 
@@ -1086,8 +1160,106 @@ def _truncate(text: str, width: int) -> str:
     return text[: max(1, width - 3)] + "..."
 
 
+def _format_milestone_cell_ironman(m: dict) -> str:
+    tag = m["affordability"]
+    if tag == "MAXED":
+        return "MAXED"
+    if tag == "REACHED":
+        return "DONE (0)"
+    if tag == "FREE IN BOX":
+        return f"{m['owned_used']}box FREE IN BOX"
+    if m["owned_used"] > 0:
+        return f"need {m['buy_count']} (box:{m['owned_used']})"
+    return f"need {m['buy_count']}"
+
+
+def _format_shard_plan_ironman(result: dict) -> str:
+    domain = result.get("content_domain")
+    title_scope = f"Domain: {domain}" if domain else "Explicit Shards"
+    lines = [
+        f"Attribute Shard Plan [IRONMAN] | {title_scope} "
+        f"(Target Lv {result.get('target_level', 5)}, "
+        f"Hunting {result.get('hunting_level', 0)}) — Bazaar costs omitted"
+    ]
+    if result.get("mode_warning"):
+        lines.append(f"[!] {result['mode_warning']}")
+    if not result.get("api_loaded"):
+        lines.append(
+            "[!] Profile detail not loaded; assuming Hunting 0 (COMMON unlocked only)."
+        )
+    elif result.get("skills_enabled") is False:
+        lines.append("[!] Skills API visibility disabled; Hunting level reported as 0.")
+    if not result.get("skyblockapi_loaded"):
+        lines.append(
+            "[!] SkyBlockAPI attribute_data.json not found; assuming syphoned=0 and box owned=0."
+        )
+    if not result.get("lore_loaded"):
+        lines.append("[!] NEU item lore not loaded; falling back to catalog ability names.")
+    for q in result.get("unmatched_queries") or []:
+        lines.append(f"[!] Unrecognized shard query: '{q}'")
+
+    items = result.get("items") or []
+    if not items:
+        lines.append("No matching Attribute Shards found for current filters.")
+    else:
+        tgt_hdr = f"To Lv {result.get('target_level', 5)}"
+        header = (
+            f"{'Shard':<24} {'Rar/Req':<7} {'Tier':<4} {'Lv':<8} {'Box':>4} "
+            f"{'To Next':<20} {tgt_hdr:<20} {'To Max 10':<20} {'Effect'}"
+        )
+        lines.append(header)
+        lines.append("-" * min(155, len(header) + 38))
+        for item in items:
+            shard_label = _truncate(f"{item['display_name']} ({item['shard_id']})", 24)
+            rar_short = _RARITY_SHORT.get(item["rarity"], "?")
+            req_str = f"{rar_short}/H{item['hunting_req']}"
+            tier_short = {"Explicit": "Exp", "Direct": "Dir", "Stat": "Stat"}.get(
+                item["match_tier"], item["match_tier"][:4]
+            )
+            tgt_lv = result.get("target_level", 5)
+            if item["current_level"] < tgt_lv:
+                lv_str = f"{item['current_level']}->{tgt_lv}/{item['max_level']}"
+            else:
+                lv_str = f"{item['current_level']}/{item['max_level']}"
+            next_cell = _format_milestone_cell_ironman(item["next"])
+            tgt_cell = _format_milestone_cell_ironman(item["target"])
+            max_cell = _format_milestone_cell_ironman(item["max"])
+            raw_effect = item.get("effect") or item.get("ability") or ""
+            lock_prefix = f"[LOCKED H{item['hunting_req']}] " if item.get("locked") else ""
+            effect_str = lock_prefix + _truncate(raw_effect, 50)
+            lines.append(
+                f"{shard_label:<24} {req_str:<7} {tier_short:<4} {lv_str:<8} "
+                f"{item['owned']:>4} {next_cell:<20} {tgt_cell:<20} {max_cell:<20} {effect_str}"
+            )
+
+    lines.append("")
+    lines.append(
+        f"Summary ({len(items)}/{result.get('total_matched', len(items))} shown): "
+        f"Shards Needed -> Next Lv = {result.get('total_next_shards', 0)} | "
+        f"To Lv {result.get('target_level', 5)} = {result.get('total_target_shards', 0)} | "
+        f"To Max 10 = {result.get('total_max_shards', 0)} | "
+        f"Free in Box: {result.get('free_in_box_count', 0)}"
+    )
+
+    hidden_parts: list[str] = []
+    if result.get("skipped_locked_count"):
+        hidden_parts.append(
+            f"{result['skipped_locked_count']} locked (pass --include-locked)"
+        )
+    if result.get("skipped_maxed_count"):
+        hidden_parts.append(
+            f"{result['skipped_maxed_count']} maxed (pass --include-maxed)"
+        )
+    if hidden_parts:
+        lines.append("Hidden: " + ", ".join(hidden_parts))
+
+    return "\n".join(lines)
+
+
 def format_shard_plan(result: dict) -> str:
     """Format compute_shard_plan output as a scannable CLI report."""
+    if result.get("ironman"):
+        return _format_shard_plan_ironman(result)
     domain = result.get("content_domain")
     title_scope = f"Domain: {domain}" if domain else "Explicit Shards"
     cash_str = sb_prices.fmt_coins(result.get("cash_baseline"))

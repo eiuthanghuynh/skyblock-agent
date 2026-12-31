@@ -13,6 +13,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from sb_constants import BAZAAR_BASE_TAX, ah_bin_fees  # noqa: E402
+import sb_ironman  # noqa: E402
 import sb_prices  # noqa: E402
 
 BASE_BITS_PER_COOKIE: int = 4800
@@ -520,8 +521,9 @@ def compute_bits_roi(
     sell_mode: str = "offer",
     include_all: bool = False,
     top: int = 15,
+    ironman: bool = False,
 ) -> dict:
-    """Rank Bits Shop items by after-tax coins/Bit and compute Booster Cookie ROI."""
+    """Rank Bits Shop items by after-tax coins/Bit (or Ironman utility priority) and Booster Cookie ROI."""
     if buy_mode not in ("instant", "order"):
         raise ValueError(f"Unsupported buy mode: {buy_mode}")
     if sell_mode not in ("offer", "instant"):
@@ -557,6 +559,26 @@ def compute_bits_roi(
     bits_per_cookie = int(round(BASE_BITS_PER_COOKIE * multiplier))
 
     cookie_cost, cookie_source = prices.buy_price("BOOSTER_COOKIE", mode=buy_mode)
+
+    if ironman:
+        return _compute_bits_ironman(
+            prices=prices,
+            catalog=catalog,
+            rank_key=rank_key,
+            rank_name=rank_name,
+            rank_source=rank_source,
+            multiplier=multiplier,
+            bits_per_cookie=bits_per_cookie,
+            cookie_cost=cookie_cost,
+            cookie_source=cookie_source,
+            community_center=community_center,
+            shards_catalog=shards_catalog,
+            items_by_id=items_by_id,
+            buy_mode=buy_mode,
+            sell_mode=sell_mode,
+            include_all=include_all,
+            top=top,
+        )
 
     catalog_by_id = {
         str(entry["result_id"]): entry
@@ -719,11 +741,190 @@ def compute_bits_roi(
         "hidden_count": hidden_count,
         "include_all": include_all,
         "stale_sources": list(prices.stale_sources or []),
+        "ironman": False,
     }
+
+
+def _compute_bits_ironman(
+    *,
+    prices: sb_prices.MarketPrices,
+    catalog: list[dict],
+    rank_key: str,
+    rank_name: str,
+    rank_source: str,
+    multiplier: float,
+    bits_per_cookie: int,
+    cookie_cost: float | None,
+    cookie_source: str,
+    community_center: dict | None,
+    shards_catalog: dict | None,
+    items_by_id: dict[str, dict] | None,
+    buy_mode: str,
+    sell_mode: str,
+    include_all: bool,
+    top: int,
+) -> dict:
+    bits_available = _extract_bits_available(community_center)
+    priority_index = {
+        item_id: idx for idx, item_id in enumerate(sb_ironman.IRONMAN_UTILITY_BITS_PRIORITY)
+    }
+
+    all_rows: list[dict] = []
+    for entry in catalog:
+        if not isinstance(entry, dict) or not entry.get("result_id"):
+            continue
+        item_id = str(entry["result_id"])
+        bits_cost = int(entry["bits_cost"])
+        extra_costs = list(entry.get("extra_costs") or [])
+        priority_rank = priority_index.get(item_id)
+        can_buy = bits_available >= bits_cost
+        bits_needed = max(0, bits_cost - bits_available)
+        cookies_needed = (
+            math.ceil(bits_cost / bits_per_cookie) if bits_per_cookie > 0 else None
+        )
+        all_rows.append(
+            {
+                "item_id": item_id,
+                "name": _item_display_name(
+                    item_id, items_by_id=items_by_id, shards_catalog=shards_catalog
+                ),
+                "market_id": item_id,
+                "source": "ironman",
+                "bits_cost": bits_cost,
+                "effective_bits": bits_cost,
+                "extra_costs": extra_costs,
+                "extra_coin_cost": 0.0,
+                "gross_price": None,
+                "fee": 0.0,
+                "tax": 0.0,
+                "net_proceeds": None,
+                "net_coin_gain": None,
+                "coins_per_bit": None,
+                "low_liq": False,
+                "ah_count": None,
+                "untradeable": False,
+                "priority_rank": priority_rank,
+                "can_buy": can_buy,
+                "bits_needed": bits_needed,
+                "cookies_needed": cookies_needed,
+                "status": "CAN BUY" if can_buy else f"Need {bits_needed:,} more Bits",
+                "note": "",
+            }
+        )
+
+    all_rows.sort(
+        key=lambda r: (
+            0 if r["priority_rank"] is not None else 1,
+            r["priority_rank"] if r["priority_rank"] is not None else 9999,
+            0 if r["can_buy"] else 1,
+            r["bits_cost"],
+            r["item_id"],
+        )
+    )
+    priority_rows = [r for r in all_rows if r["priority_rank"] is not None]
+    rows_pool = all_rows if (include_all or not priority_rows) else priority_rows
+    hidden_count = len(all_rows) - len(rows_pool)
+    displayed_rows = rows_pool[:top] if top and top > 0 else rows_pool
+
+    cookie_cost_per_bit = (
+        cookie_cost / bits_per_cookie
+        if cookie_cost is not None and bits_per_cookie > 0
+        else None
+    )
+
+    return {
+        "fame_rank": rank_key,
+        "fame_rank_name": rank_name,
+        "rank_source": rank_source,
+        "multiplier": multiplier,
+        "bits_per_cookie": bits_per_cookie,
+        "cookie_cost": cookie_cost,
+        "cookie_source": cookie_source,
+        "cookie_cost_per_bit": cookie_cost_per_bit,
+        "buy_mode": buy_mode,
+        "sell_mode": sell_mode,
+        "best_liquid": None,
+        "best_liquid_fallback": False,
+        "best_cpb": None,
+        "cookie_gross": None,
+        "cookie_net": None,
+        "break_even_cpb": cookie_cost_per_bit,
+        "bits_available": bits_available,
+        "available_bits_value": None,
+        "rows": displayed_rows,
+        "all_rows": all_rows,
+        "actionable_count": len(rows_pool),
+        "total_count": len(all_rows),
+        "hidden_count": hidden_count,
+        "include_all": include_all,
+        "stale_sources": list(prices.stale_sources or []),
+        "ironman": True,
+    }
+
+
+def _format_bits_roi_ironman(res: dict) -> str:
+    lines: list[str] = ["=== Ironman Bits Utility & Booster Cookie Guide ==="]
+    if res.get("mode_warning"):
+        lines.append(f"[!] {res['mode_warning']}")
+    lines.append(
+        "[IRONMAN] AH/BZ sell arbitrage disabled — showing Special Bazaar Booster Cookie cost & utility priorities."
+    )
+    stale = res.get("stale_sources") or []
+    if stale:
+        lines.append(f"[WARN] Stale market cache: {', '.join(stale)}")
+
+    lines.append(
+        f"Fame Rank: {res['fame_rank_name']} ({res['fame_rank']}, {res['multiplier']:.2f}x"
+        f" via {res['rank_source']}) | Bits/Cookie: {res['bits_per_cookie']:,}"
+    )
+    cookie_str = sb_prices.fmt_coins(res.get("cookie_cost"))
+    cpb_cost_str = sb_prices.fmt_coins(res.get("cookie_cost_per_bit"))
+    lines.append(
+        f"Special Bazaar Booster Cookie ({res['buy_mode']} buy): {cookie_str} -> "
+        f"{res['bits_per_cookie']:,} Bits ({cpb_cost_str}/Bit cost)"
+    )
+    bits_avail = int(res.get("bits_available") or 0)
+    lines.append(f"Available Bits: {bits_avail:,}")
+
+    rows = res.get("rows") or []
+    lines.append("")
+    if not rows:
+        lines.append("  (no Bits Shop items to display)")
+    else:
+        lines.append(
+            f"  {'Item':<32} {'Prio':>4} {'Bits':>8} {'Cookies':>7}  {'Status'}"
+        )
+        for row in rows:
+            name = str(row["name"])
+            if len(name) > 32:
+                name = name[:29] + "..."
+            pr = row.get("priority_rank")
+            prio_str = f"#{pr + 1}" if pr is not None else "-"
+            bits_str = f"{row['bits_cost']:,}"
+            cookies_str = (
+                f"{row['cookies_needed']}" if row.get("cookies_needed") is not None else "-"
+            )
+            extra = row.get("extra_costs") or []
+            extra_note = (
+                " (+ " + ", ".join(f"{qty}x {eid}" for eid, qty in extra) + ")"
+                if extra
+                else ""
+            )
+            lines.append(
+                f"  {name:<32} {prio_str:>4} {bits_str:>8} {cookies_str:>7}  {row['status']}{extra_note}"
+            )
+
+    if not res.get("include_all") and res.get("hidden_count"):
+        lines.append(
+            f"({res['hidden_count']} cosmetic/non-priority items hidden; pass --include-all to show all {res['total_count']})"
+        )
+    return "\n".join(lines)
 
 
 def format_bits_roi(res: dict) -> str:
     """Format Bits-to-Coins Shop ROI and Booster Cookie summary into readable text."""
+    if res.get("ironman"):
+        return _format_bits_roi_ironman(res)
     lines: list[str] = ["=== Bits-to-Coins Shop & Booster Cookie ROI ==="]
     stale = res.get("stale_sources") or []
     if stale:
