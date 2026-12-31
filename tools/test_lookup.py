@@ -1074,6 +1074,53 @@ class TestLookup(unittest.TestCase):
             self.assertIn("MINING_SPEED=+100", out_cg_leg)
             self.assertIn("Grants +100 Mining Speed and +100 Mining Fortune for 60s.", out_cg_leg)
 
+    def test_render_pet_price_lvl_200_label_for_all_three_dragons(self):
+        petnums_sample = {
+            pet_id: {
+                "LEGENDARY": {
+                    "1": {"otherNums": [], "statNums": {"STRENGTH": 1}},
+                    "100": {"otherNums": [], "statNums": {"STRENGTH": 50}},
+                }
+            }
+            for pet_id in ("GOLDEN_DRAGON", "JADE_DRAGON", "ROSE_DRAGON", "BABY_YETI")
+        }
+        fake_prices = mock.MagicMock()
+        fake_prices.stale_sources = set()
+        fake_prices.ah_est = {}
+        fake_prices.pet_ah_stats.return_value = {
+            "lvl1": {"lbin": 100_000_000.0, "count": 2},
+            "max": {"lbin": 500_000_000.0, "count": 1},
+            "any": {"lbin": 100_000_000.0, "count": 3},
+        }
+        with (
+            mock.patch.object(sb_lookup.sb_prices, "load_market_prices", return_value=fake_prices),
+            mock.patch.object(sb_lookup, "load_pet_item_json", return_value=None),
+        ):
+            for dragon_id in ("GOLDEN_DRAGON", "JADE_DRAGON", "ROSE_DRAGON"):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    sb_lookup._render_pet(
+                        dragon_id,
+                        petnums_sample,
+                        rarity="LEGENDARY",
+                        level=200,
+                        show_price=True,
+                        refresh=False,
+                    )
+                self.assertIn("Max Lvl (200)", buf.getvalue(), msg=dragon_id)
+
+            buf_yeti = io.StringIO()
+            with redirect_stdout(buf_yeti):
+                sb_lookup._render_pet(
+                    "BABY_YETI",
+                    petnums_sample,
+                    rarity="LEGENDARY",
+                    level=100,
+                    show_price=True,
+                    refresh=False,
+                )
+            self.assertIn("Max Lvl (100)", buf_yeti.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

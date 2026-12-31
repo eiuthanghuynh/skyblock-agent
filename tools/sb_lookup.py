@@ -719,7 +719,7 @@ def _render_pet(
             est_part = f" | HistRef={fmt_coins(est)}" if est else ""
             print(f"Live AH ({chosen_rarity}): ActiveBINs=0 (NONE ON AH){est_part}")
         else:
-            max_lbl = f"Max Lvl ({200 if pet_id == 'GOLDEN_DRAGON' else 100})"
+            max_lbl = f"Max Lvl ({200 if pet_id in sb_constants.LVL_200_PETS else 100})"
             parts = [
                 _fmt_pet_bucket("Lvl 1", pstats.get("lvl1")),
                 _fmt_pet_bucket(max_lbl, pstats.get("max")),

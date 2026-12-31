@@ -40,7 +40,7 @@ BUILTIN_FAIRY_SOUL_ISLANDS: dict[str, int] = {
     "DEEP_CAVERNS": 22,
     "THE_FARMING_ISLANDS": 20,
     "SPIDER_DEN": 19,
-    "GOLD_MINES": 15,
+    "GOLEMFORGE": 15,
     "GALATEA": 13,
     "DWARVEN_MINES": 12,
     "THE_END": 12,
@@ -1174,6 +1174,14 @@ def _load_fairy_soul_island_totals(instance_dir: Path | None) -> tuple[dict[str,
     return dict(BUILTIN_FAIRY_SOUL_ISLANDS), "built-in"
 
 
+def _fairy_soul_island_found(sh_total_found: dict[str, int], isl: str) -> int:
+    if isl in sh_total_found:
+        return sh_total_found[isl]
+    if isl == "GOLEMFORGE" and "GOLD_MINES" in sh_total_found:
+        return sh_total_found["GOLD_MINES"]
+    return 0
+
+
 def show_fairy_souls(d: dict | None, flt):
     """Display Fairy Soul progress (offline-capable), auto-pathfind setup, and 18 non-coord souls."""
     _, profile_name, uuid, instance_dir = _load_config()
@@ -1207,7 +1215,7 @@ def show_fairy_souls(d: dict | None, flt):
         source_note = "SkyHanni sum" if sh_total_found else "no cache/mod data"
 
     coord_total = sum(island_totals.values())
-    coord_found = sum(sh_total_found.get(isl, 0) for isl in island_totals)
+    coord_found = sum(_fairy_soul_island_found(sh_total_found, isl) for isl in island_totals)
     print(
         f"=== Fairy Souls | Collected: {collected} / {TOTAL_FAIRY_SOULS} ({source_note}) | "
         f"Coord Islands ({totals_src}): {coord_found}/{coord_total} ==="
@@ -1217,7 +1225,7 @@ def show_fairy_souls(d: dict | None, flt):
     for isl, total in island_totals.items():
         if not match_filter(f"{isl} {isl.replace('_', ' ')}", flt):
             continue
-        found = sh_total_found.get(isl, 0)
+        found = _fairy_soul_island_found(sh_total_found, isl)
         missing = max(0, total - found)
         rows.append((isl, found, total, missing))
     rows.sort(key=lambda r: (-r[3], -r[2], r[0]))
@@ -1443,6 +1451,58 @@ def show_dungeons(d: dict, flt):
                 print(f"  - {line_text}")
 
 
+def _collect_local_slayer_meters(d: dict | None) -> dict[str, dict]:
+    """Read SkyBlockAPI and SkyHanni slayer RNG meter info for known slayer types."""
+    _, cfg_profile, cfg_uuid, instance_dir = _load_config()
+    meta = d.get("meta") if isinstance(d, dict) and isinstance(d.get("meta"), dict) else {}
+    uuid = str(meta.get("uuid") or cfg_uuid or "").strip()
+    profile_name = str(meta.get("profile_name") or cfg_profile or "").strip()
+    if instance_dir is None or not instance_dir.is_dir() or not uuid or not profile_name:
+        return {}
+
+    sbapi_slayer: dict = {}
+    sh_rng_meter: dict = {}
+    try:
+        raw_sbapi = mc_local.read_skyblockapi_slayer(instance_dir, uuid, profile_name)
+        sbapi_slayer = raw_sbapi if isinstance(raw_sbapi, dict) else {}
+    except Exception:
+        sbapi_slayer = {}
+    try:
+        sh_slayer = mc_local.read_skyhanni_slayer_data(instance_dir, uuid, profile_name)
+        raw_rng = sh_slayer.get("rng_meter") if isinstance(sh_slayer, dict) else None
+        sh_rng_meter = raw_rng if isinstance(raw_rng, dict) else {}
+    except Exception:
+        sh_rng_meter = {}
+
+    out: dict[str, dict] = {}
+    for sname, (sbapi_key, sh_key) in _SLAYER_MOD_KEYS.items():
+        sb_entry = sbapi_slayer.get(sbapi_key) if sbapi_key else None
+        sh_entry = sh_rng_meter.get(sh_key) if sh_key else None
+        meter_xp = None
+        if isinstance(sb_entry, dict) and sb_entry.get("meter_xp") is not None and not isinstance(sb_entry.get("meter_xp"), bool):
+            val = _safe_int(sb_entry.get("meter_xp"), -1)
+            if val >= 0:
+                meter_xp = val
+        elif (
+            isinstance(sh_entry, dict)
+            and isinstance(sh_entry.get("currentMeter"), (int, float))
+            and not isinstance(sh_entry.get("currentMeter"), bool)
+        ):
+            cur_m = _safe_int(sh_entry.get("currentMeter"), -1)
+            if cur_m >= 0:
+                meter_xp = cur_m
+        if meter_xp is None:
+            continue
+        goal_needed = _safe_int(sh_entry.get("goalNeeded"), -1) if isinstance(sh_entry, dict) else -1
+        item_goal = str(sh_entry.get("itemGoal") or "").strip() if isinstance(sh_entry, dict) else ""
+        out[sname] = {
+            "meter_xp": meter_xp,
+            "goal_needed": goal_needed if goal_needed > 0 else None,
+            "item_goal": item_goal if (item_goal and item_goal != "?") else None,
+        }
+    return out
+
+
 def show_slayers(d: dict, flt):
     raw_c = d.get("combat") if isinstance(d, dict) else None
     combat = raw_c if isinstance(raw_c, dict) else {}
@@ -1461,24 +1521,7 @@ def show_slayers(d: dict, flt):
         print("  - None")
         return
 
-    cfg, cfg_profile, cfg_uuid, instance_dir = _load_config()
-    meta = d.get("meta") if isinstance(d, dict) and isinstance(d.get("meta"), dict) else {}
-    uuid = str(meta.get("uuid") or cfg_uuid or "").strip()
-    profile_name = str(meta.get("profile_name") or cfg_profile or "").strip()
-    sbapi_slayer: dict = {}
-    sh_rng_meter: dict = {}
-    if instance_dir is not None and instance_dir.is_dir() and uuid and profile_name:
-        try:
-            raw_sbapi = mc_local.read_skyblockapi_slayer(instance_dir, uuid, profile_name)
-            sbapi_slayer = raw_sbapi if isinstance(raw_sbapi, dict) else {}
-        except Exception:
-            sbapi_slayer = {}
-        try:
-            sh_slayer = mc_local.read_skyhanni_slayer_data(instance_dir, uuid, profile_name)
-            raw_rng = sh_slayer.get("rng_meter") if isinstance(sh_slayer, dict) else None
-            sh_rng_meter = raw_rng if isinstance(raw_rng, dict) else {}
-        except Exception:
-            sh_rng_meter = {}
+    meters = _collect_local_slayer_meters(d)
 
     for sname, info in matched:
         if not isinstance(info, dict):
@@ -1498,30 +1541,13 @@ def show_slayers(d: dict, flt):
             )
             line += f" | {tier_parts}"
 
-        sbapi_key, sh_key = _SLAYER_MOD_KEYS.get(str(sname).lower(), ("", ""))
-        sb_entry = sbapi_slayer.get(sbapi_key) if sbapi_key else None
-        sh_entry = sh_rng_meter.get(sh_key) if sh_key else None
-        meter_xp = None
-        if isinstance(sb_entry, dict) and sb_entry.get("meter_xp") is not None and not isinstance(sb_entry.get("meter_xp"), bool):
-            val = _safe_int(sb_entry.get("meter_xp"), -1)
-            if val >= 0:
-                meter_xp = val
-        elif (
-            isinstance(sh_entry, dict)
-            and isinstance(sh_entry.get("currentMeter"), (int, float))
-            and not isinstance(sh_entry.get("currentMeter"), bool)
-        ):
-            cur_m = _safe_int(sh_entry.get("currentMeter"), -1)
-            if cur_m >= 0:
-                meter_xp = cur_m
-        if meter_xp is not None:
-            goal_needed = _safe_int(sh_entry.get("goalNeeded"), -1) if isinstance(sh_entry, dict) else -1
-            item_goal = str(sh_entry.get("itemGoal") or "").strip() if isinstance(sh_entry, dict) else ""
-            rng_str = f"RNG Meter: {meter_xp:,}"
-            if goal_needed > 0:
-                rng_str += f"/{goal_needed:,}"
-            if item_goal and item_goal != "?":
-                rng_str += f" ({item_goal})"
+        m_info = meters.get(str(sname).lower())
+        if m_info is not None:
+            rng_str = f"RNG Meter: {m_info['meter_xp']:,}"
+            if m_info.get("goal_needed"):
+                rng_str += f"/{m_info['goal_needed']:,}"
+            if m_info.get("item_goal"):
+                rng_str += f" ({m_info['item_goal']})"
             line += f" | {rng_str}"
         print(line)
 
@@ -1716,15 +1742,28 @@ def inspect_section_json(
         }
     if section == "slayers":
         c = d.get("combat") or {}
-        slayers = {
-            k: v
-            for k, v in (c.get("slayers") or {}).items()
-            if match_filter(str(k), flt)
-        }
+        meters = _collect_local_slayer_meters(d)
+        slayers: dict = {}
+        rng_meter_out: dict = {}
+        for k, v in (c.get("slayers") or {}).items():
+            if not match_filter(str(k), flt):
+                continue
+            m_info = meters.get(str(k).lower())
+            if isinstance(v, dict):
+                entry = dict(v)
+                if m_info is not None:
+                    entry["meter_xp"] = m_info["meter_xp"]
+                    entry["rng_meter"] = dict(m_info)
+                slayers[k] = entry
+            else:
+                slayers[k] = v
+            if m_info is not None:
+                rng_meter_out[k] = dict(m_info)
         return {
             "section": "slayers",
             "active_slayer_quest": c.get("active_slayer_quest"),
             "slayers": slayers,
+            "rng_meter": rng_meter_out,
         }
     if section == "bestiary":
         b = d.get("bestiary") or {}
@@ -1781,9 +1820,9 @@ def inspect_section_json(
         islands = [
             {
                 "island": isl,
-                "found": sh_total_found.get(isl, 0),
+                "found": _fairy_soul_island_found(sh_total_found, isl),
                 "total": total,
-                "missing": max(0, total - sh_total_found.get(isl, 0)),
+                "missing": max(0, total - _fairy_soul_island_found(sh_total_found, isl)),
             }
             for isl, total in island_totals.items()
             if match_filter(f"{isl} {isl.replace('_', ' ')}", flt)

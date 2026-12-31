@@ -2639,6 +2639,242 @@ class TestSyncDiff(unittest.TestCase):
             self.assertTrue(ppath.is_file())
             self.assertEqual(list(Path(tmp).glob("*.tmp")), [])
 
+    def test_v050_expanded_api_v2_extraction_guards_and_inspect_slayers_json(self):
+        uid = "00000000000040008000000000000001"
+        member = {
+            "garden_player_data": {
+                "brass": 420,
+                "copper": 100,
+                "larva_consumed": 5,
+                "analyzed_greenhouse_crops": ["WHEAT", "SUNFLOWER"],
+            },
+            "garden_chips": {"crops": 12, "rare_crops": True, "bad_neg": -4},
+            "jacobs_contest": {"medals_inv": {"gold": 3}, "perks": {"farming_level_cap": 2}},
+            "glacite_player_data": {
+                "fossils_donated": ["HELIX", "CLAW_FOSSIL"],
+                "fossil_dust": 1500,
+                "corpses_looted": {"lapis": 8, "umber": -2, "vanguard": True},
+                "mineshafts_entered": 19,
+            },
+            "mining_core": {
+                "crystals": {"jade_crystal": {"state": "FOUND"}},
+                "biomes": {"precursor": {}},
+                "greater_mines_last_access": 1700000000000,
+            },
+            "objectives": {"tutorial": ["fossil_excavation_1", "commission_milestone_reward_1"]},
+            "skill_tree": {
+                "experience": {"foraging": 40_000},
+                "nodes": {"foraging": {"tree_whisperer": 5, "daily_wishes": True}},
+            },
+            "foraging_core": {
+                "daily_trees_cut": 120,
+                "daily_trees_cut_day": 20100,
+                "daily_log_cut": 45,
+                "daily_log_cut_day": 20100,
+                "daily_gifts": 18,
+            },
+            "foraging": {
+                "starlyn": {"personal_bests": {"fig": 125000, "mangrove": 80000, "helix": -10}},
+                "tree_gifts": {"fig": 300, "mangrove": 100},
+                "fish_family": ["SALMON", "COD"],
+                "extra_level_cap": 3,
+            },
+            "safari": {
+                "discovered_critters": ["CAVERNFISH", "FLITTER"],
+                "discovered_sparkling_critters": ["CAVERNFISH"],
+                "total_captured_sparkling_critters": 4,
+                "milestone_claimed_tiers": [1, 2],
+                "tickets": {"basic": 3},
+                "biome_captures": {"CAVERN": 12},
+            },
+            "trophy_fish": {
+                "total_caught": 47,
+                "rewards": [1, 2],
+                "last_caught": "SULPHUR_SKITTER_SILVER",
+                "sulphur_skitter": 5,
+                "sulphur_skitter_bronze": 3,
+                "sulphur_skitter_silver": 2,
+                "obfuscated_fish_1_gold": 1,
+            },
+            "player_stats": {
+                "items_fished": {
+                    "total": 500,
+                    "normal": 400,
+                    "treasure": 50,
+                    "large_treasure": 10,
+                    "trophy_fish": 35,
+                    "trophy_frog": 5,
+                },
+                "fishing_treasure_caught": 60,
+                "fishing_festival_sharks_killed": 14,
+            },
+            "nether_island_player_data": {
+                "selected_faction": "MAGES",
+                "mages_reputation": 3500,
+                "matriarch": {"pearls_collected": 21, "last_attempt": 1700001000, "recent_attempts": [1700001000]},
+                "dojo": {"dojo_points_mob_kb": 1050, "dojo_time_mob_kb": 60, "dojo_points_snake": 900},
+                "quests": {"quest_data": {"rescue": "done"}},
+                "abiphone": {"active_contacts": ["Maddox", "Elizabeth"]},
+            },
+            "dungeons": {
+                "dungeon_types": {
+                    "catacombs": {
+                        "experience": 5000,
+                        "rng_meter": {"7": {"selected_drop": "NECRON_HANDLE", "stored_xp": 125000.0}},
+                    },
+                    "master_catacombs": {
+                        "rng_meter": {"5": {"selected_drop": "MASTER_STAR_SECOND", "stored_xp": 50000}},
+                    },
+                }
+            },
+        }
+        garden_resp = {
+            "success": True,
+            "garden": {
+                "garden_experience": 1500,
+                "active_commissions": {"Jerry": {"requirement": []}},
+                "unlocked_plots_ids": ["beginner_1", "beginner_2"],
+                "crop_upgrade_levels": {"WHEAT": 4, "CARROT_ITEM": -1},
+                "selected_barn_skin": "cozy_cottage",
+            },
+        }
+        profile_obj = {
+            "profile_id": "11111111111141118111111111111111",
+            "cute_name": "Banana",
+            "members": {uid: member},
+        }
+        detail = sb_sync.build_profile_detail(
+            "Player",
+            uid,
+            profile_obj,
+            None,
+            garden_resp,
+            {},
+            {},
+            pets_const={"pet_levels": [100] * 119, "pet_rarity_offset": {"COMMON": 0}},
+        )
+
+        # Garden
+        self.assertEqual(detail["garden"]["brass"], 420)
+        self.assertEqual(detail["garden"]["copper"], 420)
+        self.assertEqual(detail["garden"]["active_commissions"], {"Jerry": {"requirement": []}})
+        self.assertEqual(detail["garden"]["unlocked_plots_ids"], ["beginner_1", "beginner_2"])
+        self.assertEqual(detail["garden"]["crop_upgrade_levels"], {"WHEAT": 4, "CARROT_ITEM": 0})
+        self.assertEqual(detail["garden"]["selected_barn_skin"], "cozy_cottage")
+        self.assertEqual(detail["garden"]["garden_chips"], {"crops": 12, "bad_neg": 0})
+        self.assertEqual(detail["garden"]["jacobs_contest"]["medals_inv"]["gold"], 3)
+        self.assertEqual(detail["garden"]["larva_consumed"], 5)
+        self.assertEqual(detail["garden"]["analyzed_greenhouse_crops"], ["WHEAT", "SUNFLOWER"])
+
+        # Glacite
+        self.assertEqual(detail["glacite"]["fossils_donated"], ["HELIX", "CLAW_FOSSIL"])
+        self.assertEqual(detail["glacite"]["fossil_dust"], 1500)
+        self.assertEqual(detail["glacite"]["corpses_looted"], {"lapis": 8, "umber": 0})
+        self.assertEqual(detail["glacite"]["mineshafts_entered"], 19)
+        self.assertEqual(detail["glacite"]["crystals"], {"jade_crystal": {"state": "FOUND"}})
+        self.assertEqual(detail["glacite"]["biomes"], {"precursor": {}})
+        self.assertEqual(detail["glacite"]["greater_mines_last_access"], 1700000000000)
+        self.assertEqual(detail["glacite"]["tutorial_tasks"], ["fossil_excavation_1", "commission_milestone_reward_1"])
+
+        # HOTF + Foraging + Safari
+        self.assertEqual(detail["hotf"]["toggles"], {"daily_wishes": True})
+        self.assertEqual(detail["hotf"]["daily_trees_cut"], 120)
+        self.assertEqual(detail["hotf"]["daily_trees_cut_day"], 20100)
+        self.assertEqual(detail["hotf"]["daily_log_cut"], 45)
+        self.assertEqual(detail["hotf"]["daily_log_cut_day"], 20100)
+        self.assertEqual(detail["hotf"]["daily_gifts"], 18)
+        self.assertEqual(detail["foraging"]["starlyn_pbs"], {"fig": 125000, "mangrove": 80000, "helix": 0})
+        self.assertEqual(detail["foraging"]["tree_gifts"], {"fig": 300, "mangrove": 100})
+        self.assertEqual(detail["foraging"]["fish_family"], ["SALMON", "COD"])
+        self.assertEqual(detail["foraging"]["extra_level_cap"], 3)
+        self.assertEqual(detail["safari"]["discovered_critters"], ["CAVERNFISH", "FLITTER"])
+        self.assertEqual(detail["safari"]["discovered_sparkling_critters"], ["CAVERNFISH"])
+        self.assertEqual(detail["safari"]["total_captured_sparkling_critters"], 4)
+        self.assertEqual(detail["safari"]["milestone_claimed_tiers"], [1, 2])
+        self.assertEqual(detail["safari"]["tickets"], {"basic": 3})
+        self.assertEqual(detail["safari"]["biome_captures"], {"CAVERN": 12})
+
+        # Fishing
+        self.assertEqual(detail["fishing"]["trophy_fish"]["counts"]["sulphur_skitter"], 5)
+        self.assertEqual(detail["fishing"]["trophy_fish"]["tiers"]["sulphur_skitter"]["silver"], 2)
+        self.assertEqual(detail["fishing"]["trophy_fish"]["tiers"]["obfuscated_fish_1"]["gold"], 1)
+        self.assertEqual(detail["fishing"]["trophy_fish"]["rewards"], [1, 2])
+        self.assertEqual(detail["fishing"]["trophy_fish"]["last_caught"], "SULPHUR_SKITTER_SILVER")
+        self.assertEqual(detail["fishing"]["items_fished"]["trophy_frog"], 5)
+        self.assertEqual(detail["fishing"]["fishing_treasure_caught"], 60)
+        self.assertEqual(detail["fishing"]["fishing_festival_sharks_killed"], 14)
+
+        # Crimson + Misc + Dungeons RNG meter
+        self.assertEqual(detail["crimson"]["matriarch"]["pearls_collected"], 21)
+        self.assertEqual(detail["crimson"]["dojo_tests"]["mob_kb"], {"points": 1050, "time": 60})
+        self.assertEqual(detail["crimson"]["quests"], {"quest_data": {"rescue": "done"}})
+        self.assertEqual(detail["misc"]["abiphone_contacts"], 2)
+        self.assertEqual(detail["misc"]["abiphone_active_contacts"], ["Maddox", "Elizabeth"])
+        self.assertEqual(
+            detail["combat"]["dungeons"]["rng_meter"]["catacombs"]["7"],
+            {"selected_drop": "NECRON_HANDLE", "stored_xp": 125000.0},
+        )
+        self.assertEqual(
+            detail["combat"]["dungeons"]["rng_meter"]["master_catacombs"]["5"],
+            {"selected_drop": "MASTER_STAR_SECOND", "stored_xp": 50000.0},
+        )
+
+        # Legacy "copper" fallback + NaN/bool/malformed payload guards
+        bad_member = {
+            "garden_player_data": {"copper": 88, "larva_consumed": True},
+            "glacite_player_data": {"fossil_dust": float("nan"), "mineshafts_entered": -5, "corpses_looted": "bad"},
+            "foraging_core": {"daily_gifts": float("inf")},
+            "foraging": "not-a-dict",
+            "safari": "not-a-dict",
+            "trophy_fish": {"total_caught": -7, "sulphur_skitter": True},
+            "player_stats": {"items_fished": {"total": float("nan"), "trophy_frog": -3}},
+        }
+        bad_detail = sb_sync.build_profile_detail(
+            "Player",
+            uid,
+            {"profile_id": "1" * 32, "cute_name": "Banana", "members": {uid: bad_member}},
+            None,
+            None,
+            {},
+            {},
+            pets_const={"pet_levels": [100] * 119, "pet_rarity_offset": {"COMMON": 0}},
+        )
+        self.assertEqual(bad_detail["garden"]["brass"], 88)
+        self.assertEqual(bad_detail["garden"]["larva_consumed"], 0)
+        self.assertEqual(bad_detail["glacite"]["fossil_dust"], 0)
+        self.assertEqual(bad_detail["glacite"]["mineshafts_entered"], 0)
+        self.assertEqual(bad_detail["hotf"]["daily_gifts"], 0)
+        self.assertEqual(bad_detail["fishing"]["items_fished"]["trophy_frog"], 0)
+
+        # sb_inspect: GOLEMFORGE fairy soul key & slayers JSON meter_xp / rng_meter
+        self.assertEqual(sb_inspect.BUILTIN_FAIRY_SOUL_ISLANDS.get("GOLEMFORGE"), 15)
+        self.assertNotIn("GOLD_MINES", sb_inspect.BUILTIN_FAIRY_SOUL_ISLANDS)
+        self.assertEqual(sum(sb_inspect.BUILTIN_FAIRY_SOUL_ISLANDS.values()), 277)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            inst = Path(tmp) / "inst"
+            (inst / "config" / "skyblockapi").mkdir(parents=True)
+            (inst / "config" / "skyhanni").mkdir(parents=True)
+            (inst / "config" / "skyblockapi" / "slayer.json").write_text(
+                json.dumps({"@skyblockapi:data": {uid: {"Banana": {"slayers": {"REVENANT_HORROR": {"xp": 1000, "meterXp": 9230}}}}}}),
+                encoding="utf-8",
+            )
+            (inst / "config" / "skyhanni" / "config.json").write_text(
+                json.dumps({"storage": {"players": {uid: {"profiles": {"banana": {"slayerRngMeter": {"Revenant Horror": {"currentMeter": 9230, "goalNeeded": 50000, "itemGoal": "Warden Heart"}}}}}}}}),
+                encoding="utf-8",
+            )
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text(json.dumps({"profile_name": "Banana", "uuid": uid, "mc_instance_dir": str(inst)}), encoding="utf-8")
+            sl_detail = {
+                "meta": {"uuid": uid, "profile_name": "Banana"},
+                "combat": {"slayers": {"zombie": {"level": 7, "xp": 100000}}},
+            }
+            with mock.patch.object(sb_inspect, "CONFIG_PATH", cfg_path):
+                sl_json = sb_inspect.inspect_section_json("slayers", sl_detail)
+            self.assertEqual(sl_json["slayers"]["zombie"]["meter_xp"], 9230)
+            self.assertEqual(sl_json["slayers"]["zombie"]["rng_meter"]["item_goal"], "Warden Heart")
+            self.assertEqual(sl_json["rng_meter"]["zombie"]["meter_xp"], 9230)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -764,10 +764,306 @@ def read_skyblockapi_election(instance_dir: Path | None) -> dict:
 
 
 def _clamp_nonneg_int(val: object) -> int:
+    if isinstance(val, bool) or val is None:
+        return 0
     try:
-        return max(0, int(val)) if val is not None else 0
+        num = float(val)
     except (TypeError, ValueError):
         return 0
+    if not math.isfinite(num):
+        return 0
+    return max(0, int(num))
+
+
+def _sanitize_json_value(val: object):
+    """Sanitize nested JSON values: convert non-finite floats to 0.0, copy containers."""
+    if isinstance(val, bool) or val is None or isinstance(val, (str, int)):
+        return val
+    if isinstance(val, float):
+        return val if math.isfinite(val) else 0.0
+    if isinstance(val, list):
+        return [_sanitize_json_value(x) for x in val]
+    if isinstance(val, dict):
+        return {str(k): _sanitize_json_value(v) for k, v in val.items()}
+    return str(val)
+
+
+def resolve_modpack_repo_file(instance_dir: Path | None, *rel_candidates: str) -> Path | None:
+    """Resolve a read-only modpack repo file safely within instance_dir without path traversal."""
+    if instance_dir is None or not rel_candidates:
+        return None
+    try:
+        base = Path(instance_dir).resolve()
+    except OSError:
+        return None
+    if not base.is_dir():
+        return None
+
+    roots = (
+        base / "skyhanni" / "neurepo",
+        base / "skyhanni" / "shrepo",
+        base / "meowdding-repo-cache",
+        base / "config" / "skyblocker" / "item-repo",
+        base,
+    )
+    for rel in rel_candidates:
+        raw_rel = str(rel or "").strip()
+        if not raw_rel:
+            continue
+        norm_rel = raw_rel.replace("\\", "/")
+        rel_path = Path(norm_rel)
+        if rel_path.is_absolute() or ".." in rel_path.parts or ".." in norm_rel.split("/"):
+            continue
+        for root in roots:
+            if not root.is_dir():
+                continue
+            try:
+                root_resolved = root.resolve()
+                cand = (root_resolved / rel_path).resolve()
+            except OSError:
+                continue
+            if not cand.is_relative_to(base) or not cand.is_relative_to(root_resolved):
+                continue
+            if cand.is_file():
+                return cand
+    return None
+
+
+def _resolve_sbapi_profile_entry(
+    instance_dir: Path | None,
+    filename: str,
+    uuid: str = "",
+    profile_name: str = "",
+) -> dict:
+    """Read a SkyBlockAPI player/profile entry, supporting optional uuid/profile fallback."""
+    if instance_dir is None:
+        return {}
+    sbapi_dir = Path(instance_dir) / "config" / "skyblockapi"
+    data, err = _read_json_readonly(sbapi_dir / filename)
+    if err or not isinstance(data, dict):
+        return {}
+    root_data = data.get("@skyblockapi:data")
+    if not isinstance(root_data, dict) or not root_data:
+        return {}
+
+    cfg_uuid = ""
+    cfg_prof = ""
+    if not uuid or not profile_name:
+        cfg_data, cfg_err = _read_json_readonly(DEFAULT_CONFIG_PATH)
+        if not cfg_err and isinstance(cfg_data, dict):
+            cfg_uuid = str(cfg_data.get("uuid") or "").strip()
+            cfg_prof = str(cfg_data.get("profile_name") or "").strip()
+
+    user_obj = None
+    if str(uuid or "").strip():
+        user_obj = _lookup_uuid_key(root_data, uuid)
+    else:
+        if cfg_uuid:
+            user_obj = _lookup_uuid_key(root_data, cfg_uuid)
+        if not isinstance(user_obj, dict):
+            for key in sorted(root_data.keys(), key=str):
+                if isinstance(root_data[key], dict):
+                    user_obj = root_data[key]
+                    break
+    if not isinstance(user_obj, dict) or not user_obj:
+        return {}
+
+    prof_obj = None
+    if str(profile_name or "").strip():
+        prof_obj = _lookup_profile_key(user_obj, profile_name)
+    else:
+        if cfg_prof:
+            prof_obj = _lookup_profile_key(user_obj, cfg_prof)
+        if not isinstance(prof_obj, dict):
+            for key in sorted(user_obj.keys(), key=str):
+                if isinstance(user_obj[key], dict):
+                    prof_obj = user_obj[key]
+                    break
+    return dict(prof_obj) if isinstance(prof_obj, dict) else {}
+
+
+def read_skyblockapi_trophy_frogs(
+    instance_dir: Path | None,
+    uuid: str = "",
+    profile_name: str = "",
+) -> dict:
+    """Read SkyBlockAPI config/skyblockapi/trophy_fish.json (stores 12 Lotus Atoll Trophy Frogs only)."""
+    prof = _resolve_sbapi_profile_entry(instance_dir, "trophy_fish.json", uuid, profile_name)
+    if not prof:
+        return {}
+    raw_map = prof.get("data") if isinstance(prof.get("data"), dict) else prof
+    if not isinstance(raw_map, dict):
+        return {}
+    frogs: dict[str, dict[str, int]] = {}
+    total_caught = 0
+    unlocked = 0
+    for frog_id, tier_counts in raw_map.items():
+        fkey = str(frog_id).strip().upper()
+        if not fkey or not isinstance(tier_counts, dict):
+            continue
+        tiers_out = {
+            t: _clamp_nonneg_int(tier_counts.get(t, tier_counts.get(t.lower())))
+            for t in ("BRONZE", "SILVER", "GOLD", "DIAMOND")
+        }
+        frog_sum = sum(tiers_out.values())
+        total_caught += frog_sum
+        if frog_sum > 0:
+            unlocked += 1
+        frogs[fkey] = tiers_out
+    if not frogs:
+        return {}
+    return {
+        "frogs": frogs,
+        "total_caught": total_caught,
+        "unlocked_frogs": unlocked,
+    }
+
+
+def read_skyblockapi_hotf(
+    instance_dir: Path | None,
+    uuid: str = "",
+    profile_name: str = "",
+) -> dict:
+    """Read SkyBlockAPI config/skyblockapi/hotf.json read-only."""
+    prof = _resolve_sbapi_profile_entry(instance_dir, "hotf.json", uuid, profile_name)
+    if not prof:
+        return {}
+    cur_name = str(prof.get("currentLoadoutName") or "").strip()
+    raw_loadouts = prof.get("loadouts")
+    loadouts_out: list[dict] = []
+    if isinstance(raw_loadouts, list):
+        for entry in raw_loadouts:
+            if not isinstance(entry, dict):
+                continue
+            perks_raw = entry.get("perks") if isinstance(entry.get("perks"), dict) else {}
+            perks_out: dict[str, dict] = {}
+            for pname, pinfo in perks_raw.items():
+                key = str(pname).strip()
+                if not key or not isinstance(pinfo, dict):
+                    continue
+                perks_out[key] = {
+                    "level": _clamp_nonneg_int(pinfo.get("level")),
+                    "unlocked": bool(pinfo.get("unlocked", False)),
+                    "disabled": bool(pinfo.get("disabled", False)),
+                }
+            loadouts_out.append({
+                "name": str(entry.get("name") or ""),
+                "index": _clamp_nonneg_int(entry.get("index")),
+                "perks": perks_out,
+            })
+
+    active_perks: dict[str, dict] = {}
+    for ld in loadouts_out:
+        if cur_name and ld["name"] == cur_name:
+            active_perks = dict(ld["perks"])
+            break
+    if not active_perks and loadouts_out:
+        active_perks = dict(loadouts_out[0]["perks"])
+    if not loadouts_out and isinstance(prof.get("perks"), dict):
+        for pname, pinfo in prof["perks"].items():
+            key = str(pname).strip()
+            if key and isinstance(pinfo, dict):
+                active_perks[key] = {
+                    "level": _clamp_nonneg_int(pinfo.get("level")),
+                    "unlocked": bool(pinfo.get("unlocked", False)),
+                    "disabled": bool(pinfo.get("disabled", False)),
+                }
+    if not loadouts_out and not active_perks:
+        return {}
+    return {
+        "current_loadout": cur_name,
+        "loadouts": loadouts_out,
+        "perks": active_perks,
+    }
+
+
+def read_skyblockapi_whispers(
+    instance_dir: Path | None,
+    uuid: str = "",
+    profile_name: str = "",
+) -> dict:
+    """Read SkyBlockAPI config/skyblockapi/whisper.json read-only."""
+    prof = _resolve_sbapi_profile_entry(instance_dir, "whisper.json", uuid, profile_name)
+    if not prof:
+        return {}
+    cur_name = str(prof.get("currentLoadoutName") or "").strip()
+    total_raw = prof.get("total") if isinstance(prof.get("total"), dict) else {}
+    forest_tot = _clamp_nonneg_int(total_raw.get("FOREST", total_raw.get("forest")))
+    desert_tot = _clamp_nonneg_int(total_raw.get("DESERT", total_raw.get("desert")))
+
+    loadouts_out: list[dict] = []
+    raw_loadouts = prof.get("loadouts")
+    if isinstance(raw_loadouts, list):
+        for entry in raw_loadouts:
+            if not isinstance(entry, dict):
+                continue
+            cs_raw = entry.get("currencySpent") if isinstance(entry.get("currencySpent"), dict) else {}
+            loadouts_out.append({
+                "name": str(entry.get("name") or ""),
+                "index": _clamp_nonneg_int(entry.get("index")),
+                "spent": {
+                    "forest": _clamp_nonneg_int(cs_raw.get("FOREST", cs_raw.get("forest"))),
+                    "desert": _clamp_nonneg_int(cs_raw.get("DESERT", cs_raw.get("desert"))),
+                },
+            })
+
+    active_spent = {"forest": 0, "desert": 0}
+    for ld in loadouts_out:
+        if cur_name and ld["name"] == cur_name:
+            active_spent = dict(ld["spent"])
+            break
+    if active_spent == {"forest": 0, "desert": 0} and loadouts_out:
+        for ld in loadouts_out:
+            if ld["spent"]["forest"] > 0 or ld["spent"]["desert"] > 0:
+                active_spent = dict(ld["spent"])
+                break
+
+    if not total_raw and not loadouts_out:
+        return {}
+    return {
+        "current_loadout": cur_name,
+        "total": {"forest": forest_tot, "desert": desert_tot},
+        "spent": active_spent,
+        "available": {
+            "forest": max(0, forest_tot - active_spent["forest"]),
+            "desert": max(0, desert_tot - active_spent["desert"]),
+        },
+        "loadouts": loadouts_out,
+    }
+
+
+def read_skyhanni_profile_section(
+    instance_dir: Path | None,
+    uuid: str,
+    profile_name: str,
+    section: str,
+) -> dict:
+    """Read a named section from SkyHanni storage.players.<uuid>.profiles.<profile_name>.<section>."""
+    sec_key = str(section or "").strip()
+    if not instance_dir or not str(uuid or "").strip() or not str(profile_name or "").strip() or not sec_key:
+        return {}
+    _, prof = _read_skyhanni_player_profile(instance_dir, uuid, profile_name)
+    if not isinstance(prof, dict):
+        return {}
+    val = prof.get(sec_key)
+    if val is None:
+        sec_low = sec_key.lower()
+        for k, v in prof.items():
+            if str(k).strip().lower() == sec_low:
+                val = v
+                break
+    return _sanitize_json_value(val) if isinstance(val, dict) else {}
+
+
+def read_feesh_data(instance_dir: Path | None) -> dict:
+    """Read config/feesh/data.json read-only."""
+    if instance_dir is None:
+        return {}
+    feesh_path = Path(instance_dir) / "config" / "feesh" / "data.json"
+    data, err = _read_json_readonly(feesh_path)
+    if err or not isinstance(data, dict):
+        return {}
+    return _sanitize_json_value(data)
 
 
 def read_skyblockapi_attributes(instance_dir: Path | None, uuid: str, profile_name: str) -> dict[str, dict]:
@@ -872,7 +1168,9 @@ def _extract_mc_text_component(comp: object) -> str:
     return str(comp)
 
 
-def _resolve_skyocean_chests_path(instance_dir: Path, uuid: str, profile_name: str) -> Path | None:
+def _resolve_skyocean_profile_file(
+    instance_dir: Path, uuid: str, profile_name: str, filename: str
+) -> Path | None:
     data_dir = Path(instance_dir) / "config" / "skyocean" / "data"
     if not data_dir.is_dir():
         return None
@@ -903,8 +1201,36 @@ def _resolve_skyocean_chests_path(instance_dir: Path, uuid: str, profile_name: s
     if prof_dir is None:
         return None
 
-    chests_path = prof_dir / "chests.json"
-    return chests_path if chests_path.is_file() else None
+    target_path = prof_dir / filename
+    return target_path if target_path.is_file() else None
+
+
+def _resolve_skyocean_chests_path(instance_dir: Path, uuid: str, profile_name: str) -> Path | None:
+    return _resolve_skyocean_profile_file(instance_dir, uuid, profile_name, "chests.json")
+
+
+def _normalize_mc_item_stack(stack: object) -> dict | None:
+    if not isinstance(stack, dict) or not stack:
+        return None
+    comps = stack.get("components") if isinstance(stack.get("components"), dict) else {}
+    custom_data = comps.get("minecraft:custom_data") if isinstance(comps.get("minecraft:custom_data"), dict) else {}
+    mc_id = str(stack.get("id") or "").strip()
+    sb_id = str(custom_data.get("id") or mc_id).strip()
+    if not sb_id or mc_id == "minecraft:air":
+        return None
+    name = _extract_mc_text_component(comps.get("minecraft:custom_name")).strip()
+    if not name:
+        name = mc_id.removeprefix("minecraft:").replace("_", " ").title()
+    raw_cnt = stack.get("count", 1)
+    count = _clamp_nonneg_int(raw_cnt) if raw_cnt is not None else 1
+    if count == 0 and raw_cnt is None:
+        count = 1
+    return {
+        "name": name,
+        "id": sb_id,
+        "mc_id": mc_id,
+        "count": count,
+    }
 
 
 def _read_skyocean_chests_with_errors(
@@ -930,25 +1256,15 @@ def _read_skyocean_chests_with_errors(
     for entry in raw_items:
         if not isinstance(entry, dict):
             continue
-        stack = entry.get("item_stack")
-        if not isinstance(stack, dict) or not stack:
+        item = _normalize_mc_item_stack(entry.get("item_stack"))
+        if item is None:
             continue
-        comps = stack.get("components") if isinstance(stack.get("components"), dict) else {}
-        custom_data = comps.get("minecraft:custom_data") if isinstance(comps.get("minecraft:custom_data"), dict) else {}
-        mc_id = str(stack.get("id") or "").strip()
-        sb_id = str(custom_data.get("id") or mc_id).strip()
-        if not sb_id or mc_id == "minecraft:air":
-            continue
-        name = _extract_mc_text_component(comps.get("minecraft:custom_name")).strip()
-        if not name:
-            name = mc_id.removeprefix("minecraft:").replace("_", " ").title()
-        count = int(stack.get("count", 1) or 1)
         pos = entry.get("pos")
         normalized.append(
             {
-                "name": name,
-                "id": sb_id,
-                "count": count,
+                "name": item["name"],
+                "id": item["id"],
+                "count": item["count"],
                 "pos": list(pos) if isinstance(pos, list) else pos,
             }
         )
@@ -959,6 +1275,34 @@ def read_skyocean_chests(instance_dir: Path, uuid: str, profile_name: str) -> li
     """Read SkyOcean chests.json and return normalized [{name, id, count, pos}]."""
     items, _ = _read_skyocean_chests_with_errors(instance_dir, uuid, profile_name)
     return items
+
+
+def read_skyocean_galatea_items(instance_dir: Path | None, uuid: str, profile_name: str) -> dict:
+    """Read SkyOcean config/skyocean/data/<uuid>/<profile>/galatea_items.json read-only."""
+    if not instance_dir or not str(uuid or "").strip() or not str(profile_name or "").strip():
+        return {}
+    gal_path = _resolve_skyocean_profile_file(Path(instance_dir), uuid, profile_name, "galatea_items.json")
+    if gal_path is None:
+        return {}
+    data, err = _read_json_readonly(gal_path)
+    if err or not isinstance(data, dict):
+        return {}
+    raw = data.get("@skyocean:data")
+    if not isinstance(raw, dict):
+        return {}
+    huntaxe = _normalize_mc_item_stack(raw.get("huntaxeItem"))
+    toolkit_raw = raw.get("toolkitItems")
+    toolkit: list[dict] = []
+    if isinstance(toolkit_raw, list):
+        for entry in toolkit_raw:
+            stack = entry.get("item_stack") if isinstance(entry, dict) and "item_stack" in entry else entry
+            item = _normalize_mc_item_stack(stack)
+            if item is not None:
+                toolkit.append(item)
+    return {
+        "huntaxeItem": huntaxe,
+        "toolkitItems": toolkit,
+    }
 
 
 def _is_mod_installed(instance_dir: Path, keywords: tuple[str, ...]) -> bool | None:

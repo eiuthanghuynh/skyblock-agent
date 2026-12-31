@@ -53,7 +53,7 @@ SLAYER_XP_DEFAULT: list[int] = [
 
 SLAYER_XP_MAP: dict[str, list[int]] = {
     "zombie": [5, 15, 200, 1_000, 5_000, 20_000, 100_000, 400_000, 1_000_000],
-    "spider": [5, 25, 200, 1_000, 5_000, 20_000, 100_000, 400_000, 1_000_000],
+    "spider": [10, 25, 200, 1_000, 5_000, 20_000, 100_000, 400_000, 1_000_000],
     "wolf": [10, 30, 250, 1_500, 5_000, 20_000, 100_000, 400_000, 1_000_000],
     "enderman": [10, 30, 250, 1_500, 5_000, 20_000, 100_000, 400_000, 1_000_000],
     "blaze": [10, 30, 250, 1_500, 5_000, 20_000, 100_000, 400_000, 1_000_000],
@@ -108,7 +108,7 @@ MINION_UNLOCK_INFO: dict[str, dict] = {
     "COBBLESTONE": {"kind": "collection", "key": "COBBLESTONE", "tier": 1, "label": "Cobblestone I", "where": "Hub / Private Island"},
     "COCOA": {"kind": "collection", "key": "INK_SACK:3", "tier": 1, "label": "Cocoa Beans I", "where": "Mushroom Desert"},
     "COD": {"kind": "collection", "key": "RAW_FISH", "tier": 1, "label": "Raw Cod I", "where": "Fishing"},
-    "COPPER": {"kind": "collection", "key": "COPPER_INGOT", "tier": 1, "label": "Copper Ingot I", "where": "Dwarven Mines"},
+    "COPPER": {"kind": "collection", "key": "COPPER_INGOT", "tier": 1, "label": "Copper Ingot I", "where": "Golemforge"},
     "COW": {"kind": "collection", "key": "LEATHER", "tier": 1, "label": "Leather I", "where": "The Barn"},
     "CREEPER": {"kind": "collection", "key": "SULPHUR", "tier": 1, "label": "Gunpowder I", "where": "Deep Caverns"},
     "DARK_OAK": {"kind": "collection", "key": "LOG_2:1", "tier": 1, "label": "Dark Oak Log I", "where": "The Park"},
@@ -119,12 +119,12 @@ MINION_UNLOCK_INFO: dict[str, dict] = {
     "FLOWER": {"kind": "npc", "key": "FLOWER", "tier": 1, "label": "Dark Auction", "where": "Dark Auction"},
     "GHAST": {"kind": "collection", "key": "GHAST_TEAR", "tier": 1, "label": "Ghast Tear I", "where": "Crimson Isle"},
     "GLOWSTONE": {"kind": "collection", "key": "GLOWSTONE_DUST", "tier": 1, "label": "Glowstone Dust I", "where": "Crimson Isle"},
-    "GOLD": {"kind": "collection", "key": "GOLD_INGOT", "tier": 1, "label": "Gold Ingot I", "where": "Gold Mine"},
+    "GOLD": {"kind": "collection", "key": "GOLD_INGOT", "tier": 1, "label": "Gold Ingot I", "where": "Golemforge"},
     "GRAVEL": {"kind": "collection", "key": "GRAVEL", "tier": 1, "label": "Gravel I", "where": "Spider's Den"},
     "HARD_STONE": {"kind": "collection", "key": "HARD_STONE", "tier": 1, "label": "Hard Stone I", "where": "Crystal Hollows"},
     "ICE": {"kind": "collection", "key": "ICE", "tier": 1, "label": "Ice I", "where": "Jerry's Workshop"},
     "INFERNO": {"kind": "slayer", "key": "blaze", "tier": 3, "label": "Blaze Slayer 3", "where": "Smoldering Tomb"},
-    "IRON": {"kind": "collection", "key": "IRON_INGOT", "tier": 1, "label": "Iron Ingot I", "where": "Gold Mine"},
+    "IRON": {"kind": "collection", "key": "IRON_INGOT", "tier": 1, "label": "Iron Ingot I", "where": "Golemforge"},
     "JUNGLE": {"kind": "collection", "key": "LOG:3", "tier": 1, "label": "Jungle Log I", "where": "The Park"},
     "LAPIS": {"kind": "collection", "key": "INK_SACK:4", "tier": 1, "label": "Lapis Lazuli I", "where": "Deep Caverns"},
     "LILY_PAD": {"kind": "collection", "key": "WATER_LILY", "tier": 1, "label": "Lily Pad I", "where": "Fishing"},
@@ -142,6 +142,8 @@ MINION_UNLOCK_INFO: dict[str, dict] = {
     "PUMPKIN": {"kind": "collection", "key": "PUMPKIN", "tier": 1, "label": "Pumpkin I", "where": "The Barn"},
     "QUARTZ": {"kind": "collection", "key": "QUARTZ", "tier": 1, "label": "Nether Quartz I", "where": "Crimson Isle"},
     "RABBIT": {"kind": "collection", "key": "RABBIT", "tier": 1, "label": "Raw Rabbit I", "where": "Mushroom Desert"},
+    "RAW_COD": {"kind": "collection", "key": "RAW_FISH", "tier": 1, "label": "Raw Cod I", "where": "Fishing"},
+    "RAW_SALMON": {"kind": "collection", "key": "RAW_FISH:1", "tier": 1, "label": "Raw Salmon I", "where": "Fishing"},
     "REDSTONE": {"kind": "collection", "key": "REDSTONE", "tier": 1, "label": "Redstone Dust I", "where": "Deep Caverns"},
     "RED_SAND": {"kind": "collection", "key": "SAND:1", "tier": 1, "label": "Red Sand I", "where": "Crimson Isle - 500 Barbarian Rep"},
     "REVENANT": {"kind": "slayer", "key": "zombie", "tier": 5, "label": "Zombie Slayer 5", "where": "Hub Crypts"},
@@ -228,6 +230,8 @@ DEFAULT_ATTRIBUTE_LEVELLING: dict[str, list[int]] = {
 
 CROESUS_WINDOW_HOURS: int = 72
 CROESUS_WINDOW_MS: int = CROESUS_WINDOW_HOURS * 3600 * 1000
+
+LVL_200_PETS: tuple[str, ...] = ("GOLDEN_DRAGON", "JADE_DRAGON", "ROSE_DRAGON")
 
 BAZAAR_BASE_TAX: float = 0.0125
 

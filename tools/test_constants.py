@@ -133,6 +133,32 @@ class TestSbConstants(unittest.TestCase):
         )
         self.assertEqual(sum(sb_constants.MINION_TIER_SB_XP.values()), 57)
 
+    def test_patch_028_minion_golemforge_fishing_spider_and_lvl200_pets(self):
+        self.assertEqual(sb_constants.MINION_UNLOCK_INFO["COPPER"]["where"], "Golemforge")
+        self.assertEqual(sb_constants.MINION_UNLOCK_INFO["GOLD"]["where"], "Golemforge")
+        self.assertEqual(sb_constants.MINION_UNLOCK_INFO["IRON"]["where"], "Golemforge")
+
+        for minion_key in (
+            "RAW_COD",
+            "SPONGE",
+            "PUFFERFISH",
+            "SQUID",
+            "RAW_SALMON",
+            "TROPICAL_FISH",
+            "COD",
+            "SALMON",
+        ):
+            self.assertIn(minion_key, sb_constants.MINION_UNLOCK_INFO)
+            entry = sb_constants.MINION_UNLOCK_INFO[minion_key]
+            self.assertEqual(set(entry.keys()), {"kind", "key", "tier", "label", "where"})
+
+        self.assertEqual(sb_constants.SLAYER_XP_MAP["spider"][0], 10)
+        self.assertEqual(sb_constants.SLAYER_XP_MAP["spider"][1], 25)
+        self.assertEqual(
+            sb_constants.LVL_200_PETS,
+            ("GOLDEN_DRAGON", "JADE_DRAGON", "ROSE_DRAGON"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

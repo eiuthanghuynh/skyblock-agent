@@ -289,6 +289,7 @@ def parse_skill_tree(member: dict) -> tuple[dict, dict]:
     hotf_xp = float(st_exp.get("foraging") if st_exp.get("foraging") is not None else (fc.get("experience") or 0))
     hotf_nodes_raw = st_nodes.get("foraging") if isinstance(st_nodes.get("foraging"), dict) else (fc.get("nodes") or {})
     hotf_nodes = {k: int(v) for k, v in hotf_nodes_raw.items() if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0}
+    hotf_toggles = {k: v for k, v in hotf_nodes_raw.items() if isinstance(v, bool)}
     hotf_ability = st_abil.get("foraging") or fc.get("selected_axe_ability") or "None"
     hotf_tier = hot_tier_from_xp(hotf_xp, HOTF_XP)
     if hotf_tier == 0 and hotf_nodes:
@@ -326,6 +327,12 @@ def parse_skill_tree(member: dict) -> tuple[dict, dict]:
         "forest_whispers": forest_whispers,
         "desert_whispers": desert_whispers,
         "nodes": hotf_nodes,
+        "toggles": hotf_toggles,
+        "daily_trees_cut": max(0, _safe_int(fc.get("daily_trees_cut"), 0)),
+        "daily_trees_cut_day": max(0, _safe_int(fc.get("daily_trees_cut_day"), 0)),
+        "daily_log_cut": max(0, _safe_int(fc.get("daily_log_cut"), 0)),
+        "daily_log_cut_day": max(0, _safe_int(fc.get("daily_log_cut_day"), 0)),
+        "daily_gifts": max(0, _safe_int(fc.get("daily_gifts"), 0)),
     }
     return hotm, hotf
 
@@ -466,26 +473,61 @@ def parse_museum(museum_resp: dict | None, uuid: str) -> dict:
 
 
 def parse_garden(garden_resp: dict | None, member: dict) -> dict:
+    member = _as_dict(member)
     g = (garden_resp or {}).get("garden") if isinstance(garden_resp, dict) else None
-    g_mem = (member.get("garden_player_data") or {})
-    brass_val = int(g_mem.get("brass", g_mem.get("copper", 0)) or 0)
-    if not g:
-        return {"enabled": False, "level": 0, "xp": 0, "brass": brass_val, "copper": brass_val}
-    xp = float(g.get("garden_experience", 0) or 0)
+    g_mem = _as_dict(member.get("garden_player_data"))
+    raw_brass = g_mem.get("brass") if g_mem.get("brass") is not None else g_mem.get("copper")
+    brass_val = max(0, _safe_int(raw_brass, 0))
+    larva_consumed = max(0, _safe_int(g_mem.get("larva_consumed"), 0))
+    analyzed_raw = g_mem.get("analyzed_greenhouse_crops")
+    if analyzed_raw is None:
+        analyzed_raw = member.get("analyzed_greenhouse_crops")
+    analyzed_crops = _safe_str_list(analyzed_raw)
+    garden_chips = _safe_nonneg_int_dict(member.get("garden_chips"))
+    jacobs_contest = _sanitize_dict(member.get("jacobs_contest"))
+
+    if not isinstance(g, dict) or not g:
+        return {
+            "enabled": False,
+            "level": 0,
+            "xp": 0,
+            "brass": brass_val,
+            "copper": brass_val,
+            "active_commissions": {},
+            "unlocked_plots_ids": [],
+            "crop_upgrade_levels": {},
+            "selected_barn_skin": None,
+            "garden_chips": garden_chips,
+            "jacobs_contest": jacobs_contest,
+            "larva_consumed": larva_consumed,
+            "analyzed_greenhouse_crops": analyzed_crops,
+        }
+    xp = max(0.0, _safe_float(g.get("garden_experience"), 0.0))
     lvl = xp_to_level(xp, GARDEN_XP, base_level=1)
-    comp_data = g.get("commission_data") or {}
+    comp_data = _as_dict(g.get("commission_data"))
+    unlocked_plots_ids = _safe_str_list(g.get("unlocked_plots_ids"))
+    raw_skin = g.get("selected_barn_skin")
+    selected_barn_skin = str(raw_skin).strip() if isinstance(raw_skin, str) and raw_skin.strip() else None
     return {
         "enabled": True,
         "level": lvl,
         "xp": round(xp, 1),
         "brass": brass_val,
         "copper": brass_val,
-        "visitors_served": int(comp_data.get("total_completed", 0) or 0),
-        "unique_visitors": int(comp_data.get("unique_npcs_served", 0) or 0),
-        "unlocked_plots": len(g.get("unlocked_plots_ids") or []),
-        "crop_milestones": g.get("resources_collected") or {},
-        "greenhouse": g.get("greenhouse") or {},
-        "composter": g.get("composter_data") or {},
+        "visitors_served": max(0, _safe_int(comp_data.get("total_completed"), 0)),
+        "unique_visitors": max(0, _safe_int(comp_data.get("unique_npcs_served"), 0)),
+        "unlocked_plots": len(unlocked_plots_ids),
+        "unlocked_plots_ids": unlocked_plots_ids,
+        "crop_milestones": _as_dict(g.get("resources_collected")),
+        "greenhouse": _as_dict(g.get("greenhouse")),
+        "composter": _as_dict(g.get("composter_data")),
+        "active_commissions": _sanitize_dict(g.get("active_commissions")),
+        "crop_upgrade_levels": _safe_nonneg_int_dict(g.get("crop_upgrade_levels")),
+        "selected_barn_skin": selected_barn_skin,
+        "garden_chips": garden_chips,
+        "jacobs_contest": jacobs_contest,
+        "larva_consumed": larva_consumed,
+        "analyzed_greenhouse_crops": analyzed_crops,
     }
 
 
@@ -561,23 +603,261 @@ def parse_rift_and_crimson(member: dict) -> tuple[dict, dict]:
         "accessories": dec_rift(r_talisman_bag),
     }
 
-    n = member.get("nether_island_player_data") or {}
-    tf = member.get("trophy_fish") or {}
-    tf_unique = sum(1 for k, v in tf.items() if isinstance(v, (int, float)) and v > 0 and k != "total_caught")
-    kuudra = n.get("kuudra_completed_tiers") or {}
+    n = _as_dict(member.get("nether_island_player_data"))
+    tf = _as_dict(member.get("trophy_fish"))
+    tf_unique = sum(
+        1 for k, v in tf.items()
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0 and k != "total_caught"
+    )
+    kuudra = _as_dict(n.get("kuudra_completed_tiers"))
     kuudra_clean = {k: v for k, v in kuudra.items() if not str(k).startswith("highest_wave")}
-    dojo = n.get("dojo") or {}
-    dojo_total = sum(v for k, v in dojo.items() if str(k).startswith("dojo_points_") and isinstance(v, (int, float)))
+    dojo = _as_dict(n.get("dojo"))
+    dojo_total = sum(
+        v for k, v in dojo.items()
+        if str(k).startswith("dojo_points_") and isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v > 0
+    )
+    dojo_test_names: set[str] = set()
+    for dk in dojo:
+        sk = str(dk)
+        if sk.startswith("dojo_points_"):
+            dojo_test_names.add(sk.removeprefix("dojo_points_"))
+        elif sk.startswith("dojo_time_"):
+            dojo_test_names.add(sk.removeprefix("dojo_time_"))
+    dojo_tests = {
+        tname: {
+            "points": max(0, _safe_int(dojo.get(f"dojo_points_{tname}"), 0)),
+            "time": max(0, _safe_int(dojo.get(f"dojo_time_{tname}"), 0)),
+        }
+        for tname in sorted(dojo_test_names)
+        if tname
+    }
+    mat_raw = _as_dict(n.get("matriarch"))
+    recent_raw = mat_raw.get("recent_attempts")
+    matriarch = {
+        "pearls_collected": max(0, _safe_int(mat_raw.get("pearls_collected"), 0)),
+        "last_attempt": max(0, _safe_int(mat_raw.get("last_attempt"), 0)),
+        "recent_attempts": [
+            max(0, _safe_int(x, 0))
+            for x in recent_raw
+            if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and x >= 0
+        ] if isinstance(recent_raw, list) else [],
+    }
     crimson = {
         "faction": n.get("selected_faction") or "None",
-        "mage_rep": int(n.get("mages_reputation", 0) or 0),
-        "barbarian_rep": int(n.get("barbarians_reputation", 0) or 0),
+        "mage_rep": max(0, _safe_int(n.get("mages_reputation"), 0)),
+        "barbarian_rep": max(0, _safe_int(n.get("barbarians_reputation"), 0)),
         "kuudra_tiers": kuudra_clean,
-        "trophy_fish_total": int(tf.get("total_caught", 0) or 0),
+        "trophy_fish_total": max(0, _safe_int(tf.get("total_caught"), 0)),
         "trophy_fish_unique": tf_unique,
         "dojo_score": int(dojo_total),
+        "matriarch": matriarch,
+        "dojo_tests": dojo_tests,
+        "quests": _sanitize_dict(n.get("quests")),
     }
     return rift, crimson
+
+
+def _safe_str_list(val: object) -> list[str]:
+    if not isinstance(val, (list, tuple, set)):
+        return []
+    return [str(x) for x in val if isinstance(x, str) and x]
+
+
+def _safe_nonneg_int_dict(val: object) -> dict[str, int]:
+    if not isinstance(val, dict):
+        return {}
+    out: dict[str, int] = {}
+    for k, v in val.items():
+        if isinstance(v, bool) or v is None:
+            continue
+        if isinstance(v, (int, float)) and math.isfinite(v):
+            out[str(k)] = max(0, int(v))
+    return out
+
+
+def _sanitize_dict(val: object) -> dict:
+    if not isinstance(val, dict):
+        return {}
+    out: dict = {}
+    for k, v in val.items():
+        if isinstance(v, float) and not math.isfinite(v):
+            out[str(k)] = 0.0
+        elif isinstance(v, dict):
+            out[str(k)] = _sanitize_dict(v)
+        elif isinstance(v, list):
+            out[str(k)] = [
+                _sanitize_dict(x) if isinstance(x, dict)
+                else (0.0 if isinstance(x, float) and not math.isfinite(x) else x)
+                for x in v
+            ]
+        else:
+            out[str(k)] = v
+    return out
+
+
+def _parse_glacite(member: dict) -> dict:
+    gl = _as_dict(member.get("glacite_player_data"))
+    mc = _as_dict(member.get("mining_core"))
+    obj = _as_dict(member.get("objectives"))
+    fossil_dust_raw = gl.get("fossil_dust") if gl.get("fossil_dust") is not None else mc.get("fossil_dust")
+    return {
+        "fossils_donated": _safe_str_list(gl.get("fossils_donated")),
+        "fossil_dust": max(0, _safe_int(fossil_dust_raw, 0)),
+        "corpses_looted": _safe_nonneg_int_dict(gl.get("corpses_looted")),
+        "mineshafts_entered": max(0, _safe_int(gl.get("mineshafts_entered"), 0)),
+        "crystals": _sanitize_dict(mc.get("crystals")),
+        "biomes": _sanitize_dict(mc.get("biomes")),
+        "greater_mines_last_access": max(0, _safe_int(mc.get("greater_mines_last_access"), 0)),
+        "tutorial_tasks": _safe_str_list(obj.get("tutorial")),
+    }
+
+
+def _parse_foraging(member: dict) -> dict:
+    fr = _as_dict(member.get("foraging"))
+    starlyn = _as_dict(fr.get("starlyn"))
+    raw_pbs = _as_dict(starlyn.get("personal_bests") if starlyn else fr.get("personal_bests"))
+    starlyn_pbs = {
+        "fig": max(0, _safe_int(raw_pbs.get("fig"), 0)),
+        "mangrove": max(0, _safe_int(raw_pbs.get("mangrove"), 0)),
+        "helix": max(0, _safe_int(raw_pbs.get("helix"), 0)),
+    }
+    for pk, pv in raw_pbs.items():
+        lpk = str(pk).lower()
+        if lpk not in starlyn_pbs and not isinstance(pv, bool) and isinstance(pv, (int, float)) and math.isfinite(pv):
+            starlyn_pbs[lpk] = max(0, int(pv))
+
+    tree_gifts = {
+        str(k).lower(): v
+        for k, v in _safe_nonneg_int_dict(fr.get("tree_gifts")).items()
+    }
+    raw_ff = fr.get("fish_family")
+    if isinstance(raw_ff, dict):
+        fish_family: list[str] | dict = _sanitize_dict(raw_ff)
+    elif isinstance(raw_ff, list):
+        fish_family = _safe_str_list(raw_ff)
+    else:
+        fish_family = []
+
+    return {
+        "starlyn_pbs": starlyn_pbs,
+        "tree_gifts": tree_gifts,
+        "fish_family": fish_family,
+        "extra_level_cap": max(0, _safe_int(fr.get("extra_level_cap"), 0)),
+    }
+
+
+def _parse_safari(member: dict) -> dict:
+    fr = _as_dict(member.get("foraging"))
+    sf = _as_dict(member.get("safari") if member.get("safari") is not None else fr.get("safari"))
+    raw_tiers = sf.get("milestone_claimed_tiers")
+    tiers: list = []
+    if isinstance(raw_tiers, list):
+        for item in raw_tiers:
+            if isinstance(item, bool):
+                continue
+            if isinstance(item, (int, float)) and math.isfinite(item):
+                tiers.append(int(item))
+            elif isinstance(item, str) and item:
+                tiers.append(item)
+    return {
+        "discovered_critters": _safe_str_list(sf.get("discovered_critters")),
+        "discovered_sparkling_critters": _safe_str_list(sf.get("discovered_sparkling_critters")),
+        "total_captured_sparkling_critters": max(0, _safe_int(sf.get("total_captured_sparkling_critters"), 0)),
+        "milestone_claimed_tiers": tiers,
+        "tickets": _safe_nonneg_int_dict(sf.get("tickets")),
+        "biome_captures": _safe_nonneg_int_dict(sf.get("biome_captures")),
+    }
+
+
+_TROPHY_TIER_SUFFIXES = ("_bronze", "_silver", "_gold", "_diamond")
+
+
+def _parse_fishing(member: dict) -> dict:
+    tf_raw = _as_dict(member.get("trophy_fish"))
+    counts: dict[str, int] = {}
+    tiers: dict[str, dict[str, int]] = {}
+    for k, v in tf_raw.items():
+        sk = str(k)
+        if sk in ("total_caught", "rewards", "last_caught"):
+            continue
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            continue
+        cnt = max(0, int(v))
+        matched_tier = next((suf for suf in _TROPHY_TIER_SUFFIXES if sk.endswith(suf)), None)
+        if matched_tier is not None:
+            fish_id = sk[: -len(matched_tier)]
+            tier_name = matched_tier.lstrip("_")
+            if fish_id:
+                t_entry = tiers.setdefault(fish_id, {"bronze": 0, "silver": 0, "gold": 0, "diamond": 0})
+                t_entry[tier_name] = cnt
+        else:
+            counts[sk] = cnt
+
+    for fish_id, t_entry in tiers.items():
+        if fish_id not in counts:
+            counts[fish_id] = sum(t_entry.values())
+
+    raw_rewards = tf_raw.get("rewards")
+    rewards = (
+        [r for r in raw_rewards if isinstance(r, (int, str)) and not isinstance(r, bool)]
+        if isinstance(raw_rewards, list)
+        else []
+    )
+    raw_last = tf_raw.get("last_caught")
+    last_caught = str(raw_last) if isinstance(raw_last, str) and raw_last.strip() else None
+
+    pstats = _as_dict(member.get("player_stats"))
+    raw_fished = _as_dict(pstats.get("items_fished"))
+    items_fished = {
+        "total": max(0, _safe_int(raw_fished.get("total"), 0)),
+        "normal": max(0, _safe_int(raw_fished.get("normal"), 0)),
+        "treasure": max(0, _safe_int(raw_fished.get("treasure"), 0)),
+        "large_treasure": max(0, _safe_int(raw_fished.get("large_treasure"), 0)),
+        "trophy_fish": max(0, _safe_int(raw_fished.get("trophy_fish"), 0)),
+        "trophy_frog": max(0, _safe_int(raw_fished.get("trophy_frog"), 0)),
+    }
+    treasure_raw = pstats.get("fishing_treasure_caught")
+    if treasure_raw is None:
+        treasure_raw = member.get("fishing_treasure_caught")
+    return {
+        "trophy_fish": {
+            "total_caught": max(0, _safe_int(tf_raw.get("total_caught"), 0)),
+            "counts": counts,
+            "tiers": tiers,
+            "rewards": rewards,
+            "last_caught": last_caught,
+        },
+        "items_fished": items_fished,
+        "fishing_treasure_caught": max(0, _safe_int(treasure_raw, 0)),
+        "fishing_festival_sharks_killed": max(0, _safe_int(pstats.get("fishing_festival_sharks_killed"), 0)),
+    }
+
+
+def _parse_dungeon_rng_meter(dng_types: dict) -> dict[str, dict[str, dict]]:
+    out: dict[str, dict[str, dict]] = {"catacombs": {}, "master_catacombs": {}}
+    for dtype in ("catacombs", "master_catacombs"):
+        raw_rm = _as_dict(_as_dict(dng_types.get(dtype)).get("rng_meter"))
+        floors_map = _as_dict(raw_rm.get("floors")) if isinstance(raw_rm.get("floors"), dict) else raw_rm
+        parsed: dict[str, dict] = {}
+        for fk, fv in floors_map.items():
+            fstr = str(fk).strip()
+            if not fstr or fstr in ("selected_drop", "stored_xp", "xp", "meter_xp", "floors"):
+                continue
+            if isinstance(fv, dict):
+                drop = fv.get("selected_drop")
+                drop_str = str(drop).strip() if isinstance(drop, str) and drop.strip() else None
+                xp_raw = fv.get("stored_xp", fv.get("xp", fv.get("meter_xp")))
+                parsed[fstr] = {
+                    "selected_drop": drop_str,
+                    "stored_xp": max(0.0, _safe_float(xp_raw, 0.0)),
+                }
+            elif isinstance(fv, (int, float)) and not isinstance(fv, bool) and math.isfinite(fv):
+                parsed[fstr] = {
+                    "selected_drop": None,
+                    "stored_xp": max(0.0, float(fv)),
+                }
+        out[dtype] = parsed
+    return out
 
 
 def _as_dict(val: object) -> dict:
@@ -730,6 +1010,11 @@ def build_profile_detail(
 
     # Rift & Crimson Isle
     rift, crimson = parse_rift_and_crimson(member)
+    glacite = _parse_glacite(member)
+    foraging = _parse_foraging(member)
+    safari = _parse_safari(member)
+    fishing = _parse_fishing(member)
+    dungeon_rng_meter = _parse_dungeon_rng_meter(dng_types)
 
     # Essence & Perks
     essence_balances: dict[str, int] = {}
@@ -814,10 +1099,15 @@ def build_profile_detail(
     shards = ((member.get("shards") or {}).get("owned") or [])
     abiphone_data = (member.get("nether_island_player_data") or {}).get("abiphone") or {}
     raw_contacts = abiphone_data.get("active_contacts")
-    if isinstance(raw_contacts, (list, tuple, set, dict)):
+    if isinstance(raw_contacts, (list, tuple, set)):
+        abiphone_active_contacts = [str(x) for x in raw_contacts if isinstance(x, str) and x]
+        abiphone_contacts = len(raw_contacts)
+    elif isinstance(raw_contacts, dict):
+        abiphone_active_contacts = [str(k) for k in raw_contacts.keys()]
         abiphone_contacts = len(raw_contacts)
     else:
-        abiphone_contacts = int(raw_contacts or 0)
+        abiphone_active_contacts = []
+        abiphone_contacts = max(0, _safe_int(raw_contacts, 0))
 
     api_vis = {
         "skills": skills_visible,
@@ -875,6 +1165,9 @@ def build_profile_detail(
                 "fastest_time_s_plus": mcata_obj.get("fastest_time_s_plus") or {},
                 "best_score": mcata_obj.get("best_score") or {},
             },
+            "dungeons": {
+                "rng_meter": dungeon_rng_meter,
+            },
             "slayers": slayers,
             "active_slayer_quest": active_slayer_quest,
         },
@@ -891,6 +1184,10 @@ def build_profile_detail(
         },
         "hotm": hotm,
         "hotf": hotf,
+        "glacite": glacite,
+        "foraging": foraging,
+        "safari": safari,
+        "fishing": fishing,
         "forge": forge,
         "gear": gear,
         "museum": museum,
@@ -919,6 +1216,7 @@ def build_profile_detail(
             "attributes_count": len(attrs),
             "shards_count": len(shards),
             "abiphone_contacts": abiphone_contacts,
+            "abiphone_active_contacts": abiphone_active_contacts,
         },
     }
 

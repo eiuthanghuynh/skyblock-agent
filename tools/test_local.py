@@ -2927,6 +2927,213 @@ class TestCrossPlatformWatcherAndInspectJson(unittest.TestCase):
         with self.assertRaises(ValueError):
             sb_inspect.inspect_section_json("nonexistent", detail)
 
+    def test_v050_modpack_repo_resolver_and_readonly_readers(self):
+        inst = self.tmp_path / "sbe_instance"
+        uuid_dashed = "3168e3dc-af9b-43ff-98b2-d3d72e12cb30"
+        uuid_dashless = uuid_dashed.replace("-", "")
+
+        # Repo layout files
+        (inst / "skyhanni" / "neurepo" / "constants").mkdir(parents=True)
+        (inst / "skyhanni" / "shrepo" / "constants").mkdir(parents=True)
+        (inst / "meowdding-repo-cache" / "pv").mkdir(parents=True)
+        (inst / "config" / "skyblocker" / "item-repo" / "constants").mkdir(parents=True)
+
+        neu_garden = inst / "skyhanni" / "neurepo" / "constants" / "garden.json"
+        neu_garden.write_text('{"crops": []}', encoding="utf-8")
+        sh_garden = inst / "skyhanni" / "shrepo" / "constants" / "Garden.json"
+        sh_garden.write_text('{"visitors": {}}', encoding="utf-8")
+        meow_safari = inst / "meowdding-repo-cache" / "pv" / "safari.json"
+        meow_safari.write_text('{"critters": []}', encoding="utf-8")
+        sb_unique = inst / "config" / "skyblocker" / "item-repo" / "constants" / "abiphone.json"
+        sb_unique.write_text('{"contacts": []}', encoding="utf-8")
+
+        # Outside file for path traversal test
+        secret = self.tmp_path / "outside.json"
+        secret.write_text('{"secret": true}', encoding="utf-8")
+
+        self.assertIsNone(mc_local.resolve_modpack_repo_file(None, "constants/garden.json"))
+        self.assertEqual(
+            mc_local.resolve_modpack_repo_file(inst, "constants/garden.json"),
+            neu_garden.resolve(),
+        )
+        self.assertEqual(
+            mc_local.resolve_modpack_repo_file(inst, "pv/safari.json"),
+            meow_safari.resolve(),
+        )
+        self.assertEqual(
+            mc_local.resolve_modpack_repo_file(inst, "constants/abiphone.json"),
+            sb_unique.resolve(),
+        )
+        self.assertIsNone(mc_local.resolve_modpack_repo_file(inst, "../outside.json"))
+        self.assertIsNone(mc_local.resolve_modpack_repo_file(inst, str(secret)))
+
+        # SkyBlockAPI trophy_fish.json (12 Trophy Frogs only), hotf.json, whisper.json
+        sbapi_dir = inst / "config" / "skyblockapi"
+        sbapi_dir.mkdir(parents=True)
+        (sbapi_dir / "trophy_fish.json").write_text(
+            json.dumps({
+                "@skyblockapi:version": 0,
+                "@skyblockapi:data": {
+                    uuid_dashed: {
+                        "Banana": {
+                            "data": {
+                                "COMMON_FROG": {"BRONZE": 2, "SILVER": 1, "GOLD": -3, "DIAMOND": True},
+                                "LEAP_FROG": {"GOLD": 1},
+                            }
+                        }
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+        (sbapi_dir / "hotf.json").write_text(
+            json.dumps({
+                "@skyblockapi:version": 2,
+                "@skyblockapi:data": {
+                    uuid_dashed: {
+                        "Banana": {
+                            "currentLoadoutName": "Heart of the Forest 1",
+                            "loadouts": [
+                                {
+                                    "name": "Heart of the Forest 1",
+                                    "index": 0,
+                                    "perks": {
+                                        "Tree Whisperer": {"level": 5, "unlocked": True, "disabled": False},
+                                        "Bad Perk": {"level": True, "unlocked": True, "disabled": False},
+                                    },
+                                }
+                            ],
+                        }
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+        (sbapi_dir / "whisper.json").write_text(
+            json.dumps({
+                "@skyblockapi:version": 0,
+                "@skyblockapi:data": {
+                    uuid_dashed: {
+                        "Banana": {
+                            "currentLoadoutName": "Heart of the Forest 1",
+                            "loadouts": [
+                                {"name": "Heart of the Forest 1", "index": 0, "currencySpent": {"FOREST": 1000, "DESERT": -5}},
+                            ],
+                            "total": {"FOREST": 3500, "DESERT": True},
+                        }
+                    }
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        # SkyHanni section, Feesh, SkyOcean galatea_items
+        (inst / "config" / "skyhanni").mkdir(parents=True)
+        (inst / "config" / "skyhanni" / "config.json").write_text(
+            json.dumps({
+                "storage": {
+                    "players": {
+                        uuid_dashed: {
+                            "profiles": {
+                                "banana": {
+                                    "garden": {"visitorDrops": {"copper": 120}},
+                                    "crimsonIsle": {"quests": ["Rescue Mission"]},
+                                    "badSection": "not-a-dict",
+                                }
+                            }
+                        }
+                    }
+                }
+            }),
+            encoding="utf-8",
+        )
+        (inst / "config" / "feesh").mkdir(parents=True)
+        (inst / "config" / "feesh" / "data.json").write_text(
+            '{"seaCreatures": {"total": {"totalCount": 42}}, "lotusAtollTracker": {"frogs": 3}}',
+            encoding="utf-8",
+        )
+        gal_dir = inst / "config" / "skyocean" / "data" / uuid_dashed / "Banana"
+        gal_dir.mkdir(parents=True)
+        (gal_dir / "galatea_items.json").write_text(
+            json.dumps({
+                "@skyocean:version": 0,
+                "@skyocean:data": {
+                    "huntaxeItem": {
+                        "id": "minecraft:diamond_sword",
+                        "count": 1,
+                        "components": {
+                            "minecraft:custom_name": {"text": "Huntaxe", "color": "gold"},
+                            "minecraft:custom_data": {"id": "STARTER_HUNTAXE"},
+                        },
+                    },
+                    "toolkitItems": [],
+                },
+            }),
+            encoding="utf-8",
+        )
+
+        before_files = sorted(str(p.relative_to(inst)) for p in inst.rglob("*"))
+
+        frogs = mc_local.read_skyblockapi_trophy_frogs(inst)
+        self.assertEqual(frogs["frogs"]["COMMON_FROG"]["BRONZE"], 2)
+        self.assertEqual(frogs["frogs"]["COMMON_FROG"]["SILVER"], 1)
+        self.assertEqual(frogs["frogs"]["COMMON_FROG"]["GOLD"], 0)
+        self.assertEqual(frogs["frogs"]["COMMON_FROG"]["DIAMOND"], 0)
+        self.assertEqual(frogs["frogs"]["LEAP_FROG"]["GOLD"], 1)
+        self.assertEqual(frogs["total_caught"], 4)
+
+        hotf = mc_local.read_skyblockapi_hotf(inst)
+        self.assertEqual(hotf["current_loadout"], "Heart of the Forest 1")
+        self.assertEqual(hotf["perks"]["Tree Whisperer"]["level"], 5)
+        self.assertEqual(hotf["perks"]["Bad Perk"]["level"], 0)
+
+        whispers = mc_local.read_skyblockapi_whispers(inst)
+        self.assertEqual(whispers["total"]["forest"], 3500)
+        self.assertEqual(whispers["total"]["desert"], 0)
+        self.assertEqual(whispers["spent"]["forest"], 1000)
+        self.assertEqual(whispers["available"]["forest"], 2500)
+
+        self.assertEqual(
+            mc_local.read_skyhanni_profile_section(inst, uuid_dashless, "Banana", "garden"),
+            {"visitorDrops": {"copper": 120}},
+        )
+        self.assertEqual(
+            mc_local.read_skyhanni_profile_section(inst, uuid_dashless, "Banana", "crimsonIsle"),
+            {"quests": ["Rescue Mission"]},
+        )
+        self.assertEqual(
+            mc_local.read_skyhanni_profile_section(inst, uuid_dashless, "Banana", "badSection"),
+            {},
+        )
+
+        feesh = mc_local.read_feesh_data(inst)
+        self.assertEqual(feesh["seaCreatures"]["total"]["totalCount"], 42)
+        self.assertEqual(feesh["lotusAtollTracker"]["frogs"], 3)
+
+        gal = mc_local.read_skyocean_galatea_items(inst, uuid_dashless, "banana")
+        self.assertEqual(gal["huntaxeItem"]["id"], "STARTER_HUNTAXE")
+        self.assertEqual(gal["huntaxeItem"]["name"], "Huntaxe")
+        self.assertEqual(gal["toolkitItems"], [])
+
+        # Corrupt JSON & missing directory guards
+        bad_inst = self.tmp_path / "corrupt_inst"
+        (bad_inst / "config" / "skyblockapi").mkdir(parents=True)
+        (bad_inst / "config" / "feesh").mkdir(parents=True)
+        (bad_inst / "config" / "skyblockapi" / "trophy_fish.json").write_text("{bad", encoding="utf-8")
+        (bad_inst / "config" / "skyblockapi" / "hotf.json").write_text("{bad", encoding="utf-8")
+        (bad_inst / "config" / "skyblockapi" / "whisper.json").write_text("{bad", encoding="utf-8")
+        (bad_inst / "config" / "feesh" / "data.json").write_text("{bad", encoding="utf-8")
+        self.assertEqual(mc_local.read_skyblockapi_trophy_frogs(bad_inst), {})
+        self.assertEqual(mc_local.read_skyblockapi_hotf(bad_inst), {})
+        self.assertEqual(mc_local.read_skyblockapi_whispers(bad_inst), {})
+        self.assertEqual(mc_local.read_feesh_data(bad_inst), {})
+        self.assertEqual(mc_local.read_skyblockapi_trophy_frogs(None), {})
+        self.assertEqual(mc_local.read_skyocean_galatea_items(None, uuid_dashless, "Banana"), {})
+
+        # Verify zero files written inside fixture instance
+        after_files = sorted(str(p.relative_to(inst)) for p in inst.rglob("*"))
+        self.assertEqual(before_files, after_files)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
