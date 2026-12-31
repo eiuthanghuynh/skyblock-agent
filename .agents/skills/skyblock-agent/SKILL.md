@@ -12,19 +12,19 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
 
 ## Step 1: Load Profile State (Low-Token)
 1. Read `profile/state.md` and `profile/goals.md` (if present).
-2. To sync fresh data from Official Hypixel API v2 (plus automatic read-only log backfill and local mod snapshots):
+2. To sync fresh data from Official Hypixel API v2 (plus automatic read-only log backfill and local mod snapshots; add `--diff` to print progression changes vs the previous snapshot):
    ```bash
-   python tools/sb_sync.py
+   python tools/sb_sync.py [--diff]
    ```
    - If it exits with HTTP 401/403 (expired 72h Development Key), ask the user to generate a fresh key at `https://developer.hypixel.net/dashboard` and run `python tools/sb_sync.py --set-key <KEY>` in their terminal. For offline daily/mod checks without overwriting `state.md`, use `python tools/sb_sync.py --local-only`.
-3. For deep inspection, run ONLY the section needed:
+3. For deep inspection, run ONLY the section needed (pass `--format json` for structured output):
    ```bash
-   python tools/sb_inspect.py <skills|dungeons|slayers|hotm|hotf|gear|accessories|attributes|bestiary|essence|fairy-souls|museum|chests|garden|rift|crimson|minions|collections|pets|dailies|history|local|island-chests|briefing> [--filter <kw>] [--days N] [--exclude-topic <topics>] [--no-tip] [--owned-only] [--all]
+   python tools/sb_inspect.py <skills|dungeons|slayers|hotm|hotf|gear|accessories|attributes|bestiary|essence|fairy-souls|museum|chests|garden|rift|crimson|minions|collections|pets|dailies|history|local|island-chests|briefing> [--filter <kw>] [--days N] [--exclude-topic <topics>] [--no-tip] [--owned-only] [--all] [--format text|json]
    ```
    - **Quick Offline-Live Session Check-In:** `python tools/sb_inspect.py briefing [--exclude-topic <topic>] [--no-tip]` backfills logs and prints today's ET/UTC/24h dailies + reset countdowns, local Election Mayor/Minister, Cookie/GodPot timers, offline Forge slots, Croesus `<72h` (separate Dungeon & Kuudra queues), MarketGuard pending orders/profit, and 1 off-topic tip (omitted with `--no-tip`).
    - **Offline-live sections** (`briefing`, `dailies`, `history`, `local`, `island-chests`, `attributes`, `fairy-souls`) read `data/ledger.db` and Minecraft mod JSONs directly without requiring `profile_detail.json` or an API key (`attributes [--filter <kw>] [--owned-only]` inspects live Hunting Box `syphoned` levels and `owned` shard counts from read-only `SkyBlockAPI`; `fairy-souls [--filter <island>]` shows per-island counts, SkyHanni Fast Fairy Souls status, mod auto-pathfind commands, and the 18 non-coordinate souls). Pass `--all` on `chests`, `bestiary`, or `essence` to inspect untruncated rows.
    - **API-backed `rift` section:** `python tools/sb_inspect.py rift [--filter <kw>]` inspects Secured Timecharms, Montezuma Cats, Zone Progress, and Rift Inventory/Armor/Equipment/Enderchest (automatically merging non-transferrable Rift accessories observed by Skyblocker `collected_accessories.json` and API `rift.accessories` into `Rift Inventory`).
-   - **Background Watcher:** `python tools/sb_watch.py <status|run|stop|install-task|uninstall-task>` manages the read-only log watcher and optional Windows Task Scheduler logon task.
+   - **Background Watcher:** `python tools/sb_watch.py <status|run|stop|install-task|uninstall-task>` manages the read-only log watcher and optional cross-platform logon task (Windows Task Scheduler / macOS `launchd` / Linux `systemd`).
 
 ## Data Precedence Rules
 1. **Official Hypixel API v2** (`profile/state.md` + `tools/.cache/profile_detail.json`) is authoritative for core profile stats, Bank/Purse, Skills, Gear NBT, Museum, Forge, and Collections.
@@ -45,7 +45,7 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
   - `python tools/sb_lookup.py wiki "<query>" [--section "<name>"] [--full] [--include-dialogue] [--chars N] [--refresh]` (3-day cache; `--full` reads all content sections + prints `Linked pages` for follow-up reads)
   - `python tools/sb_lookup.py rift-guide [--zone <zone>] [--query <text>] [--refresh]` (NEU Rift Guide objectives across all 9 Rift zones)
   - `python tools/sb_lookup.py audit-freshness [--offline] [--refresh]` (verifies 13 `tools/sb_constants.py` wiki anchors & flags >60-day tips)
-- Deterministic Progression Optimizers (`tools/sb_opt.py`, add `--refresh` to bypass 5-min live AH / 15-min Bazaar cache TTL):
+- Deterministic Progression Optimizers (`tools/sb_opt.py`, add `--refresh` to bypass 5-min live AH / 15-min Bazaar cache TTL, `--mode auto|normal|ironman`, and `--format text|json|md` before or after the subcommand):
   - Accessory Power (MP) upgrades (live AH + unlocked Bazaar craft, requirement-gated, Abicase contact-aware):
     `python tools/sb_opt.py missing-mp [--budget 10M] [--buy-mode instant|order] [--include-locked] [--include-unavailable] [--include-soulbound]`
   - Museum donations in storage/wardrobes/chests (live AH first, `[est]` fallback):
@@ -64,6 +64,14 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
     `python tools/sb_opt.py cheapest-attributes [--top 15] [--budget COINS] [--alignment Combat|Forest|Water] [--buy-mode instant|order] [--include-locked]`
   - Content-aware Hunting Attribute Shard planner (live Hunting Box `syphoned` + `owned`, Lv 5 / `--target-level` & Max 10 Bazaar cost, Hunting Level locks, `%` of `purse + bank`):
     `python tools/sb_opt.py shard-plan [--content <domain>] [SHARD ...] [--target-level 5] [--budget COINS] [--buy-mode instant|order] [--include-locked] [--include-maxed] [--top 15]`
+  - Bestiary tier-up & milestone planner (ranks next family tier-ups by kills needed):
+    `python tools/sb_opt.py bestiary-plan [--island <zone>] [--top 15] [--include-maxed]`
+  - Pet Score & George Taming 51-60 sacrifice planner (live AH + rarity/level XP aware):
+    `python tools/sb_opt.py cheapest-pets [--budget COINS] [--top 15] [--taming-cap] [--include-untradeable] [--include-max-level]`
+  - Essence Shop coins/SB-XP planner & starable gear cost breakdown across 11 shops:
+    `python tools/sb_opt.py essence-shop [--shop <name>] [--top 15] [--buy-mode instant|order] [--gear] [--gear-filter <kw>] [--include-maxed]`
+  - Cross-system SkyBlock XP optimizer (aggregates free & coin-buyable SB XP across accessories, museum, minions, attributes, pets, essence, and bestiary):
+    `python tools/sb_opt.py cheapest-sbxp [--budget COINS] [--top 20] [--buy-mode instant|order] [--include-locked]`
 
 ## Step 3: Build Pragmatic Meta-First Advice (`X -> Y -> Z`)
 - **Meta-First, Profile-Second (Anti-Sycophancy):** For any build/gear/pet question:

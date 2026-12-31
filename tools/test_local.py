@@ -2683,5 +2683,225 @@ class TestInspectOffline(unittest.TestCase):
         self.assertEqual(len(snap_installed["pending_bazaar_orders"]), 1)
 
 
+class TestCrossPlatformWatcherAndInspectJson(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp_path = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_build_launchd_plist_and_systemd_unit(self):
+        import plistlib
+        from pathlib import PurePosixPath
+
+        py_exe = PurePosixPath("/opt/my python/bin/python3")
+        script = PurePosixPath("/Users/tester/skyblock agent/tools/sb_watch.py")
+        log_path = self.tmp_path / "data" / "watcher.log"
+
+        plist_bytes = sb_watch.build_launchd_plist(
+            python_exe=py_exe,
+            script_path=script,
+            label="com.skyblockagent.test",
+            log_path=log_path,
+        )
+        parsed = plistlib.loads(plist_bytes)
+        self.assertEqual(parsed["Label"], "com.skyblockagent.test")
+        self.assertEqual(parsed["ProgramArguments"], [str(py_exe), str(script), "run"])
+        self.assertTrue(parsed["RunAtLoad"])
+        self.assertTrue(parsed["KeepAlive"])
+        self.assertEqual(parsed["WorkingDirectory"], str(sb_watch.ROOT))
+        self.assertTrue(parsed["StandardOutPath"].endswith("watcher.launchd.out.log"))
+        self.assertTrue(parsed["StandardErrorPath"].endswith("watcher.launchd.err.log"))
+
+        unit = sb_watch.build_systemd_unit(
+            python_exe=py_exe,
+            script_path=script,
+            description="Custom Skyblock Watcher",
+        )
+        self.assertIn("[Unit]", unit)
+        self.assertIn("Description=Custom Skyblock Watcher", unit)
+        self.assertIn("[Service]", unit)
+        self.assertIn("Restart=on-failure", unit)
+        self.assertIn("RestartSec=5", unit)
+        self.assertIn("[Install]", unit)
+        self.assertIn("WantedBy=default.target", unit)
+        self.assertIn(f'"{py_exe}" "{script}" run', unit)
+
+    def test_install_and_uninstall_task_across_platforms(self):
+        from types import SimpleNamespace
+
+        home = self.tmp_path / "home"
+        py_exe = self.tmp_path / "py" / "python.exe"
+        py_exe.parent.mkdir(parents=True, exist_ok=True)
+        py_exe.write_bytes(b"")
+        script = self.tmp_path / "sb_watch.py"
+        script.write_text("# stub\n", encoding="utf-8")
+
+        # 1. win32
+        win_cmds = []
+
+        def win_runner(cmd, **_kw):
+            win_cmds.append(cmd)
+            return SimpleNamespace(returncode=0, stdout="SUCCESS", stderr="")
+
+        rc, msg = sb_watch.install_task(
+            platform="win32",
+            runner=win_runner,
+            home_dir=home,
+            python_exe=py_exe,
+            script_path=script,
+        )
+        self.assertEqual(rc, 0)
+        self.assertIn("SUCCESS", msg)
+        self.assertEqual(win_cmds[0][:2], ["schtasks", "/Create"])
+
+        rc_u, _ = sb_watch.uninstall_task(platform="win32", runner=win_runner, home_dir=home)
+        self.assertEqual(rc_u, 0)
+        self.assertEqual(win_cmds[1][:2], ["schtasks", "/Delete"])
+
+        # 2. darwin (bootstrap fails -> falls back to load -w; uninstall bootout -> unload & removes plist)
+        mac_cmds = []
+
+        def mac_runner(cmd, **_kw):
+            mac_cmds.append(cmd)
+            if cmd[:2] == ["launchctl", "bootstrap"]:
+                return SimpleNamespace(returncode=1, stdout="", stderr="Bootstrap failed")
+            if cmd[:2] == ["launchctl", "bootout"]:
+                return SimpleNamespace(returncode=1, stdout="", stderr="Bootout failed")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        rc_m, _ = sb_watch.install_task(
+            platform="darwin",
+            runner=mac_runner,
+            home_dir=home,
+            python_exe=py_exe,
+            script_path=script,
+            label="com.test.watcher",
+        )
+        self.assertEqual(rc_m, 0)
+        plist_path = home / "Library" / "LaunchAgents" / "com.test.watcher.plist"
+        self.assertTrue(plist_path.is_file())
+        self.assertEqual(mac_cmds[0][:2], ["launchctl", "bootstrap"])
+        self.assertEqual(mac_cmds[1][:3], ["launchctl", "load", "-w"])
+
+        rc_mu, _ = sb_watch.uninstall_task(
+            platform="darwin",
+            runner=mac_runner,
+            home_dir=home,
+            label="com.test.watcher",
+        )
+        self.assertEqual(rc_mu, 0)
+        self.assertFalse(plist_path.exists())
+        self.assertEqual(mac_cmds[2][:2], ["launchctl", "bootout"])
+        self.assertEqual(mac_cmds[3][:2], ["launchctl", "unload"])
+
+        # 3. linux (daemon-reload + enable --now; uninstall disable --now + remove + daemon-reload)
+        lin_cmds = []
+
+        def lin_runner(cmd, **_kw):
+            lin_cmds.append(cmd)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        rc_l, _ = sb_watch.install_task(
+            platform="linux",
+            runner=lin_runner,
+            home_dir=home,
+            python_exe=py_exe,
+            script_path=script,
+        )
+        self.assertEqual(rc_l, 0)
+        unit_path = home / ".config" / "systemd" / "user" / "skyblock-agent-watcher.service"
+        self.assertTrue(unit_path.is_file())
+        self.assertEqual(lin_cmds[0], ["systemctl", "--user", "daemon-reload"])
+        self.assertEqual(lin_cmds[1], ["systemctl", "--user", "enable", "--now", "skyblock-agent-watcher.service"])
+
+        rc_lu, _ = sb_watch.uninstall_task(platform="linux", runner=lin_runner, home_dir=home)
+        self.assertEqual(rc_lu, 0)
+        self.assertFalse(unit_path.exists())
+        self.assertEqual(lin_cmds[2], ["systemctl", "--user", "disable", "--now", "skyblock-agent-watcher.service"])
+        self.assertEqual(lin_cmds[3], ["systemctl", "--user", "daemon-reload"])
+
+        # 4. unsupported
+        rc_bad, msg_bad = sb_watch.install_task(platform="freebsd", runner=lin_runner, home_dir=home)
+        self.assertEqual(rc_bad, 1)
+        self.assertIn("Unsupported platform", msg_bad)
+        rc_bad_u, msg_bad_u = sb_watch.uninstall_task(platform="freebsd", runner=lin_runner, home_dir=home)
+        self.assertEqual(rc_bad_u, 1)
+        self.assertIn("Unsupported platform", msg_bad_u)
+
+    def test_sb_inspect_format_json_sections_and_missing(self):
+        detail_path = self.tmp_path / "profile_detail.json"
+        cfg_path = self.tmp_path / "config.json"
+        db_path = self.tmp_path / "ledger.db"
+        pid_path = self.tmp_path / "watcher.pid"
+
+        cfg_path.write_text(json.dumps({"profile_name": "Banana", "uuid": "0" * 32}), encoding="utf-8")
+        detail = {
+            "meta": {
+                "ign": "TestPlayer",
+                "uuid": "0" * 32,
+                "profile_id": "1" * 32,
+                "profile_name": "Banana",
+                "api_visibility": {"skills": True, "museum": True},
+            },
+            "leveling": {"sb_level": 120.5, "sb_xp": 12050, "skill_avg": 30.0, "skills": {"mining": {"level": 35, "xp": 1000.0}}},
+            "combat": {
+                "mp": 400,
+                "selected_power": "silky",
+                "unlocked_powers": ["silky"],
+                "tuning_slot0": {"strength": 20},
+                "tuning_spent": 20,
+                "tuning_max": 40,
+                "catacombs_level": 24,
+                "catacombs_xp": 200000.0,
+                "selected_dungeon_class": "mage",
+                "dungeon_secrets": 1500,
+                "classes": {"mage": {"level": 22, "xp": 150000.0}},
+                "floor_completions": {"5": 10},
+                "slayers": {"zombie": {"level": 7, "xp": 100000}},
+            },
+            "hotm": {"tier": 7, "xp": 400000, "selected_ability": "pickobulus", "mithril_powder": {"available": 10, "spent": 20, "total": 30}, "gemstone_powder": {"available": 0, "spent": 0, "total": 0}, "glacite_powder": {"available": 0, "spent": 0, "total": 0}, "nodes": {"mining_speed": 20}},
+            "hotf": {"tier": 3, "xp": 15000, "selected_ability": "none", "forest_whispers": {"available": 10, "spent": 0, "total": 10}, "desert_whispers": {"available": 0, "spent": 0, "total": 0}, "nodes": {}},
+            "forge": {"unlocked_slots": 5, "active_count": 0, "ready_count": 0, "slots": []},
+            "gear": {"armor": [], "equipment": [], "inventory": [], "wardrobe": [], "equipment_wardrobe": [], "talisman_bag": [{"id": "TEST_TALISMAN", "name": "Test Talisman"}], "ender_chest": [], "personal_vault": [], "potion_bag": [], "quiver": [], "backpacks": {}, "sacks": {"COAL": 100}},
+            "museum": {"enabled": True, "value": 500000, "items_count": 1, "special_count": 0, "items": {"TEST_ITEM": {"names": ["Test Item"], "borrowing": False}}},
+            "garden": {"enabled": True, "level": 10, "xp": 5000},
+            "rift": {"timecharms": 2, "enigma_souls": 5, "motes": 1000, "inventory": [], "armor": [], "equipment": [], "ender_chest": []},
+            "crimson": {"faction": "MAGES", "mage_rep": 100, "barbarian_rep": 0, "kuudra_tiers": {}, "trophy_fish_total": 0, "trophy_fish_unique": 0, "dojo_score": 0},
+            "minions": {"unique_crafted": 50, "next_slot_at": 75, "to_next_slot": 25, "by_type": {"COAL": 5}},
+            "collections": {"COAL": {"name": "Coal", "amount": 50000, "tier": 7, "max_tier": 9}},
+            "pets": {"active": "None", "count": 0, "list": [], "pet_score": 0, "pet_score_mf": 0, "pet_score_sb_xp": 0, "unique_pets": 0, "max_level_pets": 0, "sacrificed_pets": [], "pet_milestones": {}},
+            "bestiary": {"kills": {"zombie": 120}, "deaths": {}, "total_kills": 120, "families_count": 1, "milestone": {}},
+            "essence": {"balances": {"wither": 500}, "perks": {"catacombs_boss_luck": 1}},
+            "misc": {"fairy_souls": 100},
+        }
+        detail_path.write_text(json.dumps(detail), encoding="utf-8")
+
+        with (
+            mock.patch.object(sb_inspect, "DETAIL_PATH", detail_path),
+            mock.patch.object(sb_inspect, "CONFIG_PATH", cfg_path),
+            mock.patch.object(sb_inspect, "DB_PATH", db_path),
+            mock.patch.object(sb_inspect, "PID_PATH", pid_path),
+        ):
+            for section in ("skills", "dungeons", "slayers", "hotm", "bestiary", "essence", "fairy-souls", "dailies", "briefing"):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    sb_inspect.main([section, "--format", "json"])
+                parsed = json.loads(buf.getvalue())
+                self.assertEqual(parsed["section"], section)
+
+            # Flag before section also works
+            buf_pre = io.StringIO()
+            with contextlib.redirect_stdout(buf_pre):
+                sb_inspect.main(["--format", "json", "skills"])
+            parsed_pre = json.loads(buf_pre.getvalue())
+            self.assertEqual(parsed_pre["sb_level"], 120.5)
+
+        # Invalid section / missing detail handling
+        with self.assertRaises(ValueError):
+            sb_inspect.inspect_section_json("nonexistent", detail)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

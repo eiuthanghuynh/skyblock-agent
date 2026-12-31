@@ -4277,5 +4277,109 @@ class TestDeepAuditOptFixes(unittest.TestCase):
             )
 
 
+class TestOptFormatExport(unittest.TestCase):
+    def test_format_json_md_and_text_before_and_after_subcommand(self):
+        import sb_bestiary
+        import sb_bits
+
+        fake_bits_res = {
+            "fame_rank": "NEW_PLAYER",
+            "fame_rank_name": "New Player",
+            "multiplier": 1.0,
+            "rank_source": "default",
+            "bits_per_cookie": 4800,
+            "cookie_cost": 10_000_000.0,
+            "break_even_cpb": 2083.33,
+            "buy_mode": "instant",
+            "sell_mode": "offer",
+            "best_liquid": None,
+            "rows": [
+                {
+                    "item_id": "GOD_POTION_2",
+                    "name": "God Potion",
+                    "source": "ah",
+                    "effective_bits": 1500,
+                    "net_coin_gain": 1_500_000.0,
+                    "coins_per_bit": 1000.0,
+                    "ah_count": 5,
+                    "low_liq": False,
+                    "untradeable": False,
+                    "status": "ok",
+                    "note": "",
+                }
+            ],
+            "stale_sources": [],
+        }
+
+        with (
+            mock.patch.object(sb_opt, "_load_runtime_context", return_value=(None, {"profile_name": "Banana"}, sb_prices.MarketPrices(), [], None)),
+            mock.patch.object(sb_bits, "load_bits_shop_catalog", return_value=([], False)),
+            mock.patch.object(sb_bits, "load_fame_ranks", return_value={}),
+            mock.patch.object(sb_prices, "load_attribute_shards", return_value={}),
+            mock.patch.object(sb_prices, "load_hypixel_items", return_value={}),
+            mock.patch.object(sb_bits, "compute_bits_roi", return_value=fake_bits_res),
+        ):
+            # 1. --format json after subcommand
+            buf_json = io.StringIO()
+            with contextlib.redirect_stdout(buf_json):
+                rc = sb_opt.main(["bits-roi", "--format", "json"])
+            self.assertEqual(rc, 0)
+            parsed = json.loads(buf_json.getvalue())
+            self.assertEqual(parsed["fame_rank"], "NEW_PLAYER")
+            self.assertEqual(parsed["rows"][0]["item_id"], "GOD_POTION_2")
+
+            # 2. --format md before subcommand
+            buf_md = io.StringIO()
+            with contextlib.redirect_stdout(buf_md):
+                rc_md = sb_opt.main(["--format", "md", "bits-roi"])
+            self.assertEqual(rc_md, 0)
+            md_out = buf_md.getvalue()
+            self.assertIn("# Skyblock Optimizer: `bits-roi`", md_out)
+            self.assertIn("```text", md_out)
+
+            # 3. --format text default matches format_bits_roi
+            buf_txt = io.StringIO()
+            with contextlib.redirect_stdout(buf_txt):
+                rc_txt = sb_opt.main(["bits-roi", "--format", "text"])
+            self.assertEqual(rc_txt, 0)
+            self.assertEqual(buf_txt.getvalue().strip(), sb_bits.format_bits_roi(fake_bits_res).strip())
+
+        # 4. rift-mark --format json
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = Path(tmp) / "ledger.db"
+            with (
+                mock.patch.object(sb_opt, "DB_PATH", db_path),
+                mock.patch.object(sb_opt, "_load_runtime_context", return_value=(None, {"profile_name": "Banana"}, None, [], None)),
+            ):
+                buf_mark = io.StringIO()
+                with contextlib.redirect_stdout(buf_mark):
+                    rc_mark = sb_opt.main(["rift-mark", "done", "rift_reed", "--format", "json"])
+                self.assertEqual(rc_mark, 0)
+                mark_json = json.loads(buf_mark.getvalue())
+                self.assertEqual(mark_json["command"], "rift-mark")
+                self.assertEqual(mark_json["id"], "rift_reed")
+                self.assertTrue(mark_json["saved"])
+
+        # 5. bestiary-plan --format json
+        fake_best = {
+            "total_kills": 500,
+            "families_count": 3,
+            "milestone": 1,
+            "island": None,
+            "rows": [],
+            "stale_sources": [],
+        }
+        with (
+            mock.patch.object(sb_opt, "_load_runtime_context", return_value=({"meta": {"profile_name": "Banana"}}, {"profile_name": "Banana"}, None, [], None)),
+            mock.patch.object(sb_bestiary, "load_bestiary_catalog", return_value=({}, False)),
+            mock.patch.object(sb_bestiary, "compute_bestiary_plan", return_value=fake_best),
+        ):
+            buf_best = io.StringIO()
+            with contextlib.redirect_stdout(buf_best):
+                rc_best = sb_opt.main(["bestiary-plan", "--format", "json"])
+            self.assertEqual(rc_best, 0)
+            self.assertEqual(json.loads(buf_best.getvalue())["total_kills"], 500)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

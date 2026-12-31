@@ -2445,5 +2445,150 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
         self.assertEqual(d_bad2["leveling"]["completed_tasks"], [])
 
 
+class TestSyncDiff(unittest.TestCase):
+    def _base_detail(self, *, uuid="00000000-0000-4000-8000-000000000001", pid="11111111-1111-4111-8111-111111111111"):
+        return {
+            "meta": {
+                "ign": "TestPlayer",
+                "uuid": uuid,
+                "profile_id": pid,
+                "profile_name": "Banana",
+                "api_visibility": {
+                    "skills": True,
+                    "inventories": True,
+                    "collections": True,
+                    "vault": True,
+                    "banking": True,
+                    "museum": True,
+                },
+            },
+            "economy": {"purse": 1_000_000.0, "total_bank": 10_000_000.0, "total_cash": 11_000_000.0},
+            "leveling": {
+                "sb_level": 120.0,
+                "sb_xp": 12000,
+                "skill_avg": 25.0,
+                "skills": {"combat": {"level": 24, "xp": 1000.0}, "mining": {"level": 30, "xp": 5000.0}},
+            },
+            "combat": {
+                "mp": 300,
+                "selected_power": "silky",
+                "catacombs_level": 20,
+                "catacombs_xp": 100000.0,
+                "dungeon_secrets": 500,
+                "slayers": {"zombie": {"level": 5, "xp": 5000}, "spider": {"level": 4, "xp": 1000}},
+            },
+            "hotm": {
+                "tier": 6,
+                "xp": 200000.0,
+                "mithril_powder": {"total": 100000},
+                "gemstone_powder": {"total": 50000},
+                "glacite_powder": {"total": 0},
+            },
+            "hotf": {
+                "tier": 3,
+                "xp": 15000.0,
+                "forest_whispers": {"total": 5000},
+                "desert_whispers": {"total": 0},
+            },
+            "minions": {"unique_crafted": 60},
+            "museum": {"enabled": True, "items_count": 20, "value": 5_000_000},
+            "pets": {"count": 10, "pet_score": 80, "unique_pets": 8, "max_level_pets": 2},
+            "bestiary": {"total_kills": 1000, "families_count": 15},
+            "essence": {"balances": {"wither": 200, "undead": 500}},
+            "collections": {"REDSTONE": {"name": "Redstone Dust", "tier": 10, "amount": 500000}},
+            "misc": {"fairy_souls": 150},
+        }
+
+    def test_compute_sync_diff_normal_deltas_and_zero_changes(self):
+        prev = self._base_detail(uuid="00000000000040008000000000000001", pid="11111111111141118111111111111111")
+        # Zero changes (normalized UUIDs with dashes should match)
+        same = self._base_detail()
+        res_same = sb_sync.compute_sync_diff(prev, same)
+        self.assertTrue(res_same["ok"])
+        self.assertFalse(res_same["has_changes"])
+        self.assertEqual(res_same["changes"], {})
+        self.assertIn("No progression changes", sb_sync.format_sync_diff(res_same))
+
+        # Normal deltas
+        nxt = self._base_detail()
+        nxt["leveling"]["sb_level"] = 122.0
+        nxt["leveling"]["sb_xp"] = 12200
+        nxt["leveling"]["skills"]["combat"]["level"] = 25
+        nxt["economy"]["purse"] = 2_500_000.0
+        nxt["economy"]["total_cash"] = 12_500_000.0
+        nxt["combat"]["mp"] = 315
+        nxt["combat"]["slayers"]["zombie"] = {"level": 6, "xp": 20000}
+        nxt["minions"]["unique_crafted"] = 62
+        nxt["essence"]["balances"]["wither"] = 350
+
+        res = sb_sync.compute_sync_diff(prev, nxt)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["has_changes"])
+        self.assertEqual(res["changes"]["sb_level"]["delta"], 2)
+        self.assertEqual(res["changes"]["mp"]["delta"], 15)
+        self.assertEqual(res["changes"]["skills"]["combat"]["delta"], 1)
+        self.assertEqual(res["changes"]["slayers"]["zombie"]["delta"], 1)
+        self.assertEqual(res["changes"]["minions_unique_crafted"]["delta"], 2)
+        self.assertEqual(res["changes"]["essence"]["wither"]["delta"], 150)
+
+        formatted = sb_sync.format_sync_diff(res)
+        self.assertIn("SB Level:", formatted)
+        self.assertIn("+2", formatted)
+        self.assertIn("Combat +1", formatted)
+
+    def test_compute_sync_diff_guards_mismatch_visibility_and_bad_numbers(self):
+        prev = self._base_detail()
+        # Missing previous snapshot
+        res_none = sb_sync.compute_sync_diff(None, prev)
+        self.assertFalse(res_none["ok"])
+        self.assertEqual(res_none["reason"], "no_previous_snapshot")
+
+        # Profile mismatch
+        other_prof = self._base_detail(pid="22222222-2222-4222-8222-222222222222")
+        res_mis = sb_sync.compute_sync_diff(prev, other_prof)
+        self.assertFalse(res_mis["ok"])
+        self.assertEqual(res_mis["reason"], "profile_mismatch")
+
+        # api_visibility False -> True must skip that section
+        prev_off = self._base_detail()
+        prev_off["meta"]["api_visibility"]["skills"] = False
+        prev_off["meta"]["api_visibility"]["banking"] = False
+        prev_off["leveling"]["skills"]["combat"]["level"] = 0
+        prev_off["economy"]["total_bank"] = 0.0
+        nxt_on = self._base_detail()
+        nxt_on["leveling"]["skills"]["combat"]["level"] = 25
+        nxt_on["economy"]["total_bank"] = 10_000_000.0
+        res_vis = sb_sync.compute_sync_diff(prev_off, nxt_on)
+        self.assertTrue(res_vis["ok"])
+        self.assertNotIn("skills", res_vis["changes"])
+        self.assertNotIn("total_bank", res_vis["changes"])
+        self.assertIn("skills", res_vis["skipped_sections"])
+        self.assertIn("banking", res_vis["skipped_sections"])
+
+        # bool / NaN guards
+        prev_bad = self._base_detail()
+        prev_bad["combat"]["mp"] = True
+        prev_bad["economy"]["purse"] = float("nan")
+        nxt_ok = self._base_detail()
+        res_bad = sb_sync.compute_sync_diff(prev_bad, nxt_ok)
+        self.assertTrue(res_bad["ok"])
+        self.assertNotIn("mp", res_bad["changes"])
+        self.assertNotIn("purse", res_bad["changes"])
+
+    def test_prev_detail_backup_not_clobbered_by_corrupt_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = Path(tmp)
+            detail_path = cache_dir / "profile_detail.json"
+            prev_path = cache_dir / "profile_detail.prev.json"
+
+            good_prev = self._base_detail()
+            prev_path.write_text(json.dumps(good_prev), encoding="utf-8")
+            detail_path.write_text("{corrupt json", encoding="utf-8")
+
+            loaded = sb_sync._backup_prev_detail(detail_path, prev_path)
+            self.assertEqual(loaded["meta"]["profile_name"], "Banana")
+            self.assertEqual(json.loads(prev_path.read_text(encoding="utf-8"))["meta"]["profile_name"], "Banana")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

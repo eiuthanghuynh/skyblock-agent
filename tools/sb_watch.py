@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only background log watcher and Windows Task Scheduler CLI."""
+"""Read-only background log watcher and cross-platform startup task CLI."""
 
 import argparse
 import ctypes
@@ -8,6 +8,7 @@ import gzip
 import hashlib
 import json
 import os
+import plistlib
 import re
 import signal
 import sqlite3
@@ -33,6 +34,8 @@ ROOT = TOOLS_DIR.parent
 PID_PATH: Path = ROOT / "data" / "watcher.pid"
 LOG_PATH: Path = ROOT / "data" / "watcher.log"
 TASK_NAME = "SkyblockAgentWatcher"
+LAUNCHD_LABEL = "com.skyblockagent.watcher"
+SYSTEMD_UNIT_NAME = "skyblock-agent-watcher.service"
 MAX_LOG_BYTES = 256 * 1024
 
 _GZ_DATE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:-|\.)")
@@ -400,6 +403,187 @@ def build_uninstall_task_cmd(task_name: str = TASK_NAME) -> list[str]:
     return ["schtasks", "/Delete", "/TN", task_name, "/F"]
 
 
+def build_launchd_plist(
+    python_exe: Path | None = None,
+    script_path: Path | None = None,
+    label: str = LAUNCHD_LABEL,
+    log_path: Path = LOG_PATH,
+) -> bytes:
+    """Generate a macOS launchd user agent plist for running the watcher at login."""
+    exe = str(python_exe) if python_exe is not None else sys.executable
+    script = str(script_path) if script_path is not None else str(Path(__file__).resolve())
+    lp = Path(log_path)
+    out_log = lp.with_name("watcher.launchd.out.log")
+    err_log = lp.with_name("watcher.launchd.err.log")
+    payload = {
+        "Label": label,
+        "ProgramArguments": [exe, script, "run"],
+        "WorkingDirectory": str(ROOT),
+        "RunAtLoad": True,
+        "KeepAlive": True,
+        "StandardOutPath": str(out_log),
+        "StandardErrorPath": str(err_log),
+    }
+    return plistlib.dumps(payload)
+
+
+def _systemd_quote(value: str) -> str:
+    """Quote an argument for systemd ExecStart= double-quoted syntax."""
+    escaped = str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return f'"{escaped}"'
+
+
+def build_systemd_unit(
+    python_exe: Path | None = None,
+    script_path: Path | None = None,
+    description: str = "Skyblock Agent Log Watcher",
+) -> str:
+    """Generate a Linux systemd --user service unit for the watcher."""
+    exe = str(python_exe) if python_exe is not None else sys.executable
+    script = str(script_path) if script_path is not None else str(Path(__file__).resolve())
+    lines = [
+        "[Unit]",
+        f"Description={description}",
+        "After=network.target",
+        "",
+        "[Service]",
+        "Type=simple",
+        f"WorkingDirectory={ROOT}",
+        f"ExecStart={_systemd_quote(str(exe))} {_systemd_quote(str(script))} run",
+        "Restart=on-failure",
+        "RestartSec=5",
+        "",
+        "[Install]",
+        "WantedBy=default.target",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def _run_task_cmd(runner, cmd: list[str]) -> tuple[int, str]:
+    if runner is None:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    else:
+        try:
+            proc = runner(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        except TypeError:
+            proc = runner(cmd)
+    rc = int(getattr(proc, "returncode", 0) or 0) if proc is not None else 0
+    parts = []
+    for attr in ("stdout", "stderr"):
+        val = getattr(proc, attr, "") if proc is not None else ""
+        if val:
+            text = val.decode("utf-8", errors="replace") if isinstance(val, bytes) else str(val)
+            if text.strip():
+                parts.append(text.strip())
+    return rc, "\n".join(parts)
+
+
+def install_task(
+    platform: str | None = None,
+    runner=None,
+    home_dir: Path | None = None,
+    python_exe: Path | None = None,
+    script_path: Path | None = None,
+    task_name: str = TASK_NAME,
+    label: str = LAUNCHD_LABEL,
+) -> tuple[int, str]:
+    """Install OS-native user logon task (Windows Task Scheduler / macOS launchd / Linux systemd)."""
+    plat = (platform or sys.platform).lower()
+    home = Path(home_dir) if home_dir is not None else Path.home()
+
+    if plat == "win32":
+        cmd = build_install_task_cmd(python_exe=python_exe, script_path=script_path, task_name=task_name)
+        rc, msg = _run_task_cmd(runner, cmd)
+        if rc == 0:
+            return 0, msg or f"Registered Windows Task Scheduler task '{task_name}'."
+        return rc, msg or f"Failed to register Windows Task Scheduler task '{task_name}'."
+
+    if plat == "darwin":
+        plist_dir = home / "Library" / "LaunchAgents"
+        plist_dir.mkdir(parents=True, exist_ok=True)
+        plist_path = plist_dir / f"{label}.plist"
+        plist_bytes = build_launchd_plist(python_exe=python_exe, script_path=script_path, label=label)
+        plist_path.write_bytes(plist_bytes)
+        uid = getattr(os, "getuid", lambda: 0)()
+        rc, msg = _run_task_cmd(runner, ["launchctl", "bootstrap", f"gui/{uid}", str(plist_path)])
+        if rc != 0:
+            rc2, msg2 = _run_task_cmd(runner, ["launchctl", "load", "-w", str(plist_path)])
+            combined = "\n".join(p for p in (msg, msg2) if p)
+            if rc2 == 0:
+                return 0, msg2 or f"Installed launchd agent: {plist_path}"
+            return rc2, combined or f"Failed to load launchd agent: {plist_path}"
+        return 0, msg or f"Installed launchd agent: {plist_path}"
+
+    if plat.startswith("linux"):
+        unit_dir = home / ".config" / "systemd" / "user"
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        unit_path = unit_dir / SYSTEMD_UNIT_NAME
+        unit_path.write_text(
+            build_systemd_unit(python_exe=python_exe, script_path=script_path),
+            encoding="utf-8",
+        )
+        rc1, msg1 = _run_task_cmd(runner, ["systemctl", "--user", "daemon-reload"])
+        if rc1 != 0:
+            return rc1, msg1 or "systemctl --user daemon-reload failed."
+        rc2, msg2 = _run_task_cmd(runner, ["systemctl", "--user", "enable", "--now", SYSTEMD_UNIT_NAME])
+        combined = "\n".join(p for p in (msg1, msg2) if p)
+        if rc2 != 0:
+            return rc2, combined or f"Failed to enable {SYSTEMD_UNIT_NAME}."
+        return 0, combined or f"Installed systemd user service: {unit_path}"
+
+    return 1, f"Unsupported platform: {plat}"
+
+
+def uninstall_task(
+    platform: str | None = None,
+    runner=None,
+    home_dir: Path | None = None,
+    task_name: str = TASK_NAME,
+    label: str = LAUNCHD_LABEL,
+) -> tuple[int, str]:
+    """Uninstall OS-native user logon task (Windows Task Scheduler / macOS launchd / Linux systemd)."""
+    plat = (platform or sys.platform).lower()
+    home = Path(home_dir) if home_dir is not None else Path.home()
+
+    if plat == "win32":
+        cmd = build_uninstall_task_cmd(task_name=task_name)
+        rc, msg = _run_task_cmd(runner, cmd)
+        if rc == 0:
+            return 0, msg or f"Removed Windows Task Scheduler task '{task_name}'."
+        return rc, msg or f"Failed to remove Windows Task Scheduler task '{task_name}'."
+
+    if plat == "darwin":
+        plist_path = home / "Library" / "LaunchAgents" / f"{label}.plist"
+        uid = getattr(os, "getuid", lambda: 0)()
+        rc, msg = _run_task_cmd(runner, ["launchctl", "bootout", f"gui/{uid}", str(plist_path)])
+        if rc != 0:
+            rc2, msg2 = _run_task_cmd(runner, ["launchctl", "unload", str(plist_path)])
+            msg = "\n".join(p for p in (msg, msg2) if p)
+            rc = rc2
+        if plist_path.exists():
+            try:
+                plist_path.unlink()
+            except OSError:
+                pass
+        return rc, msg or f"Removed launchd agent: {plist_path}"
+
+    if plat.startswith("linux"):
+        unit_path = home / ".config" / "systemd" / "user" / SYSTEMD_UNIT_NAME
+        rc1, msg1 = _run_task_cmd(runner, ["systemctl", "--user", "disable", "--now", SYSTEMD_UNIT_NAME])
+        if unit_path.exists():
+            try:
+                unit_path.unlink()
+            except OSError:
+                pass
+        rc2, msg2 = _run_task_cmd(runner, ["systemctl", "--user", "daemon-reload"])
+        combined = "\n".join(p for p in (msg1, msg2) if p)
+        final_rc = rc1 if rc1 != 0 else rc2
+        return final_rc, combined or f"Removed systemd user service: {unit_path}"
+
+    return 1, f"Unsupported platform: {plat}"
+
+
 def format_status(
     conn: sqlite3.Connection,
     profile_name: str,
@@ -572,8 +756,8 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("status", help="Print watcher status, heartbeat, and today's UTC daily summary")
     sub.add_parser("stop", help="Stop the running watcher process")
-    sub.add_parser("install-task", help="Register Windows Task Scheduler logon task")
-    sub.add_parser("uninstall-task", help="Remove Windows Task Scheduler logon task")
+    sub.add_parser("install-task", help="Register user logon task (Windows Task Scheduler / macOS launchd / Linux systemd)")
+    sub.add_parser("uninstall-task", help="Remove user logon task (Windows Task Scheduler / macOS launchd / Linux systemd)")
 
     args = parser.parse_args(argv)
 
@@ -595,22 +779,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "install-task":
-        cmd = build_install_task_cmd()
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if proc.stdout.strip():
-            _safe_print(proc.stdout.strip())
-        if proc.stderr.strip():
-            _safe_print(proc.stderr.strip())
-        return proc.returncode
+        rc, msg = install_task()
+        if msg:
+            _safe_print(msg)
+        return rc
 
     if args.command == "uninstall-task":
-        cmd = build_uninstall_task_cmd()
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
-        if proc.stdout.strip():
-            _safe_print(proc.stdout.strip())
-        if proc.stderr.strip():
-            _safe_print(proc.stderr.strip())
-        return proc.returncode
+        rc, msg = uninstall_task()
+        if msg:
+            _safe_print(msg)
+        return rc
 
     return 1
 

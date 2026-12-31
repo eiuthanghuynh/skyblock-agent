@@ -3868,6 +3868,50 @@ def format_cheapest_attributes(result: dict, top: int = 15) -> str:
     return "\n".join(lines)
 
 
+def format_markdown_report(command: str, res: dict, text_output: str) -> str:
+    """Render an optimizer result and text report as GitHub-flavored Markdown."""
+    lines = [f"# Skyblock Optimizer: `{command}`", ""]
+    meta_keys = (
+        ("mode", "Mode"),
+        ("buy_mode", "Buy Mode"),
+        ("sell_mode", "Sell Mode"),
+        ("budget", "Budget"),
+        ("current_mp", "Current MP"),
+        ("total_buyable_mp", "Buyable MP"),
+        ("total_xp", "Total +SB XP"),
+        ("total_cost", "Total Cost"),
+        ("fame_rank", "Fame Rank"),
+        ("cookie_cost", "Cookie Cost"),
+    )
+    meta_items: list[str] = []
+    if isinstance(res, dict):
+        for key, label in meta_keys:
+            val = res.get(key)
+            if val is not None and not isinstance(val, (dict, list)):
+                meta_items.append(f"- **{label}:** `{val}`")
+        if res.get("mode_warning"):
+            meta_items.append(f"- **Warning:** {res['mode_warning']}")
+    if meta_items:
+        lines.extend(meta_items)
+        lines.append("")
+    body = (text_output or "").rstrip()
+    lines.append("```text")
+    lines.append(body)
+    lines.append("```")
+    return "\n".join(lines)
+
+
+def _emit_opt_output(command: str, res: dict, text_output, output_format: str) -> None:
+    if output_format == "json":
+        print(json.dumps(res, indent=2, ensure_ascii=False, default=str))
+        return
+    rendered = text_output() if callable(text_output) else str(text_output)
+    if output_format == "md":
+        print(format_markdown_report(command, res, rendered))
+    else:
+        print(rendered)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -3882,9 +3926,16 @@ def _build_parser() -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="Profile mode override (auto detects Ironman/Stranded from profile, default auto)",
     )
+    common.add_argument(
+        "--format",
+        dest="output_format",
+        choices=("text", "json", "md"),
+        default=argparse.SUPPRESS,
+        help="Output format (text, json, or md; default text)",
+    )
 
     parser = argparse.ArgumentParser(
-        description="Hypixel SkyBlock optimizers (missing-mp, donatable-museum, cheapest-minions, forge-profit, rift-checklist, cheapest-attributes, shard-plan)."
+        description="Hypixel SkyBlock optimizers (missing-mp, donatable-museum, cheapest-minions, forge-profit, rift-checklist, cheapest-attributes, shard-plan, bits-roi, bestiary-plan, cheapest-pets, essence-shop, cheapest-sbxp)."
     )
     parser.add_argument(
         "--refresh",
@@ -3897,6 +3948,13 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=("auto", "normal", "ironman"),
         default=argparse.SUPPRESS,
         help="Profile mode override (auto detects Ironman/Stranded from profile, default auto)",
+    )
+    parser.add_argument(
+        "--format",
+        dest="output_format",
+        choices=("text", "json", "md"),
+        default="text",
+        help="Output format (text, json, or md; default text)",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -4430,6 +4488,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(_prepare_rift_mark_argv(raw_argv))
     refresh = bool(getattr(args, "refresh", False))
     mode_arg = getattr(args, "mode", "auto")
+    output_format = getattr(args, "output_format", "text")
     need_prices = args.command not in (
         "rift-checklist",
         "rift-mark",
@@ -4558,13 +4617,24 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if args.action == "done":
                 sb_ledger.set_rift_override(conn, profile_name, kind, canonical_id, status="done")
-                print(f"Marked {kind} '{canonical_id}' as done for profile {profile_name}.")
+                saved = True
+                msg = f"Marked {kind} '{canonical_id}' as done for profile {profile_name}."
             else:
                 removed = sb_ledger.clear_rift_override(conn, profile_name, kind, canonical_id)
+                saved = bool(removed)
                 state_msg = "removed" if removed else "not found"
-                print(f"Cleared {kind} override '{canonical_id}' for profile {profile_name} ({state_msg}).")
+                msg = f"Cleared {kind} override '{canonical_id}' for profile {profile_name} ({state_msg})."
         finally:
             conn.close()
+        res_mark = {
+            "command": "rift-mark",
+            "action": args.action,
+            "kind": kind,
+            "id": canonical_id,
+            "profile": profile_name,
+            "saved": saved,
+        }
+        _emit_opt_output("rift-mark", res_mark, msg, output_format)
         return 0
 
     if args.command == "cheapest-attributes":
@@ -4591,7 +4661,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         if mode_warning:
             res["mode_warning"] = mode_warning
-        print(format_cheapest_attributes(res, top=args.top))
+        _emit_opt_output(
+            "cheapest-attributes",
+            res,
+            lambda: format_cheapest_attributes(res, top=args.top),
+            output_format,
+        )
         return 0
 
     if args.command == "shard-plan":
@@ -4631,7 +4706,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if mode_warning:
             res["mode_warning"] = mode_warning
-        print(sb_shards.format_shard_plan(res))
+        _emit_opt_output("shard-plan", res, lambda: sb_shards.format_shard_plan(res), output_format)
         return 0
 
     if args.command == "rift-checklist":
@@ -4687,10 +4762,13 @@ def main(argv: list[str] | None = None) -> int:
             rift_accessories=rift_accessories,
             overrides=overrides,
         )
-        print(
-            format_rift_checklist(
+        _emit_opt_output(
+            "rift-checklist",
+            res,
+            lambda: format_rift_checklist(
                 res, show_found=args.show_found, show_guides=args.guides
-            )
+            ),
+            output_format,
         )
         return 0
 
@@ -4714,7 +4792,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if mode_warning:
             res["mode_warning"] = mode_warning
-        print(format_missing_mp(res, top=args.top))
+        _emit_opt_output("missing-mp", res, lambda: format_missing_mp(res, top=args.top), output_format)
         return 0
 
     if args.command == "donatable-museum":
@@ -4728,7 +4806,7 @@ def main(argv: list[str] | None = None) -> int:
             show_partial=args.show_partial,
             include_equipped=args.include_equipped,
         )
-        print(format_donatable_museum(res))
+        _emit_opt_output("donatable-museum", res, lambda: format_donatable_museum(res), output_format)
         return 0
 
     if args.command == "cheapest-minions":
@@ -4756,7 +4834,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if mode_warning:
             res["mode_warning"] = mode_warning
-        print(format_cheapest_minions(res, flat=args.flat))
+        _emit_opt_output("cheapest-minions", res, lambda: format_cheapest_minions(res, flat=args.flat), output_format)
         return 0
 
     if args.command == "forge-profit":
@@ -4776,7 +4854,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if mode_warning:
             res["mode_warning"] = mode_warning
-        print(format_forge_profit(res, top=args.top))
+        _emit_opt_output("forge-profit", res, lambda: format_forge_profit(res, top=args.top), output_format)
         return 0
 
     if args.command == "bits-roi":
@@ -4820,7 +4898,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if mode_warning:
             res["mode_warning"] = mode_warning
-        print(sb_bits.format_bits_roi(res))
+        _emit_opt_output("bits-roi", res, lambda: sb_bits.format_bits_roi(res), output_format)
         return 0
 
     if args.command == "bestiary-plan":
@@ -4838,7 +4916,7 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
-        print(sb_bestiary.format_bestiary_plan(res))
+        _emit_opt_output("bestiary-plan", res, lambda: sb_bestiary.format_bestiary_plan(res), output_format)
         return 0
 
     if args.command == "cheapest-pets":
@@ -4865,7 +4943,7 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
-        print(sb_pets.format_cheapest_pets(res))
+        _emit_opt_output("cheapest-pets", res, lambda: sb_pets.format_cheapest_pets(res), output_format)
         return 0
 
     if args.command == "essence-shop":
@@ -4886,7 +4964,7 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError as exc:
                 print(str(exc), file=sys.stderr)
                 return 2
-            print(sb_essence.format_gear_star_costs(res))
+            _emit_opt_output("essence-shop", res, lambda: sb_essence.format_gear_star_costs(res), output_format)
             return 0
         shops_catalog, _shops_stale = sb_essence.load_essence_shops_catalog(
             instance_dir, refresh=refresh
@@ -4904,7 +4982,7 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(str(exc), file=sys.stderr)
             return 2
-        print(sb_essence.format_essence_shop_plan(res))
+        _emit_opt_output("essence-shop", res, lambda: sb_essence.format_essence_shop_plan(res), output_format)
         return 0
 
     if args.command == "cheapest-sbxp":
@@ -5016,7 +5094,7 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         if mode_warning:
             res["mode_warning"] = mode_warning
-        print(sb_sbxp.format_cheapest_sbxp(res))
+        _emit_opt_output("cheapest-sbxp", res, lambda: sb_sbxp.format_cheapest_sbxp(res), output_format)
         return 0
 
     return 1

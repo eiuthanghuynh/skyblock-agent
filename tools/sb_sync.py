@@ -43,6 +43,7 @@ STATE_PATH = ROOT / "profile" / "state.md"
 ENV_PATH = ROOT / ".env"
 CACHE_DIR = TOOLS_DIR / ".cache"
 DETAIL_PATH = CACHE_DIR / "profile_detail.json"
+PREV_DETAIL_PATH = CACHE_DIR / "profile_detail.prev.json"
 DB_PATH = sb_ledger.DEFAULT_DB_PATH
 UA = "SkyblockAgent/2.0 (official Hypixel API v2 CLI)"
 
@@ -1335,10 +1336,317 @@ def fetch_target_profile(
     return chosen
 
 
+def _norm_id(val: object) -> str:
+    return str(val or "").strip().lower().replace("-", "")
+
+
+def _finite_num(val: object) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return num
+
+
+def _num_delta(old_val: object, new_val: object, *, tol: float = 1e-6) -> dict | None:
+    old_f = _finite_num(old_val)
+    new_f = _finite_num(new_val)
+    if old_f is None or new_f is None:
+        return None
+    delta = new_f - old_f
+    if abs(delta) <= tol:
+        return None
+    if isinstance(old_val, int) and isinstance(new_val, int) and not isinstance(old_val, bool) and not isinstance(new_val, bool):
+        return {"old": old_val, "new": new_val, "delta": new_val - old_val}
+    return {"old": round(old_f, 4), "new": round(new_f, 4), "delta": round(delta, 4)}
+
+
+def _backup_prev_detail(
+    detail_path: Path = DETAIL_PATH,
+    prev_path: Path = PREV_DETAIL_PATH,
+) -> dict | None:
+    """Persist old valid DETAIL_PATH to PREV_DETAIL_PATH before overwriting; never clobber with corrupt data."""
+    if detail_path.is_file():
+        try:
+            loaded = json.loads(detail_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded, dict):
+                prev_path.parent.mkdir(parents=True, exist_ok=True)
+                prev_path.write_text(json.dumps(loaded, indent=2, ensure_ascii=False), encoding="utf-8")
+                return loaded
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+    if prev_path.is_file():
+        try:
+            loaded_prev = json.loads(prev_path.read_text(encoding="utf-8", errors="replace"))
+            if isinstance(loaded_prev, dict):
+                return loaded_prev
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+    return None
+
+
+def compute_sync_diff(prev_detail: dict | None, new_detail: dict | None) -> dict:
+    """Compute a structured progression delta between two profile_detail snapshots."""
+    if not isinstance(prev_detail, dict) or not isinstance(new_detail, dict):
+        return {"ok": False, "reason": "no_previous_snapshot"}
+
+    prev_meta = _as_dict(prev_detail.get("meta"))
+    new_meta = _as_dict(new_detail.get("meta"))
+    prev_uuid = _norm_id(prev_meta.get("uuid"))
+    new_uuid = _norm_id(new_meta.get("uuid"))
+    prev_pid = _norm_id(prev_meta.get("profile_id"))
+    new_pid = _norm_id(new_meta.get("profile_id"))
+    if not prev_uuid or not new_uuid or not prev_pid or not new_pid or prev_uuid != new_uuid or prev_pid != new_pid:
+        return {
+            "ok": False,
+            "reason": "profile_mismatch",
+            "prev_profile": prev_meta.get("profile_name"),
+            "new_profile": new_meta.get("profile_name"),
+        }
+
+    prev_vis = _as_dict(prev_meta.get("api_visibility"))
+    new_vis = _as_dict(new_meta.get("api_visibility"))
+    has_vis_meta = bool(prev_vis or new_vis)
+    skipped_sections: list[str] = []
+
+    def _vis_both(key: str) -> bool:
+        if not has_vis_meta:
+            return True
+        if prev_vis.get(key) is True and new_vis.get(key) is True:
+            return True
+        skipped_sections.append(key)
+        return False
+
+    changes: dict = {}
+
+    prev_lvl = _as_dict(prev_detail.get("leveling"))
+    new_lvl = _as_dict(new_detail.get("leveling"))
+    prev_eco = _as_dict(prev_detail.get("economy"))
+    new_eco = _as_dict(new_detail.get("economy"))
+    prev_cbt = _as_dict(prev_detail.get("combat"))
+    new_cbt = _as_dict(new_detail.get("combat"))
+    prev_hotm = _as_dict(prev_detail.get("hotm"))
+    new_hotm = _as_dict(new_detail.get("hotm"))
+    prev_hotf = _as_dict(prev_detail.get("hotf"))
+    new_hotf = _as_dict(new_detail.get("hotf"))
+    prev_mns = _as_dict(prev_detail.get("minions"))
+    new_mns = _as_dict(new_detail.get("minions"))
+    prev_pets = _as_dict(prev_detail.get("pets"))
+    new_pets = _as_dict(new_detail.get("pets"))
+    prev_best = _as_dict(prev_detail.get("bestiary"))
+    new_best = _as_dict(new_detail.get("bestiary"))
+    prev_misc = _as_dict(prev_detail.get("misc"))
+    new_misc = _as_dict(new_detail.get("misc"))
+
+    skills_ok = _vis_both("skills")
+    banking_ok = _vis_both("banking")
+    colls_ok = _vis_both("collections")
+    museum_ok = _vis_both("museum")
+
+    scalar_specs: list[tuple[str, object, object]] = [
+        ("sb_level", prev_lvl.get("sb_level"), new_lvl.get("sb_level")),
+        ("sb_xp", prev_lvl.get("sb_xp"), new_lvl.get("sb_xp")),
+        ("purse", prev_eco.get("purse"), new_eco.get("purse")),
+        ("mp", prev_cbt.get("mp"), new_cbt.get("mp")),
+        ("catacombs_level", prev_cbt.get("catacombs_level"), new_cbt.get("catacombs_level")),
+        ("catacombs_xp", prev_cbt.get("catacombs_xp"), new_cbt.get("catacombs_xp")),
+        ("dungeon_secrets", prev_cbt.get("dungeon_secrets"), new_cbt.get("dungeon_secrets")),
+        ("hotm_tier", prev_hotm.get("tier"), new_hotm.get("tier")),
+        ("hotm_xp", prev_hotm.get("xp"), new_hotm.get("xp")),
+        ("hotf_tier", prev_hotf.get("tier"), new_hotf.get("tier")),
+        ("hotf_xp", prev_hotf.get("xp"), new_hotf.get("xp")),
+        ("minions_unique_crafted", prev_mns.get("unique_crafted"), new_mns.get("unique_crafted")),
+        ("fairy_souls", prev_misc.get("fairy_souls"), new_misc.get("fairy_souls")),
+        ("pets_count", prev_pets.get("count"), new_pets.get("count")),
+        ("pet_score", prev_pets.get("pet_score"), new_pets.get("pet_score")),
+        ("bestiary_kills", prev_best.get("total_kills"), new_best.get("total_kills")),
+        ("bestiary_families", prev_best.get("families_count"), new_best.get("families_count")),
+    ]
+    if skills_ok:
+        scalar_specs.append(("skill_avg", prev_lvl.get("skill_avg"), new_lvl.get("skill_avg")))
+    if banking_ok:
+        scalar_specs.extend([
+            ("total_bank", prev_eco.get("total_bank"), new_eco.get("total_bank")),
+            ("total_cash", prev_eco.get("total_cash"), new_eco.get("total_cash")),
+        ])
+    prev_mus = _as_dict(prev_detail.get("museum"))
+    new_mus = _as_dict(new_detail.get("museum"))
+    if museum_ok and prev_mus.get("enabled") is True and new_mus.get("enabled") is True:
+        scalar_specs.extend([
+            ("museum_items", prev_mus.get("items_count"), new_mus.get("items_count")),
+            ("museum_value", prev_mus.get("value"), new_mus.get("value")),
+        ])
+
+    for key, old_v, new_v in scalar_specs:
+        d = _num_delta(old_v, new_v)
+        if d is not None:
+            changes[key] = d
+
+    if skills_ok:
+        prev_skills = _as_dict(prev_lvl.get("skills"))
+        new_skills = _as_dict(new_lvl.get("skills"))
+        skill_deltas: dict[str, dict] = {}
+        for sk in sorted(set(prev_skills) | set(new_skills)):
+            old_info = prev_skills.get(sk)
+            new_info = new_skills.get(sk)
+            old_l = old_info.get("level") if isinstance(old_info, dict) else old_info
+            new_l = new_info.get("level") if isinstance(new_info, dict) else new_info
+            d = _num_delta(old_l, new_l)
+            if d is not None:
+                skill_deltas[sk] = d
+        if skill_deltas:
+            changes["skills"] = skill_deltas
+
+    prev_slayers = _as_dict(prev_cbt.get("slayers"))
+    new_slayers = _as_dict(new_cbt.get("slayers"))
+    slayer_deltas: dict[str, dict] = {}
+    for sname in sorted(set(prev_slayers) | set(new_slayers)):
+        old_s = _as_dict(prev_slayers.get(sname))
+        new_s = _as_dict(new_slayers.get(sname))
+        lvl_d = _num_delta(old_s.get("level"), new_s.get("level"))
+        xp_d = _num_delta(old_s.get("xp"), new_s.get("xp"))
+        if lvl_d is not None:
+            entry = dict(lvl_d)
+            if xp_d is not None:
+                entry["xp_delta"] = xp_d["delta"]
+            slayer_deltas[sname] = entry
+        elif xp_d is not None:
+            slayer_deltas[sname] = {"old": _safe_int(old_s.get("level"), 0), "new": _safe_int(new_s.get("level"), 0), "delta": 0, "xp_delta": xp_d["delta"]}
+    if slayer_deltas:
+        changes["slayers"] = slayer_deltas
+
+    if colls_ok:
+        prev_colls = _as_dict(prev_detail.get("collections"))
+        new_colls = _as_dict(new_detail.get("collections"))
+        coll_deltas: dict[str, dict] = {}
+        for cid in sorted(set(prev_colls) | set(new_colls)):
+            old_c = _as_dict(prev_colls.get(cid))
+            new_c = _as_dict(new_colls.get(cid))
+            if not old_c or not new_c:
+                continue
+            d = _num_delta(old_c.get("tier"), new_c.get("tier"))
+            if d is not None:
+                coll_deltas[cid] = {
+                    "name": new_c.get("name") or old_c.get("name") or cid,
+                    **d,
+                }
+        if coll_deltas:
+            changes["collections"] = coll_deltas
+
+    prev_ess = _as_dict(_as_dict(prev_detail.get("essence")).get("balances"))
+    new_ess = _as_dict(_as_dict(new_detail.get("essence")).get("balances"))
+    ess_deltas: dict[str, dict] = {}
+    for ek in sorted(set(prev_ess) | set(new_ess)):
+        d = _num_delta(prev_ess.get(ek, 0), new_ess.get(ek, 0))
+        if d is not None:
+            ess_deltas[ek] = d
+    if ess_deltas:
+        changes["essence"] = ess_deltas
+
+    return {
+        "ok": True,
+        "profile_name": new_meta.get("profile_name") or prev_meta.get("profile_name") or "",
+        "has_changes": bool(changes),
+        "changes": changes,
+        "skipped_sections": skipped_sections,
+    }
+
+
+def _fmt_signed(val: float) -> str:
+    if isinstance(val, int) and not isinstance(val, bool):
+        return f"+{val:,}" if val >= 0 else f"-{abs(val):,}"
+    if float(val).is_integer():
+        iv = int(val)
+        return f"+{iv:,}" if iv >= 0 else f"-{abs(iv):,}"
+    return f"{val:+.2f}"
+
+
+def format_sync_diff(diff_res: dict) -> str:
+    """Format compute_sync_diff output into compact human-readable progression lines."""
+    if not isinstance(diff_res, dict) or not diff_res.get("ok"):
+        reason = (diff_res or {}).get("reason", "unavailable")
+        if reason == "profile_mismatch":
+            return (
+                f"Sync Diff: unavailable (profile mismatch: "
+                f"{diff_res.get('prev_profile') or '?'} -> {diff_res.get('new_profile') or '?'})"
+            )
+        return f"Sync Diff: unavailable ({reason})"
+
+    skipped = diff_res.get("skipped_sections") or []
+    if not diff_res.get("has_changes"):
+        base = "Sync Diff: No progression changes since previous snapshot."
+        if skipped:
+            base += f" (Skipped API OFF: {', '.join(skipped)})"
+        return base
+
+    ch = diff_res.get("changes") or {}
+    pname = diff_res.get("profile_name") or "Unknown"
+    lines = [f"=== Sync Diff ({pname}) ==="]
+
+    scalar_labels = (
+        ("sb_level", "SB Level", False),
+        ("sb_xp", "SB XP", True),
+        ("skill_avg", "Skill Avg", False),
+        ("total_cash", "Total Cash", True),
+        ("purse", "Purse", True),
+        ("total_bank", "Bank", True),
+        ("mp", "MP", False),
+        ("catacombs_level", "Catacombs Lv", False),
+        ("dungeon_secrets", "Dungeon Secrets", False),
+        ("hotm_tier", "HOTM Tier", False),
+        ("hotm_xp", "HOTM XP", True),
+        ("hotf_tier", "HOTF Tier", False),
+        ("hotf_xp", "HOTF XP", True),
+        ("minions_unique_crafted", "Minions Crafted", False),
+        ("fairy_souls", "Fairy Souls", False),
+        ("pet_score", "Pet Score", False),
+        ("museum_items", "Museum Items", False),
+        ("bestiary_kills", "Bestiary Kills", True),
+    )
+    for key, label, compact in scalar_labels:
+        if key not in ch:
+            continue
+        item = ch[key]
+        old_v, new_v, d_v = item["old"], item["new"], item["delta"]
+        if compact:
+            sign = "+" if d_v >= 0 else "-"
+            lines.append(f"- {label}: {fmt_num(old_v)} -> {fmt_num(new_v)} ({sign}{fmt_num(abs(d_v))})")
+        else:
+            lines.append(f"- {label}: {old_v} -> {new_v} ({_fmt_signed(d_v)})")
+
+    if "skills" in ch:
+        parts = [f"{sk.title()} {_fmt_signed(info['delta'])}" for sk, info in sorted(ch["skills"].items())]
+        lines.append(f"- Skills: {', '.join(parts)}")
+    if "slayers" in ch:
+        parts = []
+        for sname, info in sorted(ch["slayers"].items()):
+            if info.get("delta"):
+                parts.append(f"{sname.title()} {_fmt_signed(info['delta'])}")
+            elif info.get("xp_delta"):
+                parts.append(f"{sname.title()} {_fmt_signed(info['xp_delta'])} XP")
+        if parts:
+            lines.append(f"- Slayers: {', '.join(parts)}")
+    if "collections" in ch:
+        parts = [f"{info['name']} {_fmt_signed(info['delta'])}" for info in ch["collections"].values()]
+        lines.append(f"- Collections: {', '.join(parts)}")
+    if "essence" in ch:
+        parts = [f"{ek.title()} {_fmt_signed(info['delta'])}" for ek, info in sorted(ch["essence"].items())]
+        lines.append(f"- Essence: {', '.join(parts)}")
+
+    if skipped:
+        lines.append(f"- Skipped (API OFF): {', '.join(skipped)}")
+    return "\n".join(lines)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Official Hypixel API v2 SkyBlock Sync")
     parser.add_argument("--set-key", help="Save HYPIXEL_API_KEY into local .env (git-ignored) and exit")
     parser.add_argument("--local-only", action="store_true", help="Backfill local logs and print local daily/mod summary without calling Hypixel API or modifying state.md")
+    parser.add_argument("--diff", action="store_true", help="Print progression delta vs previous cached snapshot")
     parser.add_argument("--ign", help="Override IGN")
     parser.add_argument("--profile", help="Override profile cute name (e.g. Banana)")
     args = parser.parse_args()
@@ -1462,9 +1770,13 @@ def main():
     CONFIG_PATH.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
 
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    prev_detail = _backup_prev_detail(DETAIL_PATH, PREV_DETAIL_PATH)
     DETAIL_PATH.write_text(json.dumps(detail, indent=2, ensure_ascii=False), encoding="utf-8")
     STATE_PATH.write_text(md, encoding="utf-8")
     print(md)
+    if args.diff:
+        diff_res = compute_sync_diff(prev_detail, detail)
+        print("\n" + format_sync_diff(diff_res))
 
 
 if __name__ == "__main__":

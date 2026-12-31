@@ -33,7 +33,13 @@ Always verify facts in this priority order to stay accurate and token-efficient:
    - Constants & cache freshness check (13 Official Wiki constant anchors + 60-day tip soft-guard):
      `python tools/sb_lookup.py audit-freshness [--offline] [--refresh] [--stale-days 60]`
 
-4. **Community Meta & Patch Notes Verification:**
+4. **Profile Sync, Inspection & Progression Optimizers (Cross-Reference):**
+   - Profile sync + progression delta: `python tools/sb_sync.py [--diff]` (or `--local-only`)
+   - Profile/mod inspection: `python tools/sb_inspect.py <section> [--format text|json]`
+   - Deterministic optimizers (`--mode auto|normal|ironman`, `--format text|json|md`): `missing-mp`, `donatable-museum`, `cheapest-minions`, `forge-profit`, `bits-roi`, `bestiary-plan`, `cheapest-pets`, `essence-shop`, `cheapest-sbxp`, `rift-checklist`, `cheapest-attributes`, `shard-plan`
+   - Cross-platform read-only log watcher (`schtasks` / `launchd` / `systemd`): `python tools/sb_watch.py <status|run|stop|install-task|uninstall-task>`
+
+5. **Community Meta & Patch Notes Verification:**
    - Primary: web search targeting `hypixelskyblock.minecraft.wiki`, `hypixel.net` patch notes, or recent Pro/YouTube guides.
    - Reddit/Forum threads are unverified leads ONLY — always cross-check every pet/item recommendation via steps 1–3 (`pet`/`item` + `history`) before presenting it.
 

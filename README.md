@@ -62,7 +62,7 @@ Keeping track of SkyBlock progression usually means juggling half a dozen browse
 | :--- | :--- |
 | **Profile Sync** | Pulls purse & bank, skills, Slayers, Catacombs, HOTM/HOTF trees, Forge slots, gear & wardrobes, Museum, Garden (Brass & Greenhouse), Rift, Minions, and Collections from Official Hypixel API v2. |
 | **Daily & Mod Tracking** | Watches your Minecraft chat logs (read-only) to track ET-midnight dailies (HOTM Commissions, Fetchur), 24-hour cooldowns (Experiments, Puzzler), Starlyn Contests, Rift infusions, and unclaimed Croesus Dungeon & Kuudra chests (`<72h`). |
-| **Upgrade Optimizers** | Ranks your cheapest **Accessory Power (MP)** upgrades (including Abicase contacts), cheapest **Minion** tiers toward your next slot, **Museum** donations sitting in storage, best **Forge** coins/hr flips, and **Hunting Attribute Shards** (by SkyBlock XP or content-specific activity plan). |
+| **Upgrade Optimizers** | Ranks your cheapest **Accessory Power (MP)** upgrades (including Abicase contacts), cheapest **Minion** tiers toward your next slot, **Museum** donations sitting in storage, best **Forge** coins/hr flips, **Bits Shop** ROI, **Bestiary** tier-ups, **Pet Score** / Taming 51-60 sacrifices, **Essence** shops & gear starring, **Hunting Attribute Shards**, and cross-system **cheapest SkyBlock XP** (with `--mode auto\|normal\|ironman` and `--format text\|json\|md`). |
 | **Rift Progress Helper** | Tracks secured Timecharms, Montezuma cats, Enigma Cloak, `/riftguide` objectives, and missing Enigma Souls with Official Wiki obtain guides and copy-ready coordinates. |
 | **Live Market & Wiki Lookup** | Queries live Bazaar & Auction House BIN prices (with active listing counts), current Mayor perks, item recipes, pet stats, Official SkyBlock Wiki pages, and recent patch history. |
 | **Freshness Guard** | Checks cached wiki pages (3-day TTL), flags aging tips (60-day soft-guard), and verifies core game constants against the Official Wiki with one command. |
@@ -105,8 +105,8 @@ Your key is saved locally in `.env` (already listed in `.gitignore`) and never c
 ### 4. Sync your profile and view your briefing
 
 ```bash
-# Sync live profile data from Official Hypixel API v2
-python tools/sb_sync.py
+# Sync live profile data from Official Hypixel API v2 (add --diff for progression delta)
+python tools/sb_sync.py --diff
 
 # Get a quick daily check-in (dailies, timers, Mayor, Croesus chests, Forge, and a helpful tip)
 python tools/sb_inspect.py briefing
@@ -184,6 +184,12 @@ python tools/sb_opt.py cheapest-attributes --budget 5M
 # Content-aware Hunting Attribute Shard plan for an activity (Dungeons, Mining, Slayer, etc.)
 python tools/sb_opt.py shard-plan --content dungeons --budget 10M
 
+# Bestiary tier-up planner, Pet Score / Taming 51-60 sacrifices, Essence shops & cross-system SkyBlock XP
+python tools/sb_opt.py bestiary-plan --top 15
+python tools/sb_opt.py cheapest-pets --budget 10M
+python tools/sb_opt.py essence-shop --top 15
+python tools/sb_opt.py cheapest-sbxp --budget 10M
+
 # Rift progress checklist + Official Wiki guides for missing Enigma Souls
 python tools/sb_opt.py rift-checklist --area "Wyld" --guides
 ```
@@ -219,7 +225,8 @@ Keep your daily counters updated automatically while you play:
 python tools/sb_watch.py run            # Start tailing Minecraft logs in the foreground
 python tools/sb_watch.py status         # Check watcher status and today's dailies
 python tools/sb_watch.py stop           # Stop the watcher cleanly
-python tools/sb_watch.py install-task   # (Windows) Auto-start at login via Task Scheduler
+python tools/sb_watch.py install-task   # Register login task (Task Scheduler / launchd / systemd)
+python tools/sb_watch.py uninstall-task # Remove the registered login task
 ```
 
 <details>
@@ -230,25 +237,32 @@ python tools/sb_watch.py install-task   # (Windows) Auto-start at login via Task
 | :--- | :--- |
 | `--set-key <KEY>` | Save `HYPIXEL_API_KEY` into local `.env` and exit. |
 | `--local-only` | Backfill local Minecraft logs and print local mod summary without calling Hypixel API. |
+| `--diff` | Print progression delta compared against the previous cached snapshot (`profile_detail.prev.json`). |
 | `--ign <IGN>` | Override Minecraft username from `profile/config.json`. |
 | `--profile <NAME>` | Override SkyBlock profile cute name (e.g., `Banana`). |
 
 #### `tools/sb_inspect.py` — Profile & Telemetry Inspector
 - **Sections:** `briefing`, `dailies`, `history`, `local`, `island-chests`, `gear`, `accessories`, `attributes`, `bestiary`, `essence`, `fairy-souls`, `skills`, `dungeons`, `slayers`, `hotm`, `hotf`, `museum`, `chests`, `garden`, `rift`, `crimson`, `minions`, `collections`, `pets`
-- **Flags:** `--filter <keyword>`, `--days <N>` (default `7`), `--exclude-topic <topics>`, `--no-tip`, `--owned-only` (for `attributes`), `--all` (show all items without truncation, e.g. all sacks in `chests`, all Bestiary families, all Essence balances)
+- **Flags:** `--filter <keyword>`, `--days <N>` (default `7`), `--exclude-topic <topics>`, `--no-tip`, `--owned-only` (for `attributes`), `--all` (show all items without truncation, e.g. all sacks in `chests`, all Bestiary families, all Essence balances), `--format text|json` (default `text`)
 
 #### `tools/sb_opt.py` — Optimizers
+Global/shared flags (accepted before or after the subcommand): `--mode auto|normal|ironman` (default `auto`, detects Ironman/Stranded from profile), `--format text|json|md` (default `text`), `--refresh`.
+
 | Subcommand | Key Options |
 | :--- | :--- |
-| `missing-mp` | `--budget 10M`, `--top 15`, `--buy-mode instant\|order`, `--include-soulbound`, `--include-locked`, `--include-unavailable`, `--refresh` |
-| `donatable-museum` | `--max-value 2M`, `--show-partial`, `--include-equipped`, `--refresh` |
-| `cheapest-minions` | `--top 15`, `--buy-mode instant\|order`, `--flat`, `--refresh` |
-| `forge-profit` | `--top 15`, `--buy-mode instant\|order`, `--sell-mode offer\|instant`, `--min-profit 0`, `--max-hours 0`, `--all-tiers`, `--min-listings 1`, `--refresh` |
-| `bits-roi` | `--top 15`, `--fame-rank <RANK>`, `--buy-mode instant\|order`, `--sell-mode offer\|instant`, `--include-all`, `--refresh` |
-| `rift-checklist` | `--area <zone>`, `--guides`, `--show-found`, `--refresh` |
-| `rift-mark` | `done\|clear <item_id...> [--kind auto\|guide\|soul]` |
-| `cheapest-attributes` | `--top 15`, `--budget 5M`, `--alignment Combat\|Forest\|Water`, `--buy-mode instant\|order`, `--include-locked`, `--refresh` |
-| `shard-plan` | `--content <domain>`, `[SHARD ...]`, `--target-level 5`, `--budget COINS`, `--buy-mode instant\|order`, `--include-locked`, `--include-maxed`, `--top 15`, `--refresh` |
+| `missing-mp` | `--budget 10M`, `--top 15`, `--buy-mode instant\|order`, `--include-soulbound`, `--include-locked`, `--include-unavailable`, `--mode`, `--format`, `--refresh` |
+| `donatable-museum` | `--max-value 2M`, `--show-partial`, `--include-equipped`, `--mode`, `--format`, `--refresh` |
+| `cheapest-minions` | `--top 15`, `--buy-mode instant\|order`, `--flat`, `--mode`, `--format`, `--refresh` |
+| `forge-profit` | `--top 15`, `--buy-mode instant\|order`, `--sell-mode offer\|instant`, `--min-profit 0`, `--max-hours 0`, `--all-tiers`, `--min-listings 1`, `--mode`, `--format`, `--refresh` |
+| `bits-roi` | `--top 15`, `--fame-rank <RANK>`, `--buy-mode instant\|order`, `--sell-mode offer\|instant`, `--include-all`, `--mode`, `--format`, `--refresh` |
+| `bestiary-plan` | `--island <zone>`, `--top 15` (`0` = all), `--include-maxed`, `--mode`, `--format`, `--refresh` |
+| `cheapest-pets` | `--budget COINS`, `--top 15` (`0` = all), `--taming-cap` (Taming 51-60 sacrifices), `--include-untradeable`, `--include-max-level`, `--mode`, `--format`, `--refresh` |
+| `essence-shop` | `--top 15` (`0` = all), `--shop <name>`, `--buy-mode instant\|order`, `--gear`, `--gear-filter <kw>`, `--include-maxed`, `--mode`, `--format`, `--refresh` |
+| `cheapest-sbxp` | `--budget COINS`, `--top 20` (`0` = all), `--buy-mode instant\|order`, `--include-locked`, `--mode`, `--format`, `--refresh` |
+| `rift-checklist` | `--area <zone>`, `--guides`, `--show-found`, `--mode`, `--format`, `--refresh` |
+| `rift-mark` | `done\|clear <item_id...> [--kind auto\|guide\|soul]`, `--format` |
+| `cheapest-attributes` | `--top 15`, `--budget 5M`, `--alignment Combat\|Forest\|Water`, `--buy-mode instant\|order`, `--include-locked`, `--mode`, `--format`, `--refresh` |
+| `shard-plan` | `--content <domain>`, `[SHARD ...]`, `--target-level 5`, `--budget COINS`, `--buy-mode instant\|order`, `--include-locked`, `--include-maxed`, `--top 15`, `--mode`, `--format`, `--refresh` |
 
 #### `tools/sb_lookup.py` — Market, Wiki & Freshness Lookup
 | Subcommand | Key Options |
@@ -352,25 +366,29 @@ skyblock-agent/
 ├── profile/
 │   └── config.example.json           # Template for your local profile/config.json
 ├── tools/
-│   ├── sb_sync.py                    # Official Hypixel API v2 profile sync
-│   ├── sb_inspect.py                 # Briefing, dailies, history & section inspector
-│   ├── sb_opt.py                     # Upgrade, profit, museum & Rift optimizers
+│   ├── sb_sync.py                    # Official Hypixel API v2 profile sync & --diff delta
+│   ├── sb_inspect.py                 # Briefing, dailies, history & section inspector (--format json)
+│   ├── sb_opt.py                     # Upgrade, profit, XP, museum & Rift optimizers (--mode, --format)
 │   ├── sb_lookup.py                  # Live market, item, pet, wiki & freshness CLI
-│   ├── sb_watch.py                   # Background read-only Minecraft log watcher
+│   ├── sb_watch.py                   # Background read-only watcher (Task Scheduler/launchd/systemd)
 │   ├── sb_tip.py                     # Smart off-topic tip engine + 60-day soft-guard
 │   ├── sb_delta.py                   # Manual in-session progress notes
 │   ├── sb_constants.py               # Verified SkyBlock tables, taxes & wiki anchors
 │   ├── sb_prices.py                  # Live Bazaar/AH pricing & recipe catalog compiler
+│   ├── sb_bestiary.py                # Bestiary family tier-up & milestone planner
 │   ├── sb_bits.py                    # Bits Shop ROI & Fame Rank multiplier engine
 │   ├── sb_calendar.py                # SkyBlock epoch calendar & event lookahead
-│   ├── sb_pets.py                    # Pet stats, perks & Patch 0.28 override resolver
+│   ├── sb_essence.py                 # 11-shop Essence XP & gear star-cost planner
+│   ├── sb_ironman.py                 # Ironman / Stranded mode detection & utility planners
+│   ├── sb_pets.py                    # Pet stats, Pet Score, Taming 51-60 & Patch 0.28 overrides
+│   ├── sb_sbxp.py                    # Cross-system cheapest SkyBlock XP aggregator
 │   ├── sb_shards.py                  # Content-aware Hunting Attribute Shard advisor engine
 │   ├── sb_rift_state.py              # Rift guide evaluator, accessories & Enigma guides
 │   ├── sb_ledger.py                  # Local SQLite ledger (events, snapshots, overrides)
 │   ├── mc_local.py                   # Read-only log parser & mod config reader
 │   ├── nbt_parser.py                 # Pure-Python Minecraft NBT inventory decoder
 │   ├── tips_catalog.json             # Curated SkyBlock tips catalog
-│   └── test_*.py                     # Unit test suite (12 test modules)
+│   └── test_*.py                     # Unit test suite (16 test modules)
 ├── LICENSE                           # MIT License
 └── .gitignore                        # Ignores .env, data/, caches, and logs
 ```

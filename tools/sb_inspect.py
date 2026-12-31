@@ -1554,6 +1554,384 @@ HANDLERS = {
 }
 
 
+def inspect_section_json(
+    section: str,
+    detail: dict | None,
+    *,
+    flt: str | None = None,
+    days: int = 7,
+    exclude_topic: str | None = None,
+    no_tip: bool = False,
+    owned_only: bool = False,
+    show_all: bool = False,
+) -> dict:
+    """Return a clean JSON-serializable dict for any sb_inspect section."""
+    if section not in HANDLERS:
+        raise ValueError(f"Unknown section: {section}")
+
+    d = detail if isinstance(detail, dict) else {}
+
+    def _item_match(it: dict) -> bool:
+        return isinstance(it, dict) and match_filter(
+            f"{it.get('name', '')} {it.get('id', '')}", flt
+        )
+
+    if section == "hotm":
+        return {"section": "hotm", "hotm": d.get("hotm") or {}, "forge": d.get("forge") or {}}
+    if section == "hotf":
+        return {"section": "hotf", "hotf": d.get("hotf") or {}}
+    if section == "gear":
+        g = d.get("gear") or {}
+        return {
+            "section": "gear",
+            **{
+                k: [it for it in (g.get(k) or []) if _item_match(it)]
+                for k in ("armor", "equipment", "inventory", "wardrobe", "equipment_wardrobe")
+            },
+        }
+    if section == "accessories":
+        c = d.get("combat") or {}
+        g = d.get("gear") or {}
+        return {
+            "section": "accessories",
+            "mp": c.get("mp", 0),
+            "selected_power": c.get("selected_power"),
+            "unlocked_powers": c.get("unlocked_powers") or [],
+            "tuning_slot0": c.get("tuning_slot0") or {},
+            "tuning_spent": c.get("tuning_spent", 0),
+            "tuning_max": c.get("tuning_max", 0),
+            "accessories": [it for it in (g.get("talisman_bag") or []) if _item_match(it)],
+        }
+    if section == "museum":
+        m = d.get("museum") or {}
+        items = {
+            iid: info
+            for iid, info in sorted((m.get("items") or {}).items())
+            if match_filter(f"{iid} {' '.join((info or {}).get('names') or [])}", flt)
+        }
+        return {
+            "section": "museum",
+            "enabled": bool(m.get("enabled")),
+            "value": m.get("value", 0),
+            "items_count": m.get("items_count", 0),
+            "special_count": m.get("special_count", 0),
+            "items": items,
+        }
+    if section == "chests":
+        g = d.get("gear") or {}
+        bps = {
+            str(slot): [it for it in (b_items or []) if _item_match(it)]
+            for slot, b_items in (g.get("backpacks") or {}).items()
+        }
+        bps = {k: v for k, v in bps.items() if v}
+        sacks_all = sorted(
+            ((k, v) for k, v in (g.get("sacks") or {}).items() if match_filter(k, flt)),
+            key=lambda kv: kv[1],
+            reverse=True,
+        )
+        sacks_shown = sacks_all if show_all else sacks_all[:25]
+        return {
+            "section": "chests",
+            **{
+                k: [it for it in (g.get(k) or []) if _item_match(it)]
+                for k in ("ender_chest", "personal_vault", "potion_bag", "quiver")
+            },
+            "backpacks": bps,
+            "sacks_total_count": len(sacks_all),
+            "sacks": dict(sacks_shown),
+        }
+    if section == "garden":
+        return {"section": "garden", "garden": d.get("garden") or {}}
+    if section == "rift":
+        r = d.get("rift") or {}
+        vamp = ((d.get("combat") or {}).get("slayers") or {}).get("vampire") or {"level": 0, "xp": 0}
+        return {"section": "rift", "rift": r, "vampire_slayer": vamp}
+    if section == "crimson":
+        return {"section": "crimson", "crimson": d.get("crimson") or {}}
+    if section == "minions":
+        m = d.get("minions") or {}
+        by_type = {k: v for k, v in (m.get("by_type") or {}).items() if match_filter(k, flt)}
+        return {
+            "section": "minions",
+            "unique_crafted": m.get("unique_crafted", 0),
+            "next_slot_at": m.get("next_slot_at"),
+            "to_next_slot": m.get("to_next_slot", 0),
+            "by_type": by_type,
+        }
+    if section == "collections":
+        colls = d.get("collections") or {}
+        rows = {
+            cid: info
+            for cid, info in sorted(colls.items())
+            if match_filter(f"{cid} {(info or {}).get('name', '')}", flt)
+        }
+        return {"section": "collections", "count": len(rows), "collections": rows}
+    if section == "pets":
+        p = d.get("pets") or {}
+        plist = [
+            pet
+            for pet in (p.get("list") or [])
+            if isinstance(pet, dict) and match_filter(f"{pet.get('tier', '')} {pet.get('type', '')} {pet.get('heldItem', '')}", flt)
+        ]
+        return {
+            "section": "pets",
+            "active": p.get("active", "None"),
+            "count": p.get("count", len(plist)),
+            "pet_score": p.get("pet_score", 0),
+            "pet_score_mf": p.get("pet_score_mf", 0),
+            "pet_score_sb_xp": p.get("pet_score_sb_xp", 0),
+            "unique_pets": p.get("unique_pets", 0),
+            "max_level_pets": p.get("max_level_pets", 0),
+            "sacrificed_pets": p.get("sacrificed_pets") or [],
+            "pet_milestones": p.get("pet_milestones") or {},
+            "list": plist,
+        }
+    if section == "skills":
+        lv = d.get("leveling") or {}
+        vis = (d.get("meta") or {}).get("api_visibility") or {}
+        skills = {
+            k: v for k, v in sorted((lv.get("skills") or {}).items()) if match_filter(str(k), flt)
+        }
+        return {
+            "section": "skills",
+            "sb_level": lv.get("sb_level") or 0,
+            "sb_xp": lv.get("sb_xp") or 0,
+            "skill_avg": lv.get("skill_avg") or 0,
+            "skills_api_visible": vis.get("skills", True),
+            "skills": skills,
+        }
+    if section == "dungeons":
+        c = d.get("combat") or {}
+        return {
+            "section": "dungeons",
+            "catacombs_level": c.get("catacombs_level") or 0,
+            "catacombs_xp": c.get("catacombs_xp") or 0,
+            "selected_dungeon_class": c.get("selected_dungeon_class"),
+            "dungeon_secrets": _safe_int(c.get("dungeon_secrets"), 0),
+            "classes": c.get("classes") or {},
+            "floor_completions": c.get("floor_completions") or {},
+            "best_score": c.get("best_score") or {},
+            "fastest_time_s_plus": c.get("fastest_time_s_plus") or {},
+            "master_catacombs": c.get("master_catacombs") or {},
+        }
+    if section == "slayers":
+        c = d.get("combat") or {}
+        slayers = {
+            k: v
+            for k, v in (c.get("slayers") or {}).items()
+            if match_filter(str(k), flt)
+        }
+        return {
+            "section": "slayers",
+            "active_slayer_quest": c.get("active_slayer_quest"),
+            "slayers": slayers,
+        }
+    if section == "bestiary":
+        b = d.get("bestiary") or {}
+        kills_raw = b.get("kills") if isinstance(b.get("kills"), dict) else {}
+        norm_kills = {str(mob): _safe_int(cnt, 0) for mob, cnt in kills_raw.items()}
+        rows = [
+            (mob, cnt)
+            for mob, cnt in norm_kills.items()
+            if match_filter(mob, flt) and (flt or show_all or cnt > 0)
+        ]
+        rows.sort(key=lambda kv: (-kv[1], kv[0].lower()))
+        shown = rows if (flt or show_all) else rows[:30]
+        return {
+            "section": "bestiary",
+            "total_kills": _safe_int(b.get("total_kills"), sum(norm_kills.values())),
+            "families_count": _safe_int(b.get("families_count"), sum(1 for v in norm_kills.values() if v > 0)),
+            "milestone": b.get("milestone") or {},
+            "kills": dict(shown),
+        }
+    if section == "essence":
+        e = d.get("essence") or {}
+        balances = {
+            str(k): _safe_int(v, 0)
+            for k, v in (e.get("balances") if isinstance(e.get("balances"), dict) else {}).items()
+            if match_filter(str(k), flt) and (flt or show_all or _safe_int(v, 0) > 0)
+        }
+        perks = {
+            str(k): _safe_int(v, 0)
+            for k, v in sorted((e.get("perks") if isinstance(e.get("perks"), dict) else {}).items())
+            if match_filter(str(k), flt)
+        }
+        return {
+            "section": "essence",
+            "total_essence": sum(balances.values()),
+            "balances": balances,
+            "perks": perks,
+        }
+    if section == "fairy-souls":
+        _, profile_name, uuid, instance_dir = _load_config()
+        island_totals, totals_src = _load_fairy_soul_island_totals(instance_dir)
+        sh_data = mc_local.read_skyhanni_fairy_souls(instance_dir, uuid, profile_name) if instance_dir is not None else {}
+        fast_status = "UNKNOWN" if not sh_data else ("ON" if sh_data.get("fast_fairy_souls_enabled") else "OFF")
+        raw_tf = sh_data.get("total_found") if isinstance(sh_data, dict) else {}
+        sh_total_found = {str(k).strip().upper(): _safe_int(v, 0) for k, v in (raw_tf if isinstance(raw_tf, dict) else {}).items()}
+        src_detail = d or _read_json_optional(DETAIL_PATH) or {}
+        misc = src_detail.get("misc") if isinstance(src_detail.get("misc"), dict) else {}
+        api_val = misc.get("fairy_souls")
+        if api_val is not None and not isinstance(api_val, bool):
+            collected = _safe_int(api_val, 0)
+            source_note = "API cached"
+        else:
+            collected = sum(sh_total_found.values())
+            source_note = "SkyHanni sum" if sh_total_found else "no cache/mod data"
+        islands = [
+            {
+                "island": isl,
+                "found": sh_total_found.get(isl, 0),
+                "total": total,
+                "missing": max(0, total - sh_total_found.get(isl, 0)),
+            }
+            for isl, total in island_totals.items()
+            if match_filter(f"{isl} {isl.replace('_', ' ')}", flt)
+        ]
+        islands.sort(key=lambda r: (-r["missing"], -r["total"], r["island"]))
+        return {
+            "section": "fairy-souls",
+            "total_souls": TOTAL_FAIRY_SOULS,
+            "collected": collected,
+            "source": source_note,
+            "fast_fairy_souls": fast_status,
+            "coord_totals_source": totals_src,
+            "islands": islands,
+        }
+    if section == "dailies":
+        _, profile_name, _, instance_dir = _load_config()
+        conn = sb_ledger.init_db(DB_PATH)
+        try:
+            if instance_dir is not None and instance_dir.is_dir():
+                bf = mc_local.backfill_logs(conn, instance_dir, default_profile=profile_name)
+            else:
+                bf = {"files_scanned": 0, "events_added": 0, "errors": []}
+            summary = sb_ledger.get_daily_summary(conn, profile_name)
+        finally:
+            conn.close()
+        return {"section": "dailies", "profile": profile_name, "summary": summary, "backfill": bf}
+    if section == "history":
+        _, profile_name, _, _ = _load_config()
+        span = max(1, int(days))
+        conn = sb_ledger.init_db(DB_PATH)
+        try:
+            rows = sb_ledger.get_history(conn, profile_name, days=span)
+            vel = sb_ledger.get_velocity(conn, profile_name, days=span)
+        finally:
+            conn.close()
+        filtered = [r for r in rows if match_filter(f"{r['utc_day']} {' '.join(r.get('milestones') or [])}", flt)]
+        return {"section": "history", "profile": profile_name, "days": span, "rows": filtered, "velocity": vel}
+    if section == "local":
+        cfg, profile_name, uuid, instance_dir = _load_config()
+        profile_id = str(cfg.get("profile_id") or "").strip()
+        watcher_status = _watcher_status_text()
+        conn = sb_ledger.init_db(DB_PATH)
+        try:
+            heartbeat = sb_ledger.get_state(conn, "last_heartbeat_utc") or "never"
+            snap = (
+                mc_local.read_all_local_snapshots(instance_dir, uuid, profile_name, conn=conn, profile_id=profile_id)
+                if instance_dir is not None and instance_dir.is_dir()
+                else None
+            )
+        finally:
+            conn.close()
+        return {
+            "section": "local",
+            "profile": profile_name,
+            "watcher_status": watcher_status,
+            "last_heartbeat_utc": heartbeat,
+            "snapshot": snap,
+        }
+    if section == "island-chests":
+        _, profile_name, uuid, instance_dir = _load_config()
+        items = (
+            mc_local.read_skyocean_chests(instance_dir, uuid, profile_name)
+            if instance_dir is not None and instance_dir.is_dir()
+            else []
+        )
+        filtered = [
+            it for it in items if match_filter(f"{it.get('name', '')} {it.get('id', '')}", flt)
+        ]
+        return {"section": "island-chests", "profile": profile_name, "items": filtered}
+    if section == "briefing":
+        cfg, profile_name, uuid, instance_dir = _load_config()
+        profile_id = str(cfg.get("profile_id") or "").strip()
+        watcher_status = _watcher_status_text()
+        has_instance = instance_dir is not None and instance_dir.is_dir()
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        tip = None
+        conn = sb_ledger.init_db(DB_PATH)
+        try:
+            if has_instance:
+                bf = mc_local.backfill_logs(conn, instance_dir, default_profile=profile_name)
+                snap = mc_local.read_all_local_snapshots(instance_dir, uuid, profile_name, conn=conn, profile_id=profile_id)
+                attributes = mc_local.read_skyblockapi_attributes(instance_dir, uuid, profile_name)
+            else:
+                bf = {"files_scanned": 0, "events_added": 0, "errors": []}
+                snap = {}
+                attributes = {}
+            summary = sb_ledger.get_daily_summary(conn, profile_name)
+            heartbeat = sb_ledger.get_state(conn, "last_heartbeat_utc") or "never"
+            if not no_tip:
+                ctx = {
+                    "detail": _read_json_optional(DETAIL_PATH),
+                    "local_mods": snap or None,
+                    "daily_summary": summary,
+                    "attributes": attributes,
+                    "shards_catalog": _load_local_shards_optional(instance_dir if has_instance else None),
+                    "now_utc": now_utc,
+                }
+                tip = sb_tip.get_briefing_tip(conn, profile_name, ctx, exclude_topics=_parse_exclude_topics(exclude_topic), dry_run=False)
+        finally:
+            conn.close()
+        election = snap.get("local_election") or {}
+        cal_res = sb_calendar.compute_calendar_events(now_utc, election=election or None, window_hours=2.0)
+        return {
+            "section": "briefing",
+            "profile": profile_name,
+            "watcher_status": watcher_status,
+            "heartbeat": heartbeat,
+            "backfill": bf,
+            "summary": summary,
+            "snapshot": snap,
+            "calendar": cal_res,
+            "tip": tip,
+        }
+    if section == "attributes":
+        _, profile_name, uuid, instance_dir = _load_config()
+        skyblockapi_loaded = (
+            instance_dir is not None
+            and (Path(instance_dir) / "config" / "skyblockapi" / "attribute_data.json").is_file()
+        )
+        user_attributes = (
+            mc_local.read_skyblockapi_attributes(instance_dir, uuid, profile_name)
+            if instance_dir is not None and uuid and profile_name
+            else {}
+        )
+        try:
+            shards_catalog = sb_prices.load_attribute_shards(instance_dir)
+        except Exception:
+            shards_catalog = {}
+        if not isinstance(shards_catalog, dict):
+            shards_catalog = {}
+        try:
+            lore_map, lore_loaded = sb_shards.load_shard_lore_map(shards_catalog, instance_dir=instance_dir)
+        except Exception:
+            lore_map, lore_loaded = {}, False
+        res = sb_shards.compute_attributes_overview(
+            shards_catalog,
+            user_attributes,
+            lore_map=lore_map,
+            flt=flt,
+            owned_only=owned_only,
+            skyblockapi_loaded=skyblockapi_loaded,
+            lore_loaded=lore_loaded,
+        )
+        return {"section": "attributes", **res}
+
+    return {"section": section}
+
+
 def main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description="Inspect cached Tier-2 SkyBlock profile details and live local telemetry")
     parser.add_argument("section", choices=sorted(HANDLERS.keys()))
@@ -1563,7 +1941,22 @@ def main(argv: list[str] | None = None):
     parser.add_argument("--no-tip", action="store_true", help="Omit off-topic tip in briefing")
     parser.add_argument("--owned-only", action="store_true", help="Show only owned or syphoned attribute shards (for attributes)")
     parser.add_argument("--all", dest="show_all", action="store_true", help="Show all items without truncation (e.g. all sacks in chests)")
+    parser.add_argument("--format", dest="output_format", choices=("text", "json"), default="text", help="Output format (text or json; default text)")
     args = parser.parse_args(argv)
+    if args.output_format == "json":
+        detail = None if args.section in LOCAL_HANDLERS else load_detail()
+        payload = inspect_section_json(
+            args.section,
+            detail,
+            flt=args.filter,
+            days=args.days,
+            exclude_topic=args.exclude_topic,
+            no_tip=args.no_tip,
+            owned_only=args.owned_only,
+            show_all=args.show_all,
+        )
+        print(json.dumps(payload, indent=2, ensure_ascii=False, default=str))
+        return
     if args.section in LOCAL_HANDLERS:
         if args.section == "history":
             show_history(None, args.filter, days=args.days)
