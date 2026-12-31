@@ -539,14 +539,14 @@ class TestForaging(unittest.TestCase):
         sec = sb_inspect.inspect_section_json("foraging", detail)
         self.assertIn("unlocked_perks_count", sec["hotf"])
 
-        # 3. meowdding hotf.json uses cur_level (1-based current level): Sweep 1->2 = 8, Timber 1->2 = 32768
+        # 3. meowdding hotf.json uses next_level = cur_level + 1 (Wiki Sweep 1->2 = 27, 49->50 = 132,651, Timber 1->2 = 59,049)
         cat = sb_foraging.load_foraging_catalog(None)
         sweep = cat["hotf_perks"]["sweep"]
         timber = cat["hotf_perks"]["timber"]
         self.assertEqual(sb_foraging._next_perk_whisper_cost(sweep, 0, hotf_tier=8), ("NONE", 0))
-        self.assertEqual(sb_foraging._next_perk_whisper_cost(sweep, 1, hotf_tier=8), ("FOREST", 8))
-        self.assertEqual(sb_foraging._next_perk_whisper_cost(sweep, 49, hotf_tier=8), ("FOREST", 125_000))
-        self.assertEqual(sb_foraging._next_perk_whisper_cost(timber, 1, hotf_tier=8), ("DESERT", 32_768))
+        self.assertEqual(sb_foraging._next_perk_whisper_cost(sweep, 1, hotf_tier=8), ("FOREST", 27))
+        self.assertEqual(sb_foraging._next_perk_whisper_cost(sweep, 49, hotf_tier=8), ("FOREST", 132_651))
+        self.assertEqual(sb_foraging._next_perk_whisper_cost(timber, 1, hotf_tier=8), ("DESERT", 59_049))
 
 
 if __name__ == "__main__":

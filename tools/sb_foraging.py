@@ -773,8 +773,8 @@ def _next_perk_whisper_cost(
             return ("NONE", 0)
         tier_val = _safe_nonneg_int(perk.get("tier"), 1)
         whisper = "FOREST" if tier_val <= 3 else "DESERT"
-        # meowdding hotf.json uses 1-based cur_level (e.g. floor((level + 1)^3) -> Lv 1->2 = 8)
-        arg_lvl = cur_level
+        # meowdding hotf.json uses next_level = cur_level + 1 (Wiki Sweep 1->2 = 27, 49->50 = 132,651; sum = 1,758,267)
+        arg_lvl = cur_level if style == "sexp" else cur_level + 1
 
     val = sb_mining.eval_sexp_formula(formula, arg_lvl, hotm=hotf_tier)
     return (whisper, max(0, int(math.floor(val))))
