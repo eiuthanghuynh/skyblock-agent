@@ -25,6 +25,7 @@ import sb_essence  # noqa: E402
 import sb_fishing  # noqa: E402
 import sb_foraging  # noqa: E402
 import sb_garden  # noqa: E402
+import sb_garden_render  # noqa: E402
 from sb_constants import (  # noqa: E402
     HUNTING_REQ_BY_RARITY,
     IGNORED_ADMIN_ACCESSORIES,
@@ -4646,10 +4647,18 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Bazaar buy pricing mode (default instant)",
     )
 
-    sub.add_parser(
+    p_gplots = sub.add_parser(
         "garden-plots",
         parents=[common],
         help="Inspect 5x5 Garden plot grid (API + local mods) and stage-aware Superfarm/Greenhouse layout",
+    )
+    p_gplots.add_argument(
+        "--render",
+        nargs="?",
+        const="auto",
+        default=None,
+        metavar="PATH",
+        help="Render visual 5x5 plot map to PNG/SVG (default: tools/.cache/garden_plots.png or .svg)",
     )
 
     p_hotm = sub.add_parser(
@@ -5642,7 +5651,23 @@ def main(argv: list[str] | None = None) -> int:
         )
         if mode_warning:
             res["mode_warning"] = mode_warning
-        _emit_opt_output("garden-plots", res, lambda: sb_garden.format_garden_plot_plan(res), output_format)
+        render_arg = getattr(args, "render", None)
+        if render_arg is not None:
+            try:
+                render_info = sb_garden_render.render_garden_grid(res, render_arg)
+            except (RuntimeError, ValueError, OSError) as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+            res["rendered_file"] = render_info["path"]
+            res["render_format"] = render_info["format"]
+
+        def _format_gplots_text() -> str:
+            txt = sb_garden.format_garden_plot_plan(res)
+            if res.get("rendered_file"):
+                txt = f"{txt}\nRendered visual grid: {res['rendered_file']}"
+            return txt
+
+        _emit_opt_output("garden-plots", res, _format_gplots_text, output_format)
         return 0
 
     if args.command == "hotm-plan":
