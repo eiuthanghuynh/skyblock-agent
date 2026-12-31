@@ -21,6 +21,7 @@ import mc_local  # noqa: E402
 import sb_bestiary  # noqa: E402
 import sb_bits  # noqa: E402
 import sb_essence  # noqa: E402
+import sb_garden  # noqa: E402
 from sb_constants import (  # noqa: E402
     HUNTING_REQ_BY_RARITY,
     IGNORED_ADMIN_ACCESSORIES,
@@ -3200,6 +3201,8 @@ _IRONMAN_NO_PRICE_COMMANDS = frozenset(
         "cheapest-pets",
         "essence-shop",
         "cheapest-sbxp",
+        "garden-roi",
+        "greenhouse-plan",
     }
 )
 
@@ -4381,6 +4384,42 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Pass include_locked to accessory and attribute sub-optimizers",
     )
+
+    p_garden = sub.add_parser(
+        "garden-roi",
+        parents=[common],
+        help="Rank Garden Composter, Skymart Brass ROI, Crop upgrades, and Jacob's/Anita path",
+    )
+    p_garden.add_argument(
+        "--top",
+        type=int,
+        default=15,
+        help="Max rows per section (default 15; 0 = all)",
+    )
+    p_garden.add_argument(
+        "--buy-mode",
+        choices=("instant", "order"),
+        default="instant",
+        help="Bazaar buy pricing mode (default instant)",
+    )
+
+    p_gh = sub.add_parser(
+        "greenhouse-plan",
+        parents=[common],
+        help="Plan Greenhouse (0.27.2) Mutations, Desk #2/#3 upgrades, and 10 Garden Chips / 25M Sowdust",
+    )
+    p_gh.add_argument(
+        "--top",
+        type=int,
+        default=15,
+        help="Max rows per section (default 15; 0 = all)",
+    )
+    p_gh.add_argument(
+        "--buy-mode",
+        choices=("instant", "order"),
+        default="instant",
+        help="Bazaar buy pricing mode (default instant)",
+    )
     return parser
 
 
@@ -4579,6 +4618,11 @@ def main(argv: list[str] | None = None) -> int:
             print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
             return 2
 
+    if args.command in ("garden-roi", "greenhouse-plan"):
+        if args.top is not None and args.top < 0:
+            print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
+            return 2
+
     detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
         refresh=refresh,
         need_prices=need_prices,
@@ -4596,6 +4640,8 @@ def main(argv: list[str] | None = None) -> int:
         "bestiary-plan",
         "cheapest-pets",
         "essence-shop",
+        "garden-roi",
+        "greenhouse-plan",
     ):
         print(
             f"Missing {sb_sync.DETAIL_PATH}. Run tools/sb_sync.py first to sync profile data.",
@@ -5146,6 +5192,46 @@ def main(argv: list[str] | None = None) -> int:
         if mode_warning:
             res["mode_warning"] = mode_warning
         _emit_opt_output("cheapest-sbxp", res, lambda: sb_sbxp.format_cheapest_sbxp(res), output_format)
+        return 0
+
+    if args.command == "garden-roi":
+        if detail is None and need_prices and not is_ironman:
+            prices = sb_prices.load_market_prices(refresh=refresh)
+        try:
+            res = sb_garden.compute_garden_roi(
+                detail,
+                prices,
+                ironman=is_ironman,
+                buy_mode=args.buy_mode,
+                top=args.top,
+                instance_dir=instance_dir,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if mode_warning:
+            res["mode_warning"] = mode_warning
+        _emit_opt_output("garden-roi", res, lambda: sb_garden.format_garden_roi(res), output_format)
+        return 0
+
+    if args.command == "greenhouse-plan":
+        if detail is None and need_prices and not is_ironman:
+            prices = sb_prices.load_market_prices(refresh=refresh)
+        try:
+            res = sb_garden.compute_greenhouse_plan(
+                detail,
+                prices,
+                ironman=is_ironman,
+                buy_mode=args.buy_mode,
+                top=args.top,
+                instance_dir=instance_dir,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if mode_warning:
+            res["mode_warning"] = mode_warning
+        _emit_opt_output("greenhouse-plan", res, lambda: sb_garden.format_greenhouse_plan(res), output_format)
         return 0
 
     return 1

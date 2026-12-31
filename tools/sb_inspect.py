@@ -19,6 +19,7 @@ if str(TOOLS_DIR) not in sys.path:
 import mc_local  # noqa: E402
 import sb_calendar  # noqa: E402
 from sb_constants import CROESUS_WINDOW_HOURS  # noqa: E402
+import sb_garden  # noqa: E402
 import sb_ledger  # noqa: E402
 import sb_pets  # noqa: E402
 import sb_prices  # noqa: E402
@@ -306,21 +307,9 @@ def show_chests(d: dict, flt, *, show_all: bool = False):
 
 
 def show_garden(d: dict, _flt):
-    g = d["garden"]
-    print(f"=== Garden | Enabled: {g['enabled']} | Level: {g['level']} ({fmt_num(g['xp'])} XP) ===")
-    if not g["enabled"]:
-        return
-    brass_val = g.get("brass", g.get("copper", 0))
-    print(f"Brass: {fmt_num(brass_val)} | Visitors: {g.get('visitors_served', 0)} ({g.get('unique_visitors', 0)} unique) | Plots: {g.get('unlocked_plots', 0)}")
-    crops = g.get("crop_milestones") or {}
-    if crops:
-        print("Crops Collected:")
-        for k, v in sorted(crops.items(), key=lambda kv: kv[1], reverse=True):
-            print(f"  - {k}: {int(v):,}")
-    if g.get("greenhouse"):
-        print("Greenhouse:", json.dumps(g["greenhouse"], ensure_ascii=False)[:400])
-    if g.get("composter"):
-        print("Composter:", json.dumps(g["composter"], ensure_ascii=False)[:400])
+    _, _, _, instance_dir = _load_config()
+    insp = sb_garden.build_garden_inspect(d, instance_dir=instance_dir)
+    print(sb_garden.format_garden_inspect(insp, flt=_flt))
 
 
 def show_rift(d: dict, flt=None):
@@ -1667,7 +1656,9 @@ def inspect_section_json(
             "sacks": dict(sacks_shown),
         }
     if section == "garden":
-        return {"section": "garden", "garden": d.get("garden") or {}}
+        _, _, _, instance_dir = _load_config()
+        insp = sb_garden.build_garden_inspect(d, instance_dir=instance_dir)
+        return {"section": "garden", "garden": d.get("garden") or {}, **insp}
     if section == "rift":
         r = d.get("rift") or {}
         vamp = ((d.get("combat") or {}).get("slayers") or {}).get("vampire") or {"level": 0, "xp": 0}
