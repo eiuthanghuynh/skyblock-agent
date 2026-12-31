@@ -25,6 +25,7 @@ from sb_constants import (  # noqa: E402
     HUNTING_REQ_BY_RARITY,
     IGNORED_ADMIN_ACCESSORIES,
     LEGACY_GENERATOR_TYPES,
+    MINION_TIER_SB_XP,
     MINION_UNLOCK_INFO,
     MP_BY_RARITY,
 )
@@ -35,6 +36,7 @@ import sb_pets  # noqa: E402
 import sb_prices  # noqa: E402
 from sb_prices import attribute_level_from_syphoned  # noqa: E402
 import sb_rift_state  # noqa: E402
+import sb_sbxp  # noqa: E402
 import sb_shards  # noqa: E402
 import sb_sync  # noqa: E402
 
@@ -1856,6 +1858,7 @@ def compute_cheapest_minions(
                     "catalog_key": str(cat_key),
                     "tier": int(tier),
                     "current_tier": current_max,
+                    "sb_xp": int(MINION_TIER_SB_XP.get(int(tier), 0)),
                     "step_cost": step_cost,
                     "cumulative_cost": cum_cost,
                     "inputs": inputs,
@@ -2012,6 +2015,7 @@ def _compute_cheapest_minions_ironman(
                     "catalog_key": str(cat_key),
                     "tier": int(tier),
                     "current_tier": current_max,
+                    "sb_xp": int(MINION_TIER_SB_XP.get(int(tier), 0)),
                     "step_cost": None,
                     "cumulative_cost": None,
                     "net_buy_cost": None,
@@ -4239,6 +4243,35 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include already maxed Essence perks in shop summary",
     )
+
+    p_sbxp = sub.add_parser(
+        "cheapest-sbxp",
+        parents=[common],
+        help="Rank free and coin-buyable SkyBlock XP upgrades across all systems",
+    )
+    p_sbxp.add_argument(
+        "--budget",
+        type=_parse_coins,
+        default=None,
+        help="Maximum coin budget (supports k/M/B suffixes)",
+    )
+    p_sbxp.add_argument(
+        "--top",
+        type=int,
+        default=20,
+        help="Max coin-buyable opportunities to display (default 20; 0 = all)",
+    )
+    p_sbxp.add_argument(
+        "--buy-mode",
+        choices=("instant", "order"),
+        default="instant",
+        help="Bazaar buy pricing mode (default instant)",
+    )
+    p_sbxp.add_argument(
+        "--include-locked",
+        action="store_true",
+        help="Pass include_locked to accessory and attribute sub-optimizers",
+    )
     return parser
 
 
@@ -4434,6 +4467,11 @@ def main(argv: list[str] | None = None) -> int:
             return 2
 
     if args.command == "essence-shop":
+        if args.top is not None and args.top < 0:
+            print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
+            return 2
+
+    if args.command == "cheapest-sbxp":
         if args.top is not None and args.top < 0:
             print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
             return 2
@@ -4839,6 +4877,118 @@ def main(argv: list[str] | None = None) -> int:
             print(str(exc), file=sys.stderr)
             return 2
         print(sb_essence.format_essence_shop_plan(res))
+        return 0
+
+    if args.command == "cheapest-sbxp":
+        items_by_id = sb_prices.load_hypixel_items(refresh=refresh)
+        neu_misc = sb_prices.load_neu_misc(instance_dir, refresh=refresh)
+        catalog = sb_prices.load_recipe_catalog(instance_dir, refresh=refresh)
+        shards_catalog = sb_prices.load_attribute_shards(instance_dir, refresh=refresh)
+        pet_catalog, _pet_loaded = sb_pets.load_pet_catalog(
+            instance_dir, refresh=refresh
+        )
+        pets_const, _const_loaded = sb_pets.load_pet_leveling_constants(
+            instance_dir, refresh=refresh, allow_network=False
+        )
+        shops_catalog, _shops_stale = sb_essence.load_essence_shops_catalog(
+            instance_dir, refresh=refresh
+        )
+        bestiary_catalog, _best_stale = sb_bestiary.load_bestiary_catalog(
+            instance_dir, refresh=refresh
+        )
+
+        uuid, profile_name = _extract_identity(detail, cfg)
+        user_attributes = (
+            mc_local.read_skyblockapi_attributes(instance_dir, uuid, profile_name)
+            if instance_dir is not None and uuid and profile_name
+            else {}
+        )
+        placed_minions: list[dict] = []
+        if instance_dir is not None and uuid and profile_name:
+            try:
+                sh_snap = mc_local.read_skyhanni_snapshot(
+                    instance_dir, uuid, profile_name
+                )
+                placed_minions = list(sh_snap.get("placed_minions") or [])
+            except Exception:
+                placed_minions = []
+
+        missing_mp_res = compute_missing_mp(
+            detail,
+            items_by_id,
+            neu_misc,
+            prices,
+            buy_mode=args.buy_mode,
+            budget=None,
+            include_locked=args.include_locked,
+            island_chests=island_chests,
+            catalog=catalog,
+        )
+        museum_res = compute_donatable_museum(
+            detail,
+            items_by_id,
+            prices,
+            island_chests=island_chests,
+        )
+        minions_res = compute_cheapest_minions(
+            detail,
+            catalog,
+            prices,
+            buy_mode=args.buy_mode,
+            top=0,
+            island_chests=island_chests,
+            placed_minions=placed_minions,
+        )
+        attributes_res = compute_cheapest_attributes(
+            detail,
+            shards_catalog,
+            user_attributes,
+            prices,
+            buy_mode=args.buy_mode,
+            budget=None,
+            include_locked=args.include_locked,
+            top=0,
+        )
+        pets_res = sb_pets.compute_cheapest_pets(
+            detail,
+            pet_catalog,
+            prices,
+            pets_const=pets_const,
+            budget=None,
+            top=0,
+        )
+        essence_res = sb_essence.compute_essence_shop_plan(
+            detail,
+            shops_catalog,
+            prices,
+            buy_mode=args.buy_mode,
+            top=0,
+        )
+        bestiary_res = sb_bestiary.compute_bestiary_plan(
+            detail,
+            bestiary_catalog,
+            top=0,
+        )
+
+        try:
+            res = sb_sbxp.compute_cheapest_sbxp(
+                detail=detail,
+                missing_mp_res=missing_mp_res,
+                museum_res=museum_res,
+                minions_res=minions_res,
+                attributes_res=attributes_res,
+                pets_res=pets_res,
+                essence_res=essence_res,
+                bestiary_res=bestiary_res,
+                budget=args.budget,
+                top=args.top,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if mode_warning:
+            res["mode_warning"] = mode_warning
+        print(sb_sbxp.format_cheapest_sbxp(res))
         return 0
 
     return 1
