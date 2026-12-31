@@ -19,6 +19,7 @@ if str(TOOLS_DIR) not in sys.path:
 import mc_local  # noqa: E402
 import sb_calendar  # noqa: E402
 from sb_constants import CROESUS_WINDOW_HOURS  # noqa: E402
+import sb_fishing  # noqa: E402
 import sb_foraging  # noqa: E402
 import sb_garden  # noqa: E402
 import sb_ironman  # noqa: E402
@@ -336,6 +337,12 @@ def show_safari(d: dict, flt):
     _, _, _, instance_dir = _load_config()
     insp = sb_foraging.build_safari_inspect(d, instance_dir=instance_dir)
     print(sb_foraging.format_safari_inspect(insp, flt=flt))
+
+
+def show_fishing(d: dict, flt):
+    _, _, _, instance_dir = _load_config()
+    insp = sb_fishing.build_fishing_inspect(d, instance_dir=instance_dir)
+    print(sb_fishing.format_fishing_inspect(insp, flt=flt))
 
 
 def show_rift(d: dict, flt=None):
@@ -1578,6 +1585,7 @@ HANDLERS = {
     "glacite": show_glacite,
     "foraging": show_foraging,
     "safari": show_safari,
+    "fishing": show_fishing,
     "rift": show_rift,
     "crimson": show_crimson,
     "minions": show_minions,
@@ -1705,6 +1713,10 @@ def inspect_section_json(
         _, _, _, instance_dir = _load_config()
         insp = sb_foraging.build_safari_inspect(d, instance_dir=instance_dir)
         return {"section": "safari", "safari": d.get("safari") or {}, **insp}
+    if section == "fishing":
+        _, _, _, instance_dir = _load_config()
+        insp = sb_fishing.build_fishing_inspect(d, instance_dir=instance_dir)
+        return {"section": "fishing", "fishing": d.get("fishing") or {}, **insp}
     if section == "rift":
         r = d.get("rift") or {}
         vamp = ((d.get("combat") or {}).get("slayers") or {}).get("vampire") or {"level": 0, "xp": 0}

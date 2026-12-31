@@ -21,6 +21,7 @@ import mc_local  # noqa: E402
 import sb_bestiary  # noqa: E402
 import sb_bits  # noqa: E402
 import sb_essence  # noqa: E402
+import sb_fishing  # noqa: E402
 import sb_foraging  # noqa: E402
 import sb_garden  # noqa: E402
 from sb_constants import (  # noqa: E402
@@ -3208,6 +3209,7 @@ _IRONMAN_NO_PRICE_COMMANDS = frozenset(
         "hotm-plan",
         "hotf-plan",
         "mining-gear",
+        "trophy-fishing",
     }
 )
 
@@ -4479,6 +4481,18 @@ def _build_parser() -> argparse.ArgumentParser:
         default="instant",
         help="Bazaar buy pricing mode (default instant)",
     )
+
+    p_trophy = sub.add_parser(
+        "trophy-fishing",
+        parents=[common],
+        help="Plan Crimson Isle 18 Trophy Fish & Lotus Atoll 12 Trophy Frogs with 0.28 pity & condition clusters",
+    )
+    p_trophy.add_argument(
+        "--scope",
+        choices=("all", "fish", "frogs"),
+        default="all",
+        help="Target scope (all, fish, or frogs; default all)",
+    )
     return parser
 
 
@@ -4616,6 +4630,7 @@ def main(argv: list[str] | None = None) -> int:
         "bestiary-plan",
         "hotm-plan",
         "hotf-plan",
+        "trophy-fishing",
     ) and not (
         mode_arg == "ironman"
         and args.command in _IRONMAN_NO_PRICE_COMMANDS
@@ -4706,6 +4721,7 @@ def main(argv: list[str] | None = None) -> int:
         "hotm-plan",
         "hotf-plan",
         "mining-gear",
+        "trophy-fishing",
     ):
         print(
             f"Missing {sb_sync.DETAIL_PATH}. Run tools/sb_sync.py first to sync profile data.",
@@ -5348,6 +5364,22 @@ def main(argv: list[str] | None = None) -> int:
         if mode_warning:
             res["mode_warning"] = mode_warning
         _emit_opt_output("mining-gear", res, lambda: sb_mining.format_mining_gear_plan(res), output_format)
+        return 0
+
+    if args.command == "trophy-fishing":
+        try:
+            res = sb_fishing.compute_trophy_fishing_plan(
+                detail,
+                ironman=is_ironman,
+                scope=args.scope,
+                instance_dir=instance_dir,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if mode_warning:
+            res["mode_warning"] = mode_warning
+        _emit_opt_output("trophy-fishing", res, lambda: sb_fishing.format_trophy_fishing_plan(res), output_format)
         return 0
 
     return 1
