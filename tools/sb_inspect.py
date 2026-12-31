@@ -1020,10 +1020,11 @@ def show_briefing(_d, flt, *, exclude_topic: str | None = None, no_tip: bool = F
     mg_ah = mg.get("pending_auction_listings") or []
     mg_bz_prof = float(mg.get("bazaar_all_time_profit") or 0.0)
     mg_ah_prof = float(mg.get("ah_all_time_profit") or 0.0)
-    print(
-        f"MarketGuard: Pending BZ={len(mg_bz)} | AH={len(mg_ah)} | "
-        f"Profit BZ={_fmt_signed_num(mg_bz_prof)} / AH={_fmt_signed_num(mg_ah_prof)}"
-    )
+    if mg_bz or mg_ah or mg_bz_prof != 0.0 or mg_ah_prof != 0.0:
+        print(
+            f"MarketGuard: Pending BZ={len(mg_bz)} | AH={len(mg_ah)} | "
+            f"Profit BZ={_fmt_signed_num(mg_bz_prof)} / AH={_fmt_signed_num(mg_ah_prof)}"
+        )
 
     if has_instance:
         print(

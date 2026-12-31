@@ -335,7 +335,7 @@ If `mc_instance_dir` is set, Skyblock Agent automatically reads extra data that 
 - **Skyblocker** — Collected Enigma Soul coordinates and Rift accessories.
 - **SkyOcean** — Private Island chest contents and `[x, y, z]` coordinates.
 - **SkyBlockAPI** — Offline Forge slot status, local Mayor/Election state, and live Hunting Box attribute shards (`attribute_data.json`).
-- **MarketGuard** — Pending Bazaar/AH orders and profit summary.
+- **MarketGuard** *(when installed)* — Pending Bazaar/AH orders and profit summary (automatically skipped if removed/disabled from `mods/`).
 
 ---
 

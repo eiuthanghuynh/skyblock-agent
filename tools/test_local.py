@@ -2523,7 +2523,7 @@ class TestInspectOffline(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("N/A", out)
         self.assertIn("0/4", out)
-        self.assertIn("Pending BZ=0", out)
+        self.assertNotIn("MarketGuard:", out)
 
     def test_attributes_registered_and_offline_live_with_filters(self):
         self.assertIn("attributes", sb_inspect.HANDLERS)
@@ -2639,6 +2639,48 @@ class TestInspectOffline(unittest.TestCase):
         out = buf.getvalue()
         self.assertIn("0/0 syphoned", out)
         self.assertIn("SkyBlockAPI attribute_data.json not loaded", out)
+
+    def test_marketguard_skipped_when_mod_uninstalled_or_disabled_in_mods_dir(self):
+        inst = self.tmp_path / "inst_mg_removed"
+        profile_id = "35ac7a2e-8174-4ccb-8bc8-dca206fec9ee"
+        mg_path = inst / "config" / "scamscreener_marketguard" / "profit_tracker.json"
+        mg_path.parent.mkdir(parents=True, exist_ok=True)
+        mg_path.write_text(
+            json.dumps(
+                {
+                    "profiles": {
+                        profile_id: {
+                            "bazaarAllTimeProfit": 12_345_678.0,
+                            "auctionHouseAllTimeProfit": -50_000.0,
+                            "pendingBazaarOrders": [
+                                {"kind": "BUY_ORDER", "itemId": "COAL", "quantity": 10, "filled": False}
+                            ],
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Without a mods/ directory (isolated config fixture), reader still works
+        snap_no_mods = mc_local.read_marketguard_snapshot(inst, profile_id)
+        self.assertEqual(snap_no_mods["bazaar_all_time_profit"], 12_345_678.0)
+        self.assertEqual(len(snap_no_mods["pending_bazaar_orders"]), 1)
+
+        # With mods/ present containing other mods + a disabled marketguard jar -> skip leftover config
+        mods_dir = inst / "mods"
+        mods_dir.mkdir(parents=True, exist_ok=True)
+        (mods_dir / "SkyHanni-9.12.0-mc26.3.jar").write_bytes(b"")
+        (mods_dir / "marketguard-1.0.jar.disabled").write_bytes(b"")
+        snap_uninstalled = mc_local.read_marketguard_snapshot(inst, profile_id)
+        self.assertEqual(snap_uninstalled["bazaar_all_time_profit"], 0.0)
+        self.assertEqual(snap_uninstalled["pending_bazaar_orders"], [])
+
+        # With active marketguard jar present -> reads normally again
+        (mods_dir / "scamscreener-marketguard-1.2.jar").write_bytes(b"")
+        snap_installed = mc_local.read_marketguard_snapshot(inst, profile_id)
+        self.assertEqual(snap_installed["bazaar_all_time_profit"], 12_345_678.0)
+        self.assertEqual(len(snap_installed["pending_bazaar_orders"]), 1)
 
 
 if __name__ == "__main__":

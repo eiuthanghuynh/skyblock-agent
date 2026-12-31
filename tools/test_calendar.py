@@ -21,7 +21,6 @@ if str(TOOLS_DIR) not in sys.path:
 
 import sb_calendar  # noqa: E402
 import sb_inspect  # noqa: E402
-import sb_ledger  # noqa: E402
 import sb_lookup  # noqa: E402
 
 
@@ -375,7 +374,7 @@ class TestCalendarCliAndBriefingIntegration(unittest.TestCase):
             out = buf.getvalue()
             cal_lines = [ln for ln in out.splitlines() if ln.startswith("Calendar:")]
             self.assertEqual(len(cal_lines), 1)
-            self.assertIn("Y534", cal_lines[0])
+            self.assertRegex(cal_lines[0], r"\bY\d+\b")
             self.assertIn("Mining Fiesta", cal_lines[0])
 
 

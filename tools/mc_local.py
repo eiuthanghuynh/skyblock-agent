@@ -961,6 +961,22 @@ def read_skyocean_chests(instance_dir: Path, uuid: str, profile_name: str) -> li
     return items
 
 
+def _is_mod_installed(instance_dir: Path, keywords: tuple[str, ...]) -> bool | None:
+    """Return True/False if mods/ exists and has an active matching .jar, or None if mods/ is absent."""
+    mods_dir = Path(instance_dir) / "mods"
+    if not mods_dir.is_dir():
+        return None
+    try:
+        for p in mods_dir.iterdir():
+            if p.is_file() and p.suffix.lower() == ".jar":
+                low = p.name.lower()
+                if any(k in low for k in keywords):
+                    return True
+    except OSError:
+        return None
+    return False
+
+
 def read_marketguard_snapshot(instance_dir: Path, profile_id: str) -> dict:
     """Read MarketGuard config/scamscreener_marketguard/profit_tracker.json read-only."""
     out = {
@@ -971,6 +987,8 @@ def read_marketguard_snapshot(instance_dir: Path, profile_id: str) -> dict:
         "errors": [],
     }
     if not str(profile_id or "").strip():
+        return out
+    if _is_mod_installed(instance_dir, ("marketguard", "scamscreener")) is False:
         return out
     mg_path = Path(instance_dir) / "config" / "scamscreener_marketguard" / "profit_tracker.json"
     data, err = _read_json_readonly(mg_path)
