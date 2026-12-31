@@ -357,11 +357,15 @@ class TestReadinessGate(unittest.TestCase):
         self.assertIn("sven_t4_clear", res_under_sven["gap_codes"])
         self.assertTrue(res_under_sven["ironman_notes"])
 
-        # Kuudra Fiery rep & Combat reqs
+        # Kuudra Fiery rep & Combat reqs + Basic Kuudra Elle quest req
         res_under_kuudra = sb_combat.evaluate_readiness(under, "kuudra", "fiery")
         self.assertEqual(res_under_kuudra["status"], "UNDERGEARED")
         self.assertIn("reputation", res_under_kuudra["gap_codes"])
         self.assertIn("combat_level", res_under_kuudra["gap_codes"])
+
+        res_basic_kuudra = sb_combat.evaluate_readiness(under, "kuudra", "basic")
+        self.assertEqual(res_basic_kuudra["status"], "UNDERGEARED")
+        self.assertIn("elle_quest", res_basic_kuudra["gap_codes"])
 
 
 class TestSvenT5AndSlayerPlan(unittest.TestCase):
@@ -498,6 +502,60 @@ class TestSvenT5AndSlayerPlan(unittest.TestCase):
         )
         self.assertTrue(res_im["ironman"])
         self.assertTrue(all(r["sell_value"] is None for r in res_im["rows"]))
+
+    def test_skyblockapi_election_aatrox_pre028_rngscore_and_punctuation_target(self):
+        # 1. SkyBlockAPI election.json uses id="AATROX" and underscore perk strings
+        detail = _make_ready_detail()
+        _write_json(
+            self.inst / "config" / "skyblockapi" / "election.json",
+            {
+                "@skyblockapi:data": {
+                    "mayor": {"id": "AATROX", "perks": ["SLAYER_XP_BUFF", "SLASHED_PRICING", "PATHFINDER"]},
+                    "minister": {"id": "", "perks": []},
+                    "next_mayor_time": 1766400000000,
+                }
+            },
+        )
+        # 2. Pre-0.28 rngscore.json only has legacy Sven drops
+        _write_json(
+            self.inst / "skyhanni" / "neurepo" / "constants" / "rngscore.json",
+            {
+                "catacombs": {"F7": {"NECRON_HANDLE": 274119}},
+                "slayer": {
+                    "Sven Packmaster": {
+                        "OVERFLUX_CAPACITOR": 500000,
+                        "HAMSTER_WHEEL": 10000,
+                    }
+                },
+            },
+        )
+        res = sb_combat.compute_slayer_plan(
+            detail,
+            _make_prices(),
+            boss="wolf",
+            target="???",
+            mayor_info=None,
+            instance_dir=self.inst,
+        )
+        self.assertTrue(res["aatrox"]["active"])
+        self.assertAlmostEqual(res["aatrox"]["xp_multiplier"], 1.25)
+        self.assertAlmostEqual(res["aatrox"]["cost_multiplier"], 0.5)
+        self.assertEqual(res["effective_slayer_xp"], 1875)
+        self.assertEqual(res["effective_spawn_cost"], 50_000)
+        self.assertIsNone(res["target_row"])
+
+        by_id = {r["item_id"]: r for r in res["rows"]}
+        for chase_id in (
+            "SOUL_OF_THE_OMEGA",
+            "EVER_REGENERATING_HEART",
+            "NATURE_SPIRIT",
+            "POINTY_EYE",
+            "PLASMA_NUCLEUS",
+            "SLAYENT_RING",
+            "BOWL_OF_FRESH_AIR",
+        ):
+            self.assertIn(chase_id, by_id)
+            self.assertTrue(by_id[chase_id]["redemption_disabled_028"])
 
 
 class TestDungeonPlan(unittest.TestCase):
@@ -642,9 +700,12 @@ class TestCrimsonInspect(unittest.TestCase):
 
     def test_crimson_early_profile_and_sb_inspect_cli(self):
         early = _make_undergeared_detail("ironman")
+        early["misc"]["abiphone_contacts"] = 12
         insp = sb_combat.build_crimson_inspect(early, None, ironman=True, instance_dir=self.inst)
         self.assertTrue(insp["early_profile"])
         self.assertTrue(insp["unlock_checklist"])
+        self.assertEqual(insp["abiphone"]["active_count"], 12)
+        self.assertEqual(insp["abiphone"]["missing_count"], 75)
 
         with (
             mock.patch.object(sb_inspect, "load_detail", return_value=early),

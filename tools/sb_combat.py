@@ -467,7 +467,10 @@ def load_combat_catalog(instance_dir: Path | None = None) -> dict[str, Any]:
                             if str(dk).strip() and _safe_nonneg_int(dv, 0) > 0
                         }
                         if cleaned:
-                            dst[str(group_k)] = cleaned
+                            existing = dst.get(str(group_k))
+                            dst[str(group_k)] = (
+                                {**existing, **cleaned} if isinstance(existing, dict) else cleaned
+                            )
 
         abi_path = mc_local.resolve_modpack_repo_file(
             instance_dir, "skyhanni/neurepo/constants/abiphone.json"
@@ -783,6 +786,19 @@ def evaluate_readiness(
         checks["best_reputation"] = best_rep
         checks["rep_req"] = ktier["rep_req"]
         checks["combat_armor_req"] = ktier["combat_armor_req"]
+        raw_kuudra = crm.get("kuudra_tiers") if isinstance(crm.get("kuudra_tiers"), dict) else crm.get("kuudra")
+        kuudra_map = raw_kuudra if isinstance(raw_kuudra, dict) else {}
+        has_kuudra_clears = any(
+            _safe_nonneg_int(v, 0) > 0
+            for k, v in kuudra_map.items()
+            if not str(k).startswith("highest_wave")
+        )
+        if (
+            ktier.get("elle_quest_req")
+            and str(crm.get("faction") or "None").strip().lower() in ("", "none")
+            and not has_kuudra_clears
+        ):
+            _add_hard("elle_quest", "Requires completing Elle's Crimson Isle intro quest and joining a faction")
         if best_rep < ktier["rep_req"]:
             _add_hard("reputation", f"Faction Rep {best_rep:,} < required {ktier['rep_req']:,} for {ktier['name']} Kuudra")
         if combat_lvl < ktier["combat_armor_req"]:
@@ -983,7 +999,12 @@ def build_crimson_inspect(
                 }
             )
     active_count = len(active_list) if active_list else _safe_nonneg_int(misc.get("abiphone_contacts"), 0)
-    missing_count = len(missing_contacts) if abi_catalog else max(0, total_catalog_contacts - active_count)
+    if not active_list:
+        missing_count = max(0, total_catalog_contacts - active_count)
+    elif abi_catalog:
+        missing_count = len(missing_contacts)
+    else:
+        missing_count = max(0, total_catalog_contacts - active_count)
     missing_contacts.sort(key=lambda c: (0 if c["island"] == "crimson_isle" else 1, c["island"], c["name"]))
 
     # SkyHanni crimsonIsle daily quests & minibosses
@@ -1329,7 +1350,7 @@ def _parse_aatrox_modifiers(mayor_info: dict | None, aatrox_xp_mult: float) -> d
         officials.append(mayor_info["mayor"])
     if isinstance(mayor_info.get("minister"), dict):
         officials.append(mayor_info["minister"])
-    if not officials and mayor_info.get("name"):
+    if not officials and (mayor_info.get("name") or mayor_info.get("id")):
         officials.append(mayor_info)
 
     active = False
@@ -1338,7 +1359,7 @@ def _parse_aatrox_modifiers(mayor_info: dict | None, aatrox_xp_mult: float) -> d
     cost_mult = 1.0
 
     for off in officials:
-        name = str(off.get("name") or "").strip().lower()
+        name = str(off.get("name") or off.get("id") or "").strip().lower()
         if name != "aatrox":
             continue
         active = True
@@ -1346,9 +1367,13 @@ def _parse_aatrox_modifiers(mayor_info: dict | None, aatrox_xp_mult: float) -> d
         if not raw_perks and isinstance(off.get("perk"), dict):
             raw_perks = [off["perk"]]
         for pk in raw_perks:
-            pname = str(pk.get("name") if isinstance(pk, dict) else pk or "").strip()
-            pdesc = str(pk.get("description") if isinstance(pk, dict) else "" or "").strip()
-            combo = f"{pname} {pdesc}".lower()
+            if isinstance(pk, dict):
+                pname = str(pk.get("name") or pk.get("id") or "").strip()
+                pdesc = str(pk.get("description") or "").strip()
+            else:
+                pname = str(pk or "").strip()
+                pdesc = ""
+            combo = f"{pname} {pdesc}".replace("_", " ").lower()
             if pname:
                 perk_names.append(pname)
             if "slayer xp" in combo or "more slayer" in combo:
@@ -1521,9 +1546,10 @@ def compute_slayer_plan(
     target_query = str(target or (sh_item_goal if sh_item_goal and sh_item_goal != "?" else "")).strip()
     if target_query:
         q_norm = re.sub(r"[^a-z0-9]+", "", target_query.lower())
-        target_row = next((r for r in rows if re.sub(r"[^a-z0-9]+", "", r["item_id"].lower()) == q_norm), None)
-        if target_row is None:
-            target_row = next((r for r in rows if q_norm in re.sub(r"[^a-z0-9]+", "", r["item_id"].lower())), None)
+        if q_norm:
+            target_row = next((r for r in rows if re.sub(r"[^a-z0-9]+", "", r["item_id"].lower()) == q_norm), None)
+            if target_row is None:
+                target_row = next((r for r in rows if q_norm in re.sub(r"[^a-z0-9]+", "", r["item_id"].lower())), None)
 
     profit_summary: dict[str, dict[str, Any]] = {}
     if isinstance(sh_profit_map, dict):
