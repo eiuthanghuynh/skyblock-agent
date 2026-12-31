@@ -196,6 +196,24 @@ class TestMining(unittest.TestCase):
         with self.assertRaises(ValueError):
             sb_mining.eval_sexp_formula("level + 1", True)  # type: ignore[arg-type]
 
+        # Fix Round 1 regressions: length/depth bounds, round precision, effective_level guard
+        with self.assertRaises(ValueError):
+            sb_mining.eval_sexp_formula("(" * 1000 + "1" + ")" * 1000, 1)
+        with self.assertRaises(ValueError):
+            sb_mining.eval_sexp_formula("(+ " * 1000 + "1" + ")" * 1000, 1)
+        with self.assertRaises(ValueError):
+            sb_mining.eval_sexp_formula("-" * 1000 + "1", 1)
+        with self.assertRaises(ValueError):
+            sb_mining.eval_sexp_formula("1 + " * 1500 + "1", 1)
+        with self.assertRaises(ValueError):
+            sb_mining.eval_sexp_formula("(round 1.5 1e20)", 1)
+        with self.assertRaises(ValueError):
+            sb_mining.eval_sexp_formula("(round-decimals 1.5 1e20)", 1)
+        with self.assertRaises(ValueError):
+            sb_mining.eval_sexp_formula("round(1.5, 1e20)", 1)
+        with self.assertRaises(ValueError):
+            sb_mining.eval_sexp_formula("effectiveLevel + 1", 1, effective_level=[])  # type: ignore[arg-type]
+
     def test_hotmlayout_y_inversion_daily_grind_and_frozen_corpses_guard(self):
         inst = self.root / "mc_repo"
         (inst / "skyhanni" / "neurepo" / "constants").mkdir(parents=True)
@@ -333,6 +351,12 @@ class TestMining(unittest.TestCase):
         self.assertIn("Golemforge", txt_im)
         self.assertIn("API", txt_im)
 
+        # Normal mode with prices=None must NOT mislabel corpses as (Ironman: ...)
+        insp_norm_noprice = sb_mining.build_glacite_inspect(detail, prices=None, ironman=False)
+        txt_norm_noprice = sb_mining.format_glacite_inspect(insp_norm_noprice)
+        self.assertNotIn("(Ironman:", txt_norm_noprice)
+        self.assertIn("BZ price unavailable", txt_norm_noprice)
+
         # Early profile (hotm=5, glacite_powder=0)
         early = _make_glacite_detail(mode="normal", hotm_tier=5, glacite_avail=0)
         early["glacite"]["fossils_donated"] = []
@@ -380,6 +404,10 @@ class TestMining(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             sb_mining.compute_hotm_plan(detail, goal="invalid_goal")
+        with self.assertRaises(ValueError):
+            sb_mining.compute_hotm_plan(detail, top=1.5)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            sb_mining.compute_hotm_plan(detail, top=True)  # type: ignore[arg-type]
 
         early = _make_glacite_detail(hotm_tier=5, glacite_avail=0)
         res_early = sb_mining.compute_hotm_plan(early, goal="glacite")
@@ -405,6 +433,12 @@ class TestMining(unittest.TestCase):
         # Normal mode includes BZ/AH coin costs
         self.assertTrue(any(p["coin_cost"] is not None for p in res_norm["drill_part_upgrades"]))
         self.assertTrue(any(c["key_buy_price"] is not None and c["key_buy_price"] > 0 for c in res_norm["corpse_keys"]))
+        # Fix Round 1: owned_drill gems inspected & non-Divan armor does not get Divan-only JADE/AMBER/TOPAZ spam
+        gem_targets = {(g["target"], g["id"]) for g in res_norm["gem_recommendations"]}
+        self.assertIn(("TITANIUM_DRILL_4", "PERFECT_JADE_GEM"), gem_targets)
+        self.assertNotIn(("SORROW_CHESTPLATE", "PERFECT_JADE_GEM"), gem_targets)
+        with self.assertRaises(ValueError):
+            sb_mining.compute_mining_gear_plan(detail, prices, top=1.5)  # type: ignore[arg-type]
 
         # Ironman mode: zero coin costs, raw notes present
         res_im = sb_mining.compute_mining_gear_plan(detail, prices, ironman=True)

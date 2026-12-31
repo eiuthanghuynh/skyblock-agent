@@ -337,6 +337,9 @@ def _read_json_file(path: Path | None) -> Any:
 _ALLOWED_FORMULA_VARS = frozenset(
     {"level", "level0", "hotm", "hotmlevel", "potm", "effectivelevel", "true", "false"}
 )
+_MAX_FORMULA_LEN = 2048
+_MAX_FORMULA_DEPTH = 64
+_MAX_TOKENS = 512
 _SEXP_OPS = frozenset(
     {
         "+",
@@ -378,6 +381,16 @@ def _safe_pow(base: float, exp: float) -> float:
     return float(out)
 
 
+def _safe_round(val: float, ndigits: float | None = None) -> float:
+    if not math.isfinite(val):
+        raise ValueError("Non-finite value for round")
+    if ndigits is None:
+        return float(round(val))
+    if not math.isfinite(ndigits) or abs(ndigits) > 15:
+        raise ValueError(f"round precision out of safe bounds: {ndigits!r}")
+    return float(round(val, int(ndigits)))
+
+
 def _lookup_formula_var(name: str, env: dict[str, float]) -> float:
     low = name.lower()
     if low not in _ALLOWED_FORMULA_VARS:
@@ -415,11 +428,17 @@ def _tokenize_sexp(expr: str) -> list[str]:
                 raise ValueError(f"Disallowed character {expr[j]!r} in S-exp token")
             j += 1
         tokens.append(expr[i:j])
+        if len(tokens) > _MAX_TOKENS:
+            raise ValueError("Formula exceeds maximum token limit")
         i = j
+    if len(tokens) > _MAX_TOKENS:
+        raise ValueError("Formula exceeds maximum token limit")
     return tokens
 
 
-def _parse_sexp_tokens(tokens: list[str], pos: int = 0) -> tuple[Any, int]:
+def _parse_sexp_tokens(tokens: list[str], pos: int = 0, depth: int = 0) -> tuple[Any, int]:
+    if depth > _MAX_FORMULA_DEPTH:
+        raise ValueError("S-exp formula exceeds maximum nesting depth")
     if pos >= len(tokens):
         raise ValueError("Unexpected end of S-exp formula")
     tok = tokens[pos]
@@ -429,7 +448,7 @@ def _parse_sexp_tokens(tokens: list[str], pos: int = 0) -> tuple[Any, int]:
         items: list[Any] = []
         pos += 1
         while pos < len(tokens) and tokens[pos] != ")":
-            node, pos = _parse_sexp_tokens(tokens, pos)
+            node, pos = _parse_sexp_tokens(tokens, pos, depth + 1)
             items.append(node)
         if pos >= len(tokens) or tokens[pos] != ")":
             raise ValueError("Unclosed '(' in S-exp formula")
@@ -439,7 +458,9 @@ def _parse_sexp_tokens(tokens: list[str], pos: int = 0) -> tuple[Any, int]:
     return tok, pos + 1
 
 
-def _eval_sexp_ast(node: Any, env: dict[str, float]) -> Any:
+def _eval_sexp_ast(node: Any, env: dict[str, float], depth: int = 0) -> Any:
+    if depth > _MAX_FORMULA_DEPTH:
+        raise ValueError("S-exp AST exceeds maximum evaluation depth")
     if isinstance(node, list):
         op = node[0]
         if not isinstance(op, str) or op not in _SEXP_OPS:
@@ -448,15 +469,17 @@ def _eval_sexp_ast(node: Any, env: dict[str, float]) -> Any:
         if op == "if":
             if len(args) != 3:
                 raise ValueError("'if' requires 3 arguments")
-            cond = _eval_sexp_ast(args[0], env)
-            return _eval_sexp_ast(args[1] if bool(cond) else args[2], env)
+            cond = _eval_sexp_ast(args[0], env, depth + 1)
+            return _eval_sexp_ast(args[1] if bool(cond) else args[2], env, depth + 1)
         if op == "list.new":
-            return [_eval_sexp_ast(a, env) for a in args]
+            if len(args) > _MAX_TOKENS:
+                raise ValueError("'list.new' exceeds maximum arity")
+            return [_eval_sexp_ast(a, env, depth + 1) for a in args]
         if op == "list.at":
             if len(args) != 2:
                 raise ValueError("'list.at' requires 2 arguments")
-            seq = _eval_sexp_ast(args[0], env)
-            idx_val = _eval_sexp_ast(args[1], env)
+            seq = _eval_sexp_ast(args[0], env, depth + 1)
+            idx_val = _eval_sexp_ast(args[1], env, depth + 1)
             if not isinstance(seq, list) or isinstance(idx_val, list):
                 raise ValueError("'list.at' expects (list, index)")
             idx = int(idx_val)
@@ -464,7 +487,7 @@ def _eval_sexp_ast(node: Any, env: dict[str, float]) -> Any:
                 raise ValueError(f"'list.at' index {idx} out of range")
             return seq[idx]
 
-        vals = [_eval_sexp_ast(a, env) for a in args]
+        vals = [_eval_sexp_ast(a, env, depth + 1) for a in args]
         if any(isinstance(v, list) for v in vals):
             raise ValueError(f"Unexpected list operand for {op!r}")
 
@@ -508,14 +531,14 @@ def _eval_sexp_ast(node: Any, env: dict[str, float]) -> Any:
             return float(math.ceil(vals[0]))
         if op == "round":
             if len(vals) == 1:
-                return float(round(vals[0]))
+                return _safe_round(float(vals[0]))
             if len(vals) == 2:
-                return float(round(vals[0], int(vals[1])))
+                return _safe_round(float(vals[0]), float(vals[1]))
             raise ValueError("'round' requires 1 or 2 arguments")
         if op == "round-decimals":
             if len(vals) != 2:
                 raise ValueError("'round-decimals' requires 2 arguments")
-            return float(round(vals[0], int(vals[1])))
+            return _safe_round(float(vals[0]), float(vals[1]))
         if op == "min":
             if not vals:
                 raise ValueError("'min' requires at least 1 argument")
@@ -591,6 +614,8 @@ def _tokenize_math(expr: str) -> list[tuple[str, str]]:
             tokens.append(("IDENT", m.group(2)))
         else:
             tokens.append(("SYM", m.group(3)))
+        if len(tokens) > _MAX_TOKENS:
+            raise ValueError("Formula exceeds maximum token limit")
         pos = m.end()
     return tokens
 
@@ -614,26 +639,32 @@ class _MathParser:
     def parse(self) -> float:
         if not self.tokens:
             raise ValueError("Empty math expression")
-        val = self._parse_add()
+        val = self._parse_add(0)
         if self.pos != len(self.tokens):
             raise ValueError(f"Unexpected trailing token {self.tokens[self.pos]!r}")
         if not math.isfinite(val):
             raise ValueError("Non-finite formula result")
         return float(val)
 
-    def _parse_add(self) -> float:
-        val = self._parse_mul()
+    def _check_depth(self, depth: int) -> None:
+        if depth > _MAX_FORMULA_DEPTH:
+            raise ValueError("Math formula exceeds maximum nesting depth")
+
+    def _parse_add(self, depth: int) -> float:
+        self._check_depth(depth)
+        val = self._parse_mul(depth)
         while (tok := self.peek()) is not None and tok in (("SYM", "+"), ("SYM", "-")):
             self.consume()
-            rhs = self._parse_mul()
+            rhs = self._parse_mul(depth)
             val = val + rhs if tok[1] == "+" else val - rhs
         return val
 
-    def _parse_mul(self) -> float:
-        val = self._parse_unary()
+    def _parse_mul(self, depth: int) -> float:
+        self._check_depth(depth)
+        val = self._parse_unary(depth)
         while (tok := self.peek()) is not None and tok in (("SYM", "*"), ("SYM", "/")):
             self.consume()
-            rhs = self._parse_unary()
+            rhs = self._parse_unary(depth)
             if tok[1] == "*":
                 val = val * rhs
             else:
@@ -642,25 +673,28 @@ class _MathParser:
                 val = val / rhs
         return val
 
-    def _parse_unary(self) -> float:
+    def _parse_unary(self, depth: int) -> float:
+        self._check_depth(depth)
         tok = self.peek()
         if tok == ("SYM", "+"):
             self.consume()
-            return self._parse_unary()
+            return self._parse_unary(depth + 1)
         if tok == ("SYM", "-"):
             self.consume()
-            return -self._parse_unary()
-        return self._parse_pow()
+            return -self._parse_unary(depth + 1)
+        return self._parse_pow(depth)
 
-    def _parse_pow(self) -> float:
-        base = self._parse_primary()
+    def _parse_pow(self, depth: int) -> float:
+        self._check_depth(depth)
+        base = self._parse_primary(depth)
         if self.peek() == ("SYM", "^"):
             self.consume()
-            exp = self._parse_unary()
+            exp = self._parse_unary(depth + 1)
             return _safe_pow(base, exp)
         return base
 
-    def _parse_primary(self) -> float:
+    def _parse_primary(self, depth: int) -> float:
+        self._check_depth(depth)
         tok = self.peek()
         if tok is None:
             raise ValueError("Unexpected end of math expression")
@@ -680,10 +714,10 @@ class _MathParser:
                 self.consume()  # '('
                 args: list[float] = []
                 if self.peek() != ("SYM", ")"):
-                    args.append(self._parse_add())
+                    args.append(self._parse_add(depth + 1))
                     while self.peek() == ("SYM", ","):
                         self.consume()
-                        args.append(self._parse_add())
+                        args.append(self._parse_add(depth + 1))
                 if self.peek() != ("SYM", ")"):
                     raise ValueError(f"Unclosed call to {text!r}")
                 self.consume()
@@ -691,7 +725,7 @@ class _MathParser:
             return _lookup_formula_var(text, self.env)
         if kind == "SYM" and text == "(":
             self.consume()
-            val = self._parse_add()
+            val = self._parse_add(depth + 1)
             if self.peek() != ("SYM", ")"):
                 raise ValueError("Unclosed '(' in math expression")
             self.consume()
@@ -714,9 +748,9 @@ class _MathParser:
             return float(math.ceil(args[0]))
         if name == "round":
             if len(args) == 1:
-                return float(round(args[0]))
+                return _safe_round(float(args[0]))
             if len(args) == 2:
-                return float(round(args[0], int(args[1])))
+                return _safe_round(float(args[0]), float(args[1]))
             raise ValueError("'round' requires 1 or 2 arguments")
         if name == "min":
             if not args:
@@ -743,6 +777,8 @@ def eval_sexp_formula(
     """Safely evaluate a HOTM S-expression or math formula without Python eval()."""
     if not isinstance(expr, str) or not expr.strip():
         raise ValueError("Formula expression must be a non-empty string")
+    if len(expr) > _MAX_FORMULA_LEN:
+        raise ValueError(f"Formula expression exceeds max length {_MAX_FORMULA_LEN}")
     if isinstance(level, bool) or not isinstance(level, (int, float)) or not math.isfinite(float(level)):
         raise ValueError(f"Invalid level value: {level!r}")
     if isinstance(hotm, bool) or not isinstance(hotm, (int, float)) or not math.isfinite(float(hotm)):
@@ -750,9 +786,16 @@ def eval_sexp_formula(
     if isinstance(potm, bool) or not isinstance(potm, (int, float)) or not math.isfinite(float(potm)):
         raise ValueError(f"Invalid potm value: {potm!r}")
 
-    eff = float(level) if effective_level is None else float(effective_level)
-    if isinstance(effective_level, bool) or not math.isfinite(eff):
-        raise ValueError(f"Invalid effective_level value: {effective_level!r}")
+    if effective_level is None:
+        eff = float(level)
+    else:
+        if (
+            isinstance(effective_level, bool)
+            or not isinstance(effective_level, (int, float))
+            or not math.isfinite(float(effective_level))
+        ):
+            raise ValueError(f"Invalid effective_level value: {effective_level!r}")
+        eff = float(effective_level)
 
     env: dict[str, float] = {
         "level": float(level),
@@ -1262,8 +1305,10 @@ def format_glacite_inspect(insp: dict[str, Any], flt: str | None = None) -> str:
             continue
         if row.get("key_id") is None:
             key_str = "Free"
-        elif insp.get("ironman") or row.get("key_buy_price") is None:
+        elif insp.get("ironman"):
             key_str = f"{row['key_name']} (Ironman: {row['ironman_key_note']})"
+        elif row.get("key_buy_price") is None:
+            key_str = f"{row['key_name']} (BZ price unavailable; {row['ironman_key_note']})"
         else:
             key_str = f"{row['key_name']} ({sb_prices.fmt_coins(row['key_buy_price'])} BZ)"
         lines.append(
@@ -1321,9 +1366,9 @@ def compute_hotm_plan(
     goal_norm = str(goal or "").strip().lower()
     if goal_norm not in ("powder", "gemstone", "glacite"):
         raise ValueError(f"Unsupported HOTM goal {goal!r}; expected powder|gemstone|glacite")
-    if isinstance(top, bool) or int(top) < 0:
+    if top is None or isinstance(top, bool) or not isinstance(top, int) or top < 0:
         raise ValueError(f"top must be >= 0, got {top!r}")
-    top_n = int(top)
+    top_n = top
 
     catalog = load_mining_catalog(instance_dir)
     d = detail if isinstance(detail, dict) else {}
@@ -1345,13 +1390,11 @@ def compute_hotm_plan(
 
     perks = catalog["hotm_perks"]
     recs: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
     archetype = catalog["hotm_archetypes"][goal_norm]
     for rank, (pid, reason) in enumerate(archetype, start=1):
         perk = perks.get(pid)
         if not perk:
             continue
-        seen_ids.add(pid)
         cur_lvl = min(nodes.get(pid, 0), _safe_nonneg_int(perk.get("max_level"), 1))
         max_lvl = _safe_nonneg_int(perk.get("max_level"), 1)
         ptype, next_cost = _next_perk_powder_cost(perk, cur_lvl, hotm_tier=hotm_tier)
@@ -1500,9 +1543,9 @@ def compute_mining_gear_plan(
     """Evaluate owned mining drills, armor, drill parts, gemstone chambers/gems, and corpse keys."""
     if buy_mode not in ("instant", "order"):
         raise ValueError(f"Unsupported buy_mode: {buy_mode!r}")
-    if isinstance(top, bool) or int(top) < 0:
+    if top is None or isinstance(top, bool) or not isinstance(top, int) or top < 0:
         raise ValueError(f"top must be >= 0, got {top!r}")
-    top_n = int(top)
+    top_n = top
 
     catalog = load_mining_catalog(instance_dir)
     d = detail if isinstance(detail, dict) else {}
@@ -1634,7 +1677,7 @@ def compute_mining_gear_plan(
                 }
             )
 
-    # Gemstone & Chamber recommendations on owned armor / drill
+    # Gemstone & Chamber recommendations on owned armor and owned drill
     gem_recommendations: list[dict[str, Any]] = []
     chamber_price = None if ironman else _safe_buy_price(prices, "GEMSTONE_CHAMBER", buy_mode)
     for arm in owned_armor:
@@ -1652,17 +1695,55 @@ def compute_mining_gear_plan(
                         "note": "Unlock remaining Gemstone Chambers on Divan armor (5 chambers/piece).",
                     }
                 )
-        for gem_type, gem_item_id in (("JADE", "PERFECT_JADE_GEM"), ("AMBER", "PERFECT_AMBER_GEM"), ("TOPAZ", "PERFECT_TOPAZ_GEM")):
-            best_q = _best_gem_quality(arm["gems"], gem_type)
+            for gem_type, gem_item_id in (("JADE", "PERFECT_JADE_GEM"), ("AMBER", "PERFECT_AMBER_GEM"), ("TOPAZ", "PERFECT_TOPAZ_GEM")):
+                best_q = _best_gem_quality(arm["gems"], gem_type)
+                if best_q != "PERFECT":
+                    gprice = None if ironman else _safe_buy_price(prices, gem_item_id, buy_mode)
+                    gem_recommendations.append(
+                        {
+                            "target": arm["id"],
+                            "id": gem_item_id,
+                            "qty": 1,
+                            "coin_cost": gprice,
+                            "note": f"Upgrade {gem_type} slot from {best_q or 'EMPTY'} -> PERFECT.",
+                        }
+                    )
+        elif arm["set_id"] in ("SORROW", "YOG"):
+            best_topaz = _best_gem_quality(arm["gems"], "TOPAZ")
+            if best_topaz != "PERFECT":
+                gprice = None if ironman else _safe_buy_price(prices, "PERFECT_TOPAZ_GEM", buy_mode)
+                gem_recommendations.append(
+                    {
+                        "target": arm["id"],
+                        "id": "PERFECT_TOPAZ_GEM",
+                        "qty": 1,
+                        "coin_cost": gprice,
+                        "note": f"Upgrade TOPAZ slot from {best_topaz or 'EMPTY'} -> PERFECT.",
+                    }
+                )
+
+    if owned_drill is not None:
+        drill_gems = owned_drill.get("gems") or {}
+        drill_slots = (
+            ("JADE", "PERFECT_JADE_GEM"),
+            ("AMBER", "PERFECT_AMBER_GEM"),
+            ("MINING", "PERFECT_TOPAZ_GEM"),
+        )
+        for gem_type, gem_item_id in drill_slots:
+            best_q = _best_gem_quality(drill_gems, gem_type)
+            if gem_type == "MINING" and best_q != "PERFECT":
+                alt_q = _best_gem_quality(drill_gems, "TOPAZ")
+                if alt_q == "PERFECT":
+                    best_q = alt_q
             if best_q != "PERFECT":
                 gprice = None if ironman else _safe_buy_price(prices, gem_item_id, buy_mode)
                 gem_recommendations.append(
                     {
-                        "target": arm["id"],
+                        "target": owned_drill["id"],
                         "id": gem_item_id,
                         "qty": 1,
                         "coin_cost": gprice,
-                        "note": f"Upgrade {gem_type} slot from {best_q or 'EMPTY'} -> PERFECT.",
+                        "note": f"Upgrade {gem_type} slot on {owned_drill['name']} from {best_q or 'EMPTY'} -> PERFECT.",
                     }
                 )
 
