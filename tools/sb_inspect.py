@@ -26,6 +26,7 @@ import sb_garden  # noqa: E402
 import sb_ironman  # noqa: E402
 import sb_ledger  # noqa: E402
 import sb_mining  # noqa: E402
+import sb_opt  # noqa: E402
 import sb_pets  # noqa: E402
 import sb_prices  # noqa: E402
 import sb_rift_state  # noqa: E402
@@ -239,11 +240,65 @@ def show_gear(d: dict, flt):
             print(fmt_item_full(it))
 
 
+def _find_redundant_lower_tiers(all_accs: list[dict]) -> tuple[list[dict], dict[str, str]]:
+    """Detect lower-tier accessories in talisman_bag superseded by a higher tier in the same bag."""
+    bag_accs: dict[str, dict] = {}
+    id_to_name: dict[str, str] = {}
+    for it in all_accs:
+        if not isinstance(it, dict):
+            continue
+        iid = str(it.get("id") or "").strip()
+        if not iid:
+            continue
+        bag_accs.setdefault(iid, it)
+        if iid not in id_to_name and it.get("name"):
+            id_to_name[iid] = str(it["name"])
+
+    if not bag_accs:
+        return [], {}
+
+    _, _, _, instance_dir = _load_config()
+    neu_misc = sb_prices.load_neu_misc(
+        instance_dir, cache_dir=sb_prices.CACHE_DIR, allow_network=False
+    )
+    _, lower_than = sb_opt._build_accessory_family_graph(
+        bag_accs, neu_misc.get("talisman_upgrades") or {}
+    )
+
+    higher_candidates: dict[str, set[str]] = {}
+    for high_id in bag_accs:
+        for low_id in lower_than.get(high_id, ()):
+            if low_id in bag_accs and low_id != high_id:
+                higher_candidates.setdefault(low_id, set()).add(high_id)
+
+    redundant_list: list[dict] = []
+    redundant_by_id: dict[str, str] = {}
+    for low_id in sorted(higher_candidates):
+        high_set = higher_candidates[low_id]
+        # Prefer the maximal higher tier present in the bag (not superseded by another in high_set)
+        maximal = [
+            h for h in high_set
+            if not any(h in lower_than.get(other, ()) for other in high_set if other != h)
+        ]
+        chosen_high = sorted(maximal or high_set)[-1]
+        redundant_by_id[low_id] = chosen_high
+        redundant_list.append(
+            {
+                "id": low_id,
+                "name": id_to_name.get(low_id, low_id),
+                "higher_tier_id": chosen_high,
+                "higher_tier_name": id_to_name.get(chosen_high, chosen_high),
+            }
+        )
+    return redundant_list, redundant_by_id
+
+
 def show_accessories(d: dict, flt):
     c = d["combat"]
     all_accs = d["gear"].get("talisman_bag") or []
     id_counts = Counter(str(it.get("id") or "") for it in all_accs if it.get("id"))
     dup_ids = sorted((iid, cnt) for iid, cnt in id_counts.items() if cnt > 1)
+    redundant_list, redundant_by_id = _find_redundant_lower_tiers(all_accs)
     accs = [it for it in all_accs if match_filter(it["name"] + " " + it.get("id", ""), flt)]
     print(f"=== Accessories ({len(accs)} shown) | MP: {c['mp']} | Power: {c['selected_power']} ===")
     print(f"Unlocked Powers: {', '.join(c.get('unlocked_powers') or []) or 'None'}")
@@ -252,6 +307,12 @@ def show_accessories(d: dict, flt):
     if dup_ids:
         dup_str = ", ".join(f"{iid} x{cnt}" for iid, cnt in dup_ids)
         print(f"Warning: Duplicate accessory IDs in bag (no extra MP): {dup_str}")
+    if redundant_list:
+        red_str = ", ".join(
+            f"{entry['id']} (lower tier of {entry['higher_tier_id']})"
+            for entry in redundant_list
+        )
+        print(f"Warning: Redundant lower-tier accessories in bag (no extra MP): {red_str}")
     for it in accs:
         tags = []
         if it.get("recomb"):
@@ -264,7 +325,12 @@ def show_accessories(d: dict, flt):
         if iid and id_counts.get(iid, 0) > 1:
             tags.append("DUP")
         suffix = f" [{' '.join(tags)}]" if tags else ""
-        print(f"- {it['name']} ({iid}){suffix}")
+        lower_tag = (
+            f" [LOWER-TIER OF {redundant_by_id[iid]}]"
+            if iid and iid in redundant_by_id
+            else ""
+        )
+        print(f"- {it['name']} ({iid}){suffix}{lower_tag}")
 
 
 def show_museum(d: dict, flt):
@@ -1653,6 +1719,8 @@ def inspect_section_json(
     if section == "accessories":
         c = d.get("combat") or {}
         g = d.get("gear") or {}
+        all_accs = g.get("talisman_bag") or []
+        redundant_list, _ = _find_redundant_lower_tiers(all_accs)
         return {
             "section": "accessories",
             "mp": c.get("mp", 0),
@@ -1661,7 +1729,8 @@ def inspect_section_json(
             "tuning_slot0": c.get("tuning_slot0") or {},
             "tuning_spent": c.get("tuning_spent", 0),
             "tuning_max": c.get("tuning_max", 0),
-            "accessories": [it for it in (g.get("talisman_bag") or []) if _item_match(it)],
+            "accessories": [it for it in all_accs if _item_match(it)],
+            "redundant_lower_tiers": redundant_list,
         }
     if section == "museum":
         m = d.get("museum") or {}

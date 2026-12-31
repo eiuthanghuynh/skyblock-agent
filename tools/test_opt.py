@@ -4447,6 +4447,110 @@ class TestOptFormatExport(unittest.TestCase):
                 self.assertIn(f"OK:{cmd}", buf_md.getvalue())
                 self.assertGreaterEqual(m_comp.call_count, 2)
 
+    def test_builtin_accessory_upgrades_and_tier_heuristic_empty_neu_misc(self):
+        items = {
+            "PESTHUNTER_BADGE": {"id": "PESTHUNTER_BADGE", "name": "Pesthunter Badge", "category": "ACCESSORY", "tier": "COMMON"},
+            "PESTHUNTER_RING": {"id": "PESTHUNTER_RING", "name": "Pesthunter Ring", "category": "ACCESSORY", "tier": "UNCOMMON"},
+            "TALISMAN_OF_SPACE": {"id": "TALISMAN_OF_SPACE", "name": "Talisman of Space", "category": "ACCESSORY", "tier": "COMMON"},
+            "RING_OF_SPACE": {"id": "RING_OF_SPACE", "name": "Ring of Space", "category": "ACCESSORY", "tier": "UNCOMMON"},
+            "ARTIFACT_OF_SPACE": {"id": "ARTIFACT_OF_SPACE", "name": "Artifact of Space", "category": "ACCESSORY", "tier": "RARE"},
+            "BINGO_TALISMAN": {"id": "BINGO_TALISMAN", "name": "Bingo Talisman", "category": "ACCESSORY", "tier": "COMMON"},
+            "BINGO_RING": {"id": "BINGO_RING", "name": "Bingo Ring", "category": "ACCESSORY", "tier": "UNCOMMON"},
+            "BINGO_ARTIFACT": {"id": "BINGO_ARTIFACT", "name": "Bingo Artifact", "category": "ACCESSORY", "tier": "RARE"},
+            "BINGO_RELIC": {"id": "BINGO_RELIC", "name": "Bingo Relic", "category": "ACCESSORY", "tier": "EPIC"},
+            "BINGO_HEIRLOOM": {"id": "BINGO_HEIRLOOM", "name": "Bingo Heirloom", "category": "ACCESSORY", "tier": "LEGENDARY"},
+            "MASTER_SKULL_TIER_1": {"id": "MASTER_SKULL_TIER_1", "name": "Master Skull Tier 1", "category": "ACCESSORY", "tier": "COMMON"},
+            "MASTER_SKULL_TIER_4": {"id": "MASTER_SKULL_TIER_4", "name": "Master Skull Tier 4", "category": "ACCESSORY", "tier": "EPIC"},
+            "MASTER_SKULL_TIER_5": {"id": "MASTER_SKULL_TIER_5", "name": "Master Skull Tier 5", "category": "ACCESSORY", "tier": "LEGENDARY"},
+            "CUSTOM_FOO_TALISMAN": {"id": "CUSTOM_FOO_TALISMAN", "name": "Custom Foo Talisman", "category": "ACCESSORY", "tier": "COMMON"},
+            "CUSTOM_FOO_RING": {"id": "CUSTOM_FOO_RING", "name": "Custom Foo Ring", "category": "ACCESSORY", "tier": "UNCOMMON"},
+            "CUSTOM_FOO_ARTIFACT": {"id": "CUSTOM_FOO_ARTIFACT", "name": "Custom Foo Artifact", "category": "ACCESSORY", "tier": "RARE"},
+            "TALISMAN_OF_BAR": {"id": "TALISMAN_OF_BAR", "name": "Talisman of Bar", "category": "ACCESSORY", "tier": "COMMON"},
+            "RING_OF_BAR": {"id": "RING_OF_BAR", "name": "Ring of Bar", "category": "ACCESSORY", "tier": "UNCOMMON"},
+            "OTHER_RING": {"id": "OTHER_RING", "name": "Other Ring", "category": "ACCESSORY", "tier": "UNCOMMON"},
+        }
+        prices = sb_prices.MarketPrices(
+            ah_lbin={k: 10_000.0 for k in items}
+        )
+        detail = {
+            "gear": {
+                "talisman_bag": [
+                    {"id": "PESTHUNTER_RING", "recomb": 0},
+                    {"id": "ARTIFACT_OF_SPACE", "recomb": 0},
+                    {"id": "BINGO_HEIRLOOM", "recomb": 0},
+                    {"id": "MASTER_SKULL_TIER_5", "recomb": 0},
+                    {"id": "CUSTOM_FOO_ARTIFACT", "recomb": 0},
+                    {"id": "RING_OF_BAR", "recomb": 0},
+                ],
+                "inventory": [],
+                "ender_chest": [],
+                "personal_vault": [],
+                "backpacks": {},
+            }
+        }
+        # Normal mode with empty neu_misc
+        res_norm = sb_opt.compute_missing_mp(detail, items, {}, prices)
+        self.assertEqual([c["id"] for c in res_norm["buyable"]], ["OTHER_RING"])
+
+        # Ironman mode with empty neu_misc
+        res_im = sb_opt.compute_missing_mp(detail, items, {}, prices, ironman=True)
+        im_ids = {c["id"] for c in res_im["craftable"]} | {c["id"] for c in res_im["non_craftable"]}
+        self.assertEqual(im_ids, {"OTHER_RING"})
+
+    def test_museum_stored_accessories_excluded_and_surfaced_normal_and_ironman(self):
+        items = {
+            "PESTHUNTER_BADGE": {"id": "PESTHUNTER_BADGE", "name": "Pesthunter Badge", "category": "ACCESSORY", "tier": "COMMON"},
+            "PESTHUNTER_RING": {"id": "PESTHUNTER_RING", "name": "Pesthunter Ring", "category": "ACCESSORY", "tier": "UNCOMMON"},
+            "ZOMBIE_TALISMAN": {"id": "ZOMBIE_TALISMAN", "name": "Zombie Talisman", "category": "ACCESSORY", "tier": "COMMON"},
+            "BORROWED_RING": {"id": "BORROWED_RING", "name": "Borrowed Ring", "category": "ACCESSORY", "tier": "UNCOMMON"},
+        }
+        prices = sb_prices.MarketPrices(ah_lbin={k: 10_000.0 for k in items})
+        detail = {
+            "gear": {"talisman_bag": [], "inventory": [], "ender_chest": [], "personal_vault": [], "backpacks": {}},
+            "museum": {
+                "enabled": True,
+                "items": {
+                    "PESTHUNTER_RING": {"names": ["Pesthunter Ring"], "borrowing": False},
+                    "BORROWED_RING": {"names": ["Borrowed Ring"], "borrowing": True},
+                },
+            },
+        }
+        res = sb_opt.compute_missing_mp(detail, items, {}, prices)
+        buyable_ids = {c["id"] for c in res["buyable"]}
+        self.assertNotIn("PESTHUNTER_RING", buyable_ids)
+        self.assertNotIn("PESTHUNTER_BADGE", buyable_ids)
+        self.assertIn("ZOMBIE_TALISMAN", buyable_ids)
+        self.assertIn("BORROWED_RING", buyable_ids)
+
+        self.assertEqual(
+            res["museum_stored"],
+            [{
+                "id": "PESTHUNTER_RING",
+                "name": "Pesthunter Ring",
+                "delta_mp": 5,
+                "tier": "UNCOMMON",
+                "note": "In Museum — withdraw free for MP",
+            }],
+        )
+        rendered = sb_opt.format_missing_mp(res)
+        self.assertIn("Accessories Stored in Museum (withdraw free for MP):", rendered)
+        self.assertIn("PESTHUNTER_RING", rendered)
+
+        # Ironman mode also excludes museum-stored + lower tiers and populates museum_stored
+        res_im = sb_opt.compute_missing_mp(detail, items, {}, prices, ironman=True)
+        im_ids = {c["id"] for c in res_im["craftable"]} | {c["id"] for c in res_im["non_craftable"]}
+        self.assertNotIn("PESTHUNTER_RING", im_ids)
+        self.assertNotIn("PESTHUNTER_BADGE", im_ids)
+        self.assertEqual(len(res_im["museum_stored"]), 1)
+        self.assertEqual(res_im["museum_stored"][0]["id"], "PESTHUNTER_RING")
+        self.assertIn("Accessories Stored in Museum (withdraw free for MP):", sb_opt.format_missing_mp(res_im))
+
+        # Disabled museum does not suppress items
+        detail_off = {**detail, "museum": {"enabled": False, "items": detail["museum"]["items"]}}
+        res_off = sb_opt.compute_missing_mp(detail_off, items, {}, prices)
+        self.assertEqual(res_off["museum_stored"], [])
+        self.assertIn("PESTHUNTER_RING", {c["id"] for c in res_off["buyable"]})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

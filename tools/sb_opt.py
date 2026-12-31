@@ -120,6 +120,72 @@ def _iter_gear_items(
                 yield item, _format_chest_loc(item.get("pos"))
 
 
+def _linear_upgrade_chain(ids: tuple[str, ...] | list[str]) -> dict[str, list[str]]:
+    return {ids[i]: list(ids[i + 1 :]) for i in range(len(ids) - 1)}
+
+
+def _build_builtin_accessory_upgrades() -> dict[str, list[str]]:
+    """Curated fallback upgrade chains for NPC, quest, and unlinked accessory families."""
+    chains: tuple[tuple[str, ...], ...] = (
+        ("PESTHUNTER_BADGE", "PESTHUNTER_RING", "PESTHUNTER_ARTIFACT", "PESTHUNTER_RELIC"),
+        ("TALISMAN_OF_SPACE", "RING_OF_SPACE", "ARTIFACT_OF_SPACE"),
+        ("BINGO_TALISMAN", "BINGO_RING", "BINGO_ARTIFACT", "BINGO_RELIC", "BINGO_HEIRLOOM"),
+        tuple(f"MASTER_SKULL_TIER_{i}" for i in range(1, 11)),
+        tuple(f"CAMPFIRE_TALISMAN_{i}" for i in range(1, 30)),
+        tuple(f"SOUL_CAMPFIRE_TALISMAN_{i}" for i in range(1, 30)),
+        tuple(f"WEDDING_RING_{i}" for i in range(0, 10)),
+        ("RING_OF_BROKEN_LOVE", "RING_OF_ETERNAL_LOVE"),
+        ("CROPIE_TALISMAN", "SQUASH_RING", "FERMENTO_ARTIFACT", "HELIANTHUS_RELIC"),
+        ("ODGERS_BRONZE_TOOTH", "ODGERS_SILVER_TOOTH", "ODGERS_GOLD_TOOTH", "ODGERS_DIAMOND_TOOTH"),
+        (
+            "RAGGEDY_SHARK_TOOTH_NECKLACE",
+            "DULL_SHARK_TOOTH_NECKLACE",
+            "HONED_SHARK_TOOTH_NECKLACE",
+            "SHARP_SHARK_TOOTH_NECKLACE",
+            "RAZOR_SHARP_SHARK_TOOTH_NECKLACE",
+        ),
+        ("CANDY_TALISMAN", "CANDY_RING", "CANDY_ARTIFACT", "CANDY_RELIC"),
+        (
+            "BEASTMASTER_CREST_COMMON",
+            "BEASTMASTER_CREST_UNCOMMON",
+            "BEASTMASTER_CREST_RARE",
+            "BEASTMASTER_CREST_EPIC",
+            "BEASTMASTER_CREST_LEGENDARY",
+        ),
+        ("BURNING_KUUDRA_CORE", "FIERY_KUUDRA_CORE", "INFERNAL_KUUDRA_CORE"),
+        ("KUUDRAS_KIDNEY", "KUUDRAS_LUNG", "KUUDRAS_HEART"),
+        ("KUUDRA_FOLLOWER_ARTIFACT", "KUUDRA_FOLLOWER_RELIC"),
+        tuple(f"CRUX_TALISMAN_{i}" for i in range(1, 8)),
+        (
+            "FISH_AFFINITY_TALISMAN",
+            "FISH_AFFINITY_RING",
+            "FISH_AFFINITY_ARTIFACT",
+            "FISH_AFFINITY_RELIC",
+            "FISH_AFFINITY_HEIRLOOM",
+        ),
+        ("WOLF_TALISMAN", "WOLF_RING", "WOLF_ARTIFACT"),
+        ("BLOOD_DONOR_TALISMAN", "BLOOD_DONOR_RING", "BLOOD_DONOR_ARTIFACT"),
+        ("IQ_POINT", "TWO_IQ_POINT"),
+    )
+    out: dict[str, list[str]] = {}
+    for chain in chains:
+        out.update(_linear_upgrade_chain(chain))
+    return out
+
+
+BUILTIN_ACCESSORY_UPGRADES: dict[str, list[str]] = _build_builtin_accessory_upgrades()
+
+_ACC_TIER_SUFFIX_RE = re.compile(r"^([A-Z0-9_]+)_(TALISMAN|RING|ARTIFACT|RELIC|HEIRLOOM)$")
+_ACC_TIER_PREFIX_RE = re.compile(r"^(TALISMAN|RING|ARTIFACT|RELIC|HEIRLOOM)_OF_([A-Z0-9_]+)$")
+_ACC_TIER_LADDER: dict[str, int] = {
+    "TALISMAN": 0,
+    "RING": 1,
+    "ARTIFACT": 2,
+    "RELIC": 3,
+    "HEIRLOOM": 4,
+}
+
+
 def _build_accessory_family_graph(
     accessories: dict[str, dict],
     talisman_upgrades: dict,
@@ -151,13 +217,18 @@ def _build_accessory_family_graph(
         find(acc_id)
 
     upgrades_to: dict[str, set[str]] = {}
-    for low_id, highs in (talisman_upgrades or {}).items():
-        low_str = str(low_id)
-        find(low_str)
-        for high_id in highs or []:
-            high_str = str(high_id)
-            upgrades_to.setdefault(low_str, set()).add(high_str)
-            union(low_str, high_str)
+
+    def _add_upgrade_map(mapping: dict | None) -> None:
+        for low_id, highs in (mapping or {}).items():
+            low_str = str(low_id)
+            find(low_str)
+            for high_id in highs or []:
+                high_str = str(high_id)
+                upgrades_to.setdefault(low_str, set()).add(high_str)
+                union(low_str, high_str)
+
+    _add_upgrade_map(BUILTIN_ACCESSORY_UPGRADES)
+    _add_upgrade_map(talisman_upgrades)
 
     # Infer newer upgrade chains directly from crafting recipes (e.g. Fish Affinity Ring -> Artifact -> Relic)
     if isinstance(crafting_map, dict):
@@ -168,6 +239,38 @@ def _build_accessory_family_graph(
                 if ing_id in accessories and ing_id != high_id:
                     upgrades_to.setdefault(ing_id, set()).add(high_id)
                     union(ing_id, high_id)
+
+    # Conservative safe-prefix/suffix tier heuristic only for accessories not already linked
+    explicit_linked: set[str] = set(upgrades_to.keys())
+    for highs in upgrades_to.values():
+        explicit_linked.update(highs)
+
+    stem_groups: dict[tuple[str, str], list[tuple[int, str]]] = {}
+    for acc_id in sorted(accessories):
+        if acc_id in explicit_linked:
+            continue
+        m_suf = _ACC_TIER_SUFFIX_RE.match(acc_id)
+        if m_suf:
+            stem_groups.setdefault(("suf", m_suf.group(1)), []).append(
+                (_ACC_TIER_LADDER[m_suf.group(2)], acc_id)
+            )
+            continue
+        m_pre = _ACC_TIER_PREFIX_RE.match(acc_id)
+        if m_pre:
+            stem_groups.setdefault(("pre", m_pre.group(2)), []).append(
+                (_ACC_TIER_LADDER[m_pre.group(1)], acc_id)
+            )
+
+    for entries in stem_groups.values():
+        if len(entries) < 2:
+            continue
+        entries.sort()
+        for idx in range(len(entries) - 1):
+            rank_low, low_id = entries[idx]
+            rank_high, high_id = entries[idx + 1]
+            if rank_low < rank_high:
+                upgrades_to.setdefault(low_id, set()).add(high_id)
+                union(low_id, high_id)
 
     # Transitive closure: lower_than[high] = all strict predecessors of high
     lower_than: dict[str, set[str]] = {}
@@ -531,6 +634,69 @@ def _solve_marginal_craft_cost(
     return (total, None)
 
 
+def _extract_museum_stored_accessories(
+    detail: dict,
+    accessories: dict[str, dict],
+    ignored: set[str],
+    owned_ids: set[str],
+    excluded_lower: set[str],
+    family_of: dict[str, str],
+    family_best: dict[str, tuple[int, str]],
+    lower_than: dict[str, set[str]],
+    abiphone_contacts: int,
+) -> tuple[list[dict], set[str]]:
+    """Find accessories stored in Museum (not borrowing) and exclude their lower tiers."""
+    museum_info = detail.get("museum") if isinstance(detail, dict) else {}
+    if not (
+        isinstance(museum_info, dict)
+        and museum_info.get("enabled") is True
+        and isinstance(museum_info.get("items"), dict)
+    ):
+        return [], set()
+
+    museum_ids: set[str] = set()
+    for raw_id, entry in museum_info["items"].items():
+        m_id = str(raw_id or "").strip()
+        if (
+            not m_id
+            or not isinstance(entry, dict)
+            or entry.get("borrowing")
+            or m_id in ignored
+            or m_id in owned_ids
+            or m_id not in accessories
+        ):
+            continue
+        museum_ids.add(m_id)
+        excluded_lower.update(lower_than.get(m_id, ()))
+
+    museum_stored: list[dict] = []
+    for m_id in sorted(museum_ids):
+        if m_id in excluded_lower:
+            continue
+        item = accessories[m_id]
+        fam = family_of.get(m_id, m_id)
+        owned_mp, _ = family_best.get(fam, (0, None))
+        tier = str(item.get("tier") or "COMMON").upper()
+        target_mp = accessory_mp(
+            m_id, tier, recomb=0, abiphone_contacts=abiphone_contacts
+        )
+        delta_mp = target_mp - owned_mp
+        if target_mp <= 0 or delta_mp <= 0:
+            continue
+        museum_stored.append(
+            {
+                "id": m_id,
+                "name": str(item.get("name") or m_id),
+                "delta_mp": delta_mp,
+                "tier": tier,
+                "note": "In Museum — withdraw free for MP",
+            }
+        )
+
+    museum_stored.sort(key=lambda c: (-c["delta_mp"], c["id"]))
+    return museum_stored, museum_ids
+
+
 def compute_missing_mp(
     detail: dict,
     items_by_id: dict[str, dict],
@@ -591,6 +757,18 @@ def compute_missing_mp(
             if mp > prev_mp:
                 family_best[fam] = (mp, item_id)
 
+    museum_stored, museum_ids = _extract_museum_stored_accessories(
+        detail,
+        accessories,
+        ignored,
+        owned_ids,
+        excluded_lower,
+        family_of,
+        family_best,
+        lower_than,
+        abiphone_contacts,
+    )
+
     buyable_all: list[dict] = []
     locked_all: list[dict] = []
     unavailable_all: list[dict] = []
@@ -603,6 +781,8 @@ def compute_missing_mp(
             accessories=accessories,
             ignored=ignored,
             owned_ids=owned_ids,
+            museum_ids=museum_ids,
+            museum_stored=museum_stored,
             excluded_lower=excluded_lower,
             family_of=family_of,
             family_best=family_best,
@@ -617,7 +797,12 @@ def compute_missing_mp(
         )
 
     for item_id, item in accessories.items():
-        if item_id in ignored or item_id in owned_ids or item_id in excluded_lower:
+        if (
+            item_id in ignored
+            or item_id in owned_ids
+            or item_id in museum_ids
+            or item_id in excluded_lower
+        ):
             continue
         fam = family_of.get(item_id, item_id)
         owned_mp, upgrade_from = family_best.get(fam, (0, None))
@@ -784,6 +969,7 @@ def compute_missing_mp(
         "include_soulbound": include_soulbound,
         "include_locked": include_locked,
         "include_unavailable": include_unavailable,
+        "museum_stored": museum_stored,
         "total_buyable_count": len(buyable),
         "total_buyable_cost": sum(c["cost"] for c in buyable),
         "total_buyable_mp": sum(c["delta_mp"] for c in buyable),
@@ -798,6 +984,8 @@ def _compute_missing_mp_ironman(
     accessories: dict[str, dict],
     ignored: set[str],
     owned_ids: set[str],
+    museum_ids: set[str] | None = None,
+    museum_stored: list[dict] | None = None,
     excluded_lower: set[str],
     family_of: dict[str, str],
     family_best: dict[str, tuple[int, str]],
@@ -817,9 +1005,15 @@ def _compute_missing_mp_ironman(
     craftable_all: list[dict] = []
     non_craftable_all: list[dict] = []
     locked_all: list[dict] = []
+    skip_museum = museum_ids or set()
 
     for item_id, item in accessories.items():
-        if item_id in ignored or item_id in owned_ids or item_id in excluded_lower:
+        if (
+            item_id in ignored
+            or item_id in owned_ids
+            or item_id in skip_museum
+            or item_id in excluded_lower
+        ):
             continue
         fam = family_of.get(item_id, item_id)
         owned_mp, upgrade_from = family_best.get(fam, (0, None))
@@ -951,6 +1145,7 @@ def _compute_missing_mp_ironman(
         "include_soulbound": True,
         "include_locked": include_locked,
         "include_unavailable": True,
+        "museum_stored": list(museum_stored or []),
         "total_buyable_count": 0,
         "total_buyable_cost": 0.0,
         "total_buyable_mp": sum(c["delta_mp"] for c in craftable),
@@ -1050,7 +1245,20 @@ def _format_missing_mp_ironman(result: dict, top: int = 15) -> str:
         lines.append(
             f"({result['locked_omitted_count']} requirement-locked accessories hidden; pass --include-locked to show)"
         )
+    _append_museum_stored_lines(lines, result)
     return "\n".join(lines)
+
+
+def _append_museum_stored_lines(lines: list[str], result: dict) -> None:
+    museum_stored = result.get("museum_stored") or []
+    if not museum_stored:
+        return
+    lines.append("")
+    lines.append("Accessories Stored in Museum (withdraw free for MP):")
+    for cand in museum_stored:
+        lines.append(
+            f"  {cand['name']} ({cand['id']}) +{cand['delta_mp']} MP [{cand['tier']}] — {cand['note']}"
+        )
 
 
 def format_missing_mp(result: dict, top: int = 15) -> str:
@@ -1147,6 +1355,7 @@ def format_missing_mp(result: dict, top: int = 15) -> str:
         lines.append(
             f"({result['soulbound_omitted_count']} soulbound accessories hidden; pass --include-soulbound to show)"
         )
+    _append_museum_stored_lines(lines, result)
     return "\n".join(lines)
 
 

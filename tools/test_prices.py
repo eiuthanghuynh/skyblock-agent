@@ -945,6 +945,45 @@ class TestLiveAhAndCatalog(unittest.TestCase):
         self.assertEqual(forge_by_id["GOLDEN_PLATE"]["hotm_req"], 3)
         self.assertEqual(forge_by_id["BASE_CAMP_TRAVEL_SCROLL"]["hotm_req"], 7)
 
+    def test_load_neu_misc_multi_repo_order_and_offline_guard(self):
+        def boom_fetcher(_url: str):
+            raise AssertionError("network fetcher must not be called when local repo exists")
+
+        # 3rd priority: skyblocker item-repo
+        sb_path = self.instance_dir / "config" / "skyblocker" / "item-repo" / "constants" / "misc.json"
+        sb_path.parent.mkdir(parents=True, exist_ok=True)
+        sb_path.write_text(json.dumps({"talisman_upgrades": {"SRC": ["skyblocker"]}}), encoding="utf-8")
+        self.assertEqual(
+            sb_prices.load_neu_misc(self.instance_dir, cache_dir=self.cache_dir, fetcher=boom_fetcher)["talisman_upgrades"],
+            {"SRC": ["skyblocker"]},
+        )
+
+        # 2nd priority: meowdding-repo-cache overrides skyblocker
+        meow_path = self.instance_dir / "meowdding-repo-cache" / "neu" / "misc.json"
+        meow_path.parent.mkdir(parents=True, exist_ok=True)
+        meow_path.write_text(json.dumps({"talisman_upgrades": {"SRC": ["meowdding"]}}), encoding="utf-8")
+        self.assertEqual(
+            sb_prices.load_neu_misc(self.instance_dir, cache_dir=self.cache_dir, fetcher=boom_fetcher)["talisman_upgrades"],
+            {"SRC": ["meowdding"]},
+        )
+
+        # 1st priority: skyhanni neurepo overrides both
+        sh_path = self.instance_dir / "skyhanni" / "neurepo" / "constants" / "misc.json"
+        sh_path.parent.mkdir(parents=True, exist_ok=True)
+        sh_path.write_text(json.dumps({"talisman_upgrades": {"SRC": ["skyhanni"]}}), encoding="utf-8")
+        self.assertEqual(
+            sb_prices.load_neu_misc(self.instance_dir, cache_dir=self.cache_dir, fetcher=boom_fetcher)["talisman_upgrades"],
+            {"SRC": ["skyhanni"]},
+        )
+
+        # Strict offline mode with no local or cache file never calls urlopen
+        empty_cache = self.root / "no_cache"
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("offline!")):
+            self.assertEqual(
+                sb_prices.load_neu_misc(None, cache_dir=empty_cache, allow_network=False),
+                {},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -847,15 +847,29 @@ def load_neu_misc(
     cache_dir: Path = CACHE_DIR,
     refresh: bool = False,
     fetcher=None,
+    allow_network: bool = True,
 ) -> dict:
     """Load NEU constants/misc.json read-only from instance_dir or GitHub fallback."""
-    local_path = (
-        Path(instance_dir) / "skyhanni" / "neurepo" / "constants" / "misc.json"
-        if instance_dir is not None
-        else None
-    )
+    if instance_dir is not None:
+        inst = Path(instance_dir)
+        for rel in (
+            Path("skyhanni") / "neurepo" / "constants" / "misc.json",
+            Path("meowdding-repo-cache") / "neu" / "misc.json",
+            Path("config") / "skyblocker" / "item-repo" / "constants" / "misc.json",
+        ):
+            local_path = inst / rel
+            if local_path.exists():
+                local_data = _read_json_safe(local_path)
+                if isinstance(local_data, dict):
+                    return local_data
+
+    cache_path = Path(cache_dir) / "neu_misc.json"
+    if not allow_network and fetcher is None:
+        cached = _read_json_safe(cache_path)
+        return cached if isinstance(cached, dict) else {}
+
     return _load_local_or_remote_json(
-        local_path, Path(cache_dir) / "neu_misc.json", NEU_MISC_URL, refresh, fetcher
+        None, cache_path, NEU_MISC_URL, refresh, fetcher
     )
 
 

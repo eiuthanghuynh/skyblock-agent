@@ -3135,10 +3135,58 @@ class TestCrossPlatformWatcherAndInspectJson(unittest.TestCase):
         self.assertEqual(before_files, after_files)
         self.assertIsNone(mc_local.resolve_modpack_repo_file(inst, "C:foo"))
 
+    def test_accessories_redundant_lower_tier_warning_offline(self):
+        import sb_prices
+
+        detail = {
+            "combat": {
+                "mp": 100,
+                "selected_power": "silky",
+                "unlocked_powers": ["silky"],
+                "tuning_slot0": {"strength": 10},
+                "tuning_spent": 10,
+                "tuning_max": 20,
+            },
+            "gear": {
+                "talisman_bag": [
+                    {"id": "PESTHUNTER_BADGE", "name": "Pesthunter Badge", "recomb": 0},
+                    {"id": "PESTHUNTER_RING", "name": "Pesthunter Ring", "recomb": 0},
+                    {"id": "ZOMBIE_TALISMAN", "name": "Zombie Talisman", "recomb": 0},
+                    {"id": "ZOMBIE_TALISMAN", "name": "Zombie Talisman", "recomb": 0},
+                ]
+            },
+        }
+        empty_cfg = self.tmp_path / "missing_cfg.json"
+        empty_cache = self.tmp_path / "empty_cache"
+        with (
+            mock.patch.object(sb_inspect, "CONFIG_PATH", empty_cfg),
+            mock.patch.object(sb_prices, "CACHE_DIR", empty_cache),
+            mock.patch("urllib.request.urlopen", side_effect=AssertionError("must stay offline")),
+        ):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                sb_inspect.show_accessories(detail, None)
+            out = buf.getvalue()
+            self.assertIn("Warning: Duplicate accessory IDs in bag (no extra MP): ZOMBIE_TALISMAN x2", out)
+            self.assertIn("[DUP]", out)
+            self.assertIn("[LOWER-TIER OF PESTHUNTER_RING]", out)
+            dup_pos = out.index("Warning: Duplicate accessory IDs")
+            red_pos = out.index("Warning: Redundant lower-tier")
+            self.assertLess(dup_pos, red_pos)
+
+            payload = sb_inspect.inspect_section_json("accessories", detail)
+            self.assertEqual(
+                payload["redundant_lower_tiers"],
+                [
+                    {
+                        "id": "PESTHUNTER_BADGE",
+                        "name": "Pesthunter Badge",
+                        "higher_tier_id": "PESTHUNTER_RING",
+                        "higher_tier_name": "Pesthunter Ring",
+                    }
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
-
-
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
