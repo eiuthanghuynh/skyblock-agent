@@ -3971,7 +3971,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     parser = argparse.ArgumentParser(
-        description="Hypixel SkyBlock optimizers (missing-mp, donatable-museum, cheapest-minions, forge-profit, rift-checklist, cheapest-attributes, shard-plan, bits-roi, bestiary-plan, cheapest-pets, essence-shop, cheapest-sbxp)."
+        description=(
+            "Hypixel SkyBlock optimizers (missing-mp, donatable-museum, cheapest-minions, forge-profit, "
+            "rift-checklist, cheapest-attributes, shard-plan, bits-roi, bestiary-plan, cheapest-pets, "
+            "essence-shop, cheapest-sbxp, garden-roi, greenhouse-plan, hotm-plan, mining-gear, "
+            "hotf-plan, trophy-fishing, dungeon-plan, slayer-plan)."
+        )
     )
     parser.add_argument(
         "--refresh",
@@ -5332,6 +5337,15 @@ def main(argv: list[str] | None = None) -> int:
             bestiary_catalog,
             top=0,
         )
+        glacite_res = sb_mining.build_glacite_inspect(
+            detail,
+            instance_dir=instance_dir,
+            prices=None if is_ironman else prices,
+            ironman=is_ironman,
+            buy_mode=args.buy_mode,
+        )
+        garden_res = sb_garden.build_garden_inspect(detail, instance_dir=instance_dir)
+        fishing_res = sb_fishing.build_fishing_inspect(detail, instance_dir=instance_dir)
 
         try:
             res = sb_sbxp.compute_cheapest_sbxp(
@@ -5343,6 +5357,13 @@ def main(argv: list[str] | None = None) -> int:
                 pets_res=pets_res,
                 essence_res=essence_res,
                 bestiary_res=bestiary_res,
+                glacite_res=glacite_res,
+                garden_res=garden_res,
+                fishing_res=fishing_res,
+                prices=prices,
+                buy_mode=args.buy_mode,
+                island_chests=island_chests,
+                instance_dir=instance_dir,
                 budget=args.budget,
                 top=args.top,
                 ironman=is_ironman,

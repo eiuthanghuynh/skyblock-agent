@@ -4390,6 +4390,63 @@ class TestOptFormatExport(unittest.TestCase):
             ["rift-mark", "--mode", "ironman", "--", "done", "-115:69:61"],
         )
 
+    def test_v050_all_8_subcommands_cli_smoke_json_md_ironman(self):
+        import sb_combat
+        import sb_fishing
+        import sb_foraging
+        import sb_garden
+        import sb_mining
+
+        all_8 = (
+            "garden-roi",
+            "greenhouse-plan",
+            "hotm-plan",
+            "mining-gear",
+            "hotf-plan",
+            "trophy-fishing",
+            "dungeon-plan",
+            "slayer-plan",
+        )
+        parser_desc = sb_opt._build_parser().description or ""
+        for cmd in all_8:
+            self.assertIn(cmd, parser_desc)
+
+        fake_detail = {"meta": {"mode": "Normal", "profile_name": "Banana"}}
+        fake_cfg = {"profile_name": "Banana"}
+        fake_prices = sb_prices.MarketPrices()
+
+        specs = [
+            ("garden-roi", sb_garden, "compute_garden_roi", "format_garden_roi", {"command": "garden-roi", "ok": True}),
+            ("greenhouse-plan", sb_garden, "compute_greenhouse_plan", "format_greenhouse_plan", {"command": "greenhouse-plan", "ok": True}),
+            ("hotm-plan", sb_mining, "compute_hotm_plan", "format_hotm_plan", {"command": "hotm-plan", "ok": True}),
+            ("mining-gear", sb_mining, "compute_mining_gear_plan", "format_mining_gear_plan", {"command": "mining-gear", "ok": True}),
+            ("hotf-plan", sb_foraging, "compute_hotf_plan", "format_hotf_plan", {"command": "hotf-plan", "ok": True}),
+            ("trophy-fishing", sb_fishing, "compute_trophy_fishing_plan", "format_trophy_fishing_plan", {"command": "trophy-fishing", "ok": True}),
+            ("dungeon-plan", sb_combat, "compute_dungeon_plan", "format_dungeon_plan", {"command": "dungeon-plan", "ok": True}),
+            ("slayer-plan", sb_combat, "compute_slayer_plan", "format_slayer_plan", {"command": "slayer-plan", "ok": True}),
+        ]
+
+        for cmd, mod, comp_name, fmt_name, payload in specs:
+            with (
+                mock.patch.object(sb_opt, "_load_runtime_context", return_value=(fake_detail, fake_cfg, fake_prices, [], None)),
+                mock.patch.object(sb_opt.mc_local, "read_skyblockapi_election", return_value=None),
+                mock.patch.object(mod, comp_name, return_value=dict(payload)) as m_comp,
+                mock.patch.object(mod, fmt_name, return_value=f"OK:{cmd}"),
+            ):
+                buf_json = io.StringIO()
+                with contextlib.redirect_stdout(buf_json):
+                    rc_json = sb_opt.main([cmd, "--format", "json"])
+                self.assertEqual(rc_json, 0, cmd)
+                self.assertEqual(json.loads(buf_json.getvalue())["command"], cmd)
+
+                buf_md = io.StringIO()
+                with contextlib.redirect_stdout(buf_md):
+                    rc_md = sb_opt.main(["--format", "md", cmd, "--mode", "ironman"])
+                self.assertEqual(rc_md, 0, cmd)
+                self.assertIn(f"# Skyblock Optimizer: `{cmd}`", buf_md.getvalue())
+                self.assertIn(f"OK:{cmd}", buf_md.getvalue())
+                self.assertGreaterEqual(m_comp.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

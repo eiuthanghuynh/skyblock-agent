@@ -19,7 +19,7 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
    - If it exits with HTTP 401/403 (expired 72h Development Key), ask the user to generate a fresh key at `https://developer.hypixel.net/dashboard` and run `python tools/sb_sync.py --set-key <KEY>` in their terminal. For offline daily/mod checks without overwriting `state.md`, use `python tools/sb_sync.py --local-only`.
 3. For deep inspection, run ONLY the section needed (pass `--format json` for structured output):
    ```bash
-   python tools/sb_inspect.py <skills|dungeons|slayers|hotm|hotf|gear|accessories|attributes|bestiary|essence|fairy-souls|museum|chests|garden|rift|crimson|minions|collections|pets|dailies|history|local|island-chests|briefing> [--filter <kw>] [--days N] [--exclude-topic <topics>] [--no-tip] [--owned-only] [--all] [--format text|json]
+   python tools/sb_inspect.py <skills|dungeons|slayers|hotm|hotf|glacite|foraging|safari|fishing|gear|accessories|attributes|bestiary|essence|fairy-souls|museum|chests|garden|rift|crimson|minions|collections|pets|dailies|history|local|island-chests|briefing> [--filter <kw>] [--days N] [--exclude-topic <topics>] [--no-tip] [--owned-only] [--all] [--format text|json]
    ```
    - **Quick Offline-Live Session Check-In:** `python tools/sb_inspect.py briefing [--exclude-topic <topic>] [--no-tip]` backfills logs and prints today's ET/UTC/24h dailies + reset countdowns, local Election Mayor/Minister, Cookie/GodPot timers, offline Forge slots, Croesus `<72h` (separate Dungeon & Kuudra queues), MarketGuard pending orders/profit, and 1 off-topic tip (omitted with `--no-tip`).
    - **Offline-live sections** (`briefing`, `dailies`, `history`, `local`, `island-chests`, `attributes`, `fairy-souls`) read `data/ledger.db` and Minecraft mod JSONs directly without requiring `profile_detail.json` or an API key (`attributes [--filter <kw>] [--owned-only]` inspects live Hunting Box `syphoned` levels and `owned` shard counts from read-only `SkyBlockAPI`; `fairy-souls [--filter <island>]` shows per-island counts, SkyHanni Fast Fairy Souls status, mod auto-pathfind commands, and the 18 non-coordinate souls). Pass `--all` on `chests`, `bestiary`, or `essence` to inspect untruncated rows.
@@ -29,7 +29,7 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
 ## Data Precedence Rules
 1. **Official Hypixel API v2** (`profile/state.md` + `tools/.cache/profile_detail.json`) is authoritative for core profile stats, Bank/Purse, Skills, Gear NBT, Museum, Forge, and Collections.
 2. **Local SQLite Ledger** (`data/ledger.db` via `sb_inspect.py dailies|history`) is authoritative for daily event counts (ET midnight reset for HOTM Commissions & Fetchur, 24h rolling charge/cooldown for Experiments & Puzzler, UTC for Starlyn/bits) and multi-day history/velocity.
-3. **Local Mod JSONs** (`sb_inspect.py local|island-chests`) fill API-absent fields read-only (placed minions, Private Island chests, Personal Compactor filters, active BZ orders, Crystal Nucleus, Cookie/GodPot timers, SkyHanni last-worn-gear stats).
+3. **Local Mod JSONs & Hybrid Repo Overlays** (`sb_inspect.py local|island-chests`, `mc_local.resolve_modpack_repo_file`) fill API-absent fields read-only (placed minions, Private Island chests, Personal Compactor filters, active BZ orders, Crystal Nucleus, Cookie/GodPot timers, SkyHanni last-worn-gear stats / Slayer RNG meter / CI Trophy Fish, SkyBlockAPI `slayer.json` / `trophy_fish.json`, Feesh, and read-only `neurepo`/`shrepo`/`meowdding-repo-cache`/`skyblocker` baselines). API-blind progress (Golemforge 3ch/19t, active Mining Comms, Hina/Helia chapters, per-frog catch & pity counts, Fishing Outpost/Angler Marvin, Greenhouse active timers, and Slayer RNG Meter XP without local mod/override) is flagged with explicit disclaimers rather than fabricated.
 4. **Session Delta** (`## Session Delta` or explicit user updates in chat) overrides older snapshots.
 
 ## Step 2: Verify Live World, Pet/Item Perks, Patch History & Run Optimizers
@@ -70,8 +70,21 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
     `python tools/sb_opt.py cheapest-pets [--budget COINS] [--top 15] [--taming-cap] [--include-untradeable] [--include-max-level]`
   - Essence Shop coins/SB-XP planner & starable gear cost breakdown across 11 shops:
     `python tools/sb_opt.py essence-shop [--shop <name>] [--top 15] [--buy-mode instant|order] [--gear] [--gear-filter <kw>] [--include-maxed]`
-  - Cross-system SkyBlock XP optimizer (aggregates free & coin-buyable SB XP across accessories, museum, minions, attributes, pets, essence, and bestiary):
+  - Cross-system SkyBlock XP optimizer (aggregates free & coin-buyable SB XP across accessories, museum, minions, attributes, pets, essence, bestiary, 8 Glacite Fossils [80 SB XP], 305 Composter SB XP, and 18 CI Trophy Fish + 12 Lotus Frog tiers):
     `python tools/sb_opt.py cheapest-sbxp [--budget COINS] [--top 20] [--buy-mode instant|order] [--include-locked]`
+  - Garden & Greenhouse ROI (Brass currency, 305 SB XP Composter, Skymart Brass ROI, Jacob's/Anita cap vs extra FF split, 40 Mutations, 10 Garden Chips / 250M Sowdust):
+    `python tools/sb_opt.py garden-roi [--top 15] [--buy-mode instant|order]`
+    `python tools/sb_opt.py greenhouse-plan [--top 15] [--buy-mode instant|order]`
+  - Mining HOTM 10, Glacite Fossils/Corpses & Gear (powder goals, Drill/Armor/Equipment/Gemstone Chambers, Frozen Corpse keys, Golemforge `0.28` disclaimer):
+    `python tools/sb_opt.py hotm-plan [--goal powder|gemstone|glacite] [--top 15]`
+    `python tools/sb_opt.py mining-gear [--top 12] [--buy-mode instant|order]`
+  - Foraging HOTF 8, Whispers & Safari Critters (Forest/Desert Whispers, Starlyn PBs, Tree Gifts, Hina/Helia API-blind disclaimer):
+    `python tools/sb_opt.py hotf-plan [--goal whispers|fortune|safari] [--top 15]`
+  - Trophy Fishing & `0.28` Lotus Atoll Frogs (18 CI Fish, 12 Frogs with halved `0.28` Diamond pity `300`/`600`, overlapping condition clusters, Outpost/Seven Seas):
+    `python tools/sb_opt.py trophy-fishing [--scope all|fish|frogs]`
+  - Dungeons & Slayers RNG Meter EV + Advisory Readiness Gate (API-backed Dungeon RNG Meter, Aatrox local election + Sven T5 `0.28` drops, Slayer RNG Meter override/mod enrichment):
+    `python tools/sb_opt.py dungeon-plan [--floor F1..F7|M1..M7] [--stored-xp N] [--target <drop>] [--buy-mode instant|order] [--top 12]`
+    `python tools/sb_opt.py slayer-plan [--boss <boss>[_t4|_t5]] [--stored-xp N] [--target <drop>] [--buy-mode instant|order] [--top 12]`
 
 ## Step 3: Build Pragmatic Meta-First Advice (`X -> Y -> Z`)
 - **Meta-First, Profile-Second (Anti-Sycophancy):** For any build/gear/pet question:

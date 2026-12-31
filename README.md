@@ -60,9 +60,9 @@ Keeping track of SkyBlock progression usually means juggling half a dozen browse
 
 | Area | What You Get |
 | :--- | :--- |
-| **Profile Sync** | Pulls purse & bank, skills, Slayers, Catacombs, HOTM/HOTF trees, Forge slots, gear & wardrobes, Museum, Garden (Brass & Greenhouse), Rift, Minions, and Collections from Official Hypixel API v2. |
+| **Profile Sync** | Pulls purse & bank, skills, Slayers, Catacombs, HOTM/HOTF trees, Forge slots, gear & wardrobes, Museum, Garden (Brass, Composter & Greenhouse), Glacite (Fossils & Corpses), Foraging & Safari, Fishing (Trophy Fish & Frogs), Rift, Crimson Isle (Dojo & Matriarch), Minions, and Collections from Official Hypixel API v2. |
 | **Daily & Mod Tracking** | Watches your Minecraft chat logs (read-only) to track ET-midnight dailies (HOTM Commissions, Fetchur), 24-hour cooldowns (Experiments, Puzzler), Starlyn Contests, Rift infusions, and unclaimed Croesus Dungeon & Kuudra chests (`<72h`). |
-| **Upgrade Optimizers** | Ranks your cheapest **Accessory Power (MP)** upgrades (including Abicase contacts), cheapest **Minion** tiers toward your next slot, **Museum** donations sitting in storage, best **Forge** coins/hr flips, **Bits Shop** ROI, **Bestiary** tier-ups, **Pet Score** / Taming 51-60 sacrifices, **Essence** shops & gear starring, **Hunting Attribute Shards**, and cross-system **cheapest SkyBlock XP** (with `--mode auto\|normal\|ironman` and `--format text\|json\|md`). |
+| **Upgrade Optimizers** | Ranks your cheapest **Accessory Power (MP)** upgrades (including Abicase contacts), cheapest **Minion** tiers toward your next slot, **Museum** donations sitting in storage, best **Forge** coins/hr flips, **Bits Shop** ROI, **Garden & Greenhouse** ROI, **HOTM 10 / Mining Gear**, **HOTF 8 & Whispers**, **Trophy Fishing & Lotus Frogs**, **Dungeon & Slayer RNG Meter EV**, **Bestiary** tier-ups, **Pet Score** / Taming 51-60 sacrifices, **Essence** shops & gear starring, **Hunting Attribute Shards**, and cross-system **cheapest SkyBlock XP** (with `--mode auto\|normal\|ironman` and `--format text\|json\|md`). |
 | **Rift Progress Helper** | Tracks secured Timecharms, Montezuma cats, Enigma Cloak, `/riftguide` objectives, and missing Enigma Souls with Official Wiki obtain guides and copy-ready coordinates. |
 | **Live Market & Wiki Lookup** | Queries live Bazaar & Auction House BIN prices (with active listing counts), current Mayor perks, item recipes, pet stats, Official SkyBlock Wiki pages, and recent patch history. |
 | **Freshness Guard** | Checks cached wiki pages (3-day TTL), flags aging tips (60-day soft-guard), and verifies core game constants against the Official Wiki with one command. |
@@ -144,6 +144,12 @@ python tools/sb_inspect.py briefing
 # Inspect specific parts of your synced profile
 python tools/sb_inspect.py dailies
 python tools/sb_inspect.py gear
+python tools/sb_inspect.py garden
+python tools/sb_inspect.py glacite
+python tools/sb_inspect.py foraging
+python tools/sb_inspect.py safari
+python tools/sb_inspect.py fishing
+python tools/sb_inspect.py crimson
 python tools/sb_inspect.py hotm
 python tools/sb_inspect.py rift
 python tools/sb_inspect.py history --days 7
@@ -189,6 +195,16 @@ python tools/sb_opt.py bestiary-plan --top 15
 python tools/sb_opt.py cheapest-pets --budget 10M
 python tools/sb_opt.py essence-shop --top 15
 python tools/sb_opt.py cheapest-sbxp --budget 10M
+
+# Island & endgame planners (Garden, Greenhouse, Mining/HOTM, Foraging/HOTF, Trophy Fishing, Dungeons, Slayers)
+python tools/sb_opt.py garden-roi --top 15
+python tools/sb_opt.py greenhouse-plan --top 15
+python tools/sb_opt.py hotm-plan --goal powder
+python tools/sb_opt.py mining-gear --top 12
+python tools/sb_opt.py hotf-plan --goal whispers
+python tools/sb_opt.py trophy-fishing --scope all
+python tools/sb_opt.py dungeon-plan --floor F7
+python tools/sb_opt.py slayer-plan --boss wolf_t5
 
 # Rift progress checklist + Official Wiki guides for missing Enigma Souls
 python tools/sb_opt.py rift-checklist --area "Wyld" --guides
@@ -242,8 +258,9 @@ python tools/sb_watch.py uninstall-task # Remove the registered login task
 | `--profile <NAME>` | Override SkyBlock profile cute name (e.g., `Banana`). |
 
 #### `tools/sb_inspect.py` — Profile & Telemetry Inspector
-- **Sections:** `briefing`, `dailies`, `history`, `local`, `island-chests`, `gear`, `accessories`, `attributes`, `bestiary`, `essence`, `fairy-souls`, `skills`, `dungeons`, `slayers`, `hotm`, `hotf`, `museum`, `chests`, `garden`, `rift`, `crimson`, `minions`, `collections`, `pets`
+- **Sections:** `briefing`, `dailies`, `history`, `local`, `island-chests`, `gear`, `accessories`, `attributes`, `bestiary`, `essence`, `fairy-souls`, `skills`, `dungeons`, `slayers`, `hotm`, `hotf`, `glacite`, `foraging`, `safari`, `fishing`, `museum`, `chests`, `garden`, `rift`, `crimson`, `minions`, `collections`, `pets`
 - **Flags:** `--filter <keyword>`, `--days <N>` (default `7`), `--exclude-topic <topics>`, `--no-tip`, `--owned-only` (for `attributes`), `--all` (show all items without truncation, e.g. all sacks in `chests`, all Bestiary families, all Essence balances), `--format text|json` (default `text`)
+- **Upgraded & New Island Sections:** `garden` (Brass, 305 SB XP Composter, Greenhouse 40 Mutations & 10 Chips, Jacob's/Anita), `glacite` (8 Fossils = 80 SB XP, 4 Frozen Corpses, Golemforge `0.28` reference), `foraging` (Starlyn PBs, Tree Gifts, Hina/Helia reference), `safari` (Critters & Sparkling captures), `fishing` (18 CI Trophy Fish, 12 Lotus Atoll Frogs with `0.28` pity, Outpost & Seven Seas), `crimson` (Matriarch Pearls, 7 Dojo tests / 7k Black Belt, 5 Kuudra Emissary keys, 87 Abiphone contacts).
 
 #### `tools/sb_opt.py` — Optimizers
 Global/shared flags (accepted before or after the subcommand): `--mode auto|normal|ironman` (default `auto`, detects Ironman/Stranded from profile), `--format text|json|md` (default `text`), `--refresh`.
@@ -259,6 +276,14 @@ Global/shared flags (accepted before or after the subcommand): `--mode auto|norm
 | `cheapest-pets` | `--budget COINS`, `--top 15` (`0` = all), `--taming-cap` (Taming 51-60 sacrifices), `--include-untradeable`, `--include-max-level`, `--mode`, `--format`, `--refresh` |
 | `essence-shop` | `--top 15` (`0` = all), `--shop <name>`, `--buy-mode instant\|order`, `--gear`, `--gear-filter <kw>`, `--include-maxed`, `--mode`, `--format`, `--refresh` |
 | `cheapest-sbxp` | `--budget COINS`, `--top 20` (`0` = all), `--buy-mode instant\|order`, `--include-locked`, `--mode`, `--format`, `--refresh` |
+| `garden-roi` | `--top 15` (`0` = all), `--buy-mode instant\|order`, `--mode`, `--format`, `--refresh` |
+| `greenhouse-plan` | `--top 15` (`0` = all), `--buy-mode instant\|order`, `--mode`, `--format`, `--refresh` |
+| `hotm-plan` | `--goal powder\|gemstone\|glacite`, `--top 15` (`0` = all), `--mode`, `--format`, `--refresh` |
+| `mining-gear` | `--top 12` (`0` = all), `--buy-mode instant\|order`, `--mode`, `--format`, `--refresh` |
+| `hotf-plan` | `--goal whispers\|fortune\|safari`, `--top 15` (`0` = all), `--mode`, `--format`, `--refresh` |
+| `trophy-fishing` | `--scope all\|fish\|frogs`, `--mode`, `--format`, `--refresh` |
+| `dungeon-plan` | `--floor F1..F7\|M1..M7`, `--stored-xp N`, `--target <drop>`, `--buy-mode instant\|order`, `--top 12` (`0` = all), `--mode`, `--format`, `--refresh` |
+| `slayer-plan` | `--boss <boss>[_t4\|_t5]`, `--stored-xp N`, `--target <drop>`, `--buy-mode instant\|order`, `--top 12` (`0` = all), `--mode`, `--format`, `--refresh` |
 | `rift-checklist` | `--area <zone>`, `--guides`, `--show-found`, `--mode`, `--format`, `--refresh` |
 | `rift-mark` | `done\|clear <item_id...> [--kind auto\|guide\|soul]`, `--format` |
 | `cheapest-attributes` | `--top 15`, `--budget 5M`, `--alignment Combat\|Forest\|Water`, `--buy-mode instant\|order`, `--include-locked`, `--mode`, `--format`, `--refresh` |
@@ -341,15 +366,18 @@ Copy `profile/config.example.json` to `profile/config.json`:
 | :--- | :--- | :--- |
 | `HYPIXEL_API_KEY` | `.env` (via `--set-key`) or shell env | Official Hypixel API v2 key. Developer keys expire after 72 hours; personal app keys do not expire. |
 
-### Supported Optional Mods (Read-Only)
+### Supported Optional Mods & Hybrid Data (Read-Only)
 
-If `mc_instance_dir` is set, Skyblock Agent automatically reads extra data that the Hypixel API does not expose (without ever modifying mod files):
+If `mc_instance_dir` is set, Skyblock Agent automatically reads extra data and modpack catalogs (`skyhanni/neurepo`, `skyhanni/shrepo`, `meowdding-repo-cache`, `skyblocker/item-repo`) that the Hypixel API does not expose (without ever modifying mod files):
 
-- **SkyHanni** — Croesus unclaimed Dungeon & Kuudra chests (`<72h`), placed minions, Personal Compactor filters, active Bazaar orders, Crystal Nucleus, Cookie/GodPot timers, and local NEU item repo.
+- **SkyHanni** — Croesus unclaimed Dungeon & Kuudra chests (`<72h`), placed minions, Personal Compactor filters, active Bazaar orders, Crystal Nucleus, Cookie/GodPot timers, Slayer RNG meter, CI Trophy Fish, and local NEU/SH repos.
 - **Skyblocker** — Collected Enigma Soul coordinates and Rift accessories.
 - **SkyOcean** — Private Island chest contents and `[x, y, z]` coordinates.
-- **SkyBlockAPI** — Offline Forge slot status, local Mayor/Election state, and live Hunting Box attribute shards (`attribute_data.json`).
+- **SkyBlockAPI** — Offline Forge slot status, local Mayor/Election state, live Hunting Box attribute shards (`attribute_data.json`), Slayer RNG meter XP (`slayer.json`), and Lotus Atoll Trophy Frog catches (`trophy_fish.json`).
+- **Feesh** — Optional local fishing tracker supplement (`feesh`).
 - **MarketGuard** *(when installed)* — Pending Bazaar/AH orders and profit summary (automatically skipped if removed/disabled from `mods/`).
+
+**API-Blind Notes:** Progression systems not exposed by Hypixel API v2 (Golemforge 3 chapters / 19 tasks, active Mining Commissions, Hina/Helia chapters, per-frog catch & pity counts, Fishing Outpost / Angler Marvin, Greenhouse active plot timers, and exact Slayer RNG Meter XP without local mod enrichment) are explicitly flagged with disclaimers rather than guessed.
 
 ---
 
@@ -368,7 +396,7 @@ skyblock-agent/
 ├── tools/
 │   ├── sb_sync.py                    # Official Hypixel API v2 profile sync & --diff delta
 │   ├── sb_inspect.py                 # Briefing, dailies, history & section inspector (--format json)
-│   ├── sb_opt.py                     # Upgrade, profit, XP, museum & Rift optimizers (--mode, --format)
+│   ├── sb_opt.py                     # Upgrade, profit, XP, museum & island optimizers (--mode, --format)
 │   ├── sb_lookup.py                  # Live market, item, pet, wiki & freshness CLI
 │   ├── sb_watch.py                   # Background read-only watcher (Task Scheduler/launchd/systemd)
 │   ├── sb_tip.py                     # Smart off-topic tip engine + 60-day soft-guard
@@ -378,17 +406,22 @@ skyblock-agent/
 │   ├── sb_bestiary.py                # Bestiary family tier-up & milestone planner
 │   ├── sb_bits.py                    # Bits Shop ROI & Fame Rank multiplier engine
 │   ├── sb_calendar.py                # SkyBlock epoch calendar & event lookahead
+│   ├── sb_combat.py                  # Crimson Isle, Dungeon & Slayer RNG Meter EV, Sven T5 (0.28)
 │   ├── sb_essence.py                 # 11-shop Essence XP & gear star-cost planner
+│   ├── sb_fishing.py                 # 18 Trophy Fish, 12 Lotus Atoll Trophy Frogs (0.28 pity), Outpost
+│   ├── sb_foraging.py                # HOTF 8, Forest/Desert Whispers, Starlyn & Safari Critters
+│   ├── sb_garden.py                  # Garden Brass, Composter (305 SB XP), Jacob's & Greenhouse (0.27.2)
 │   ├── sb_ironman.py                 # Ironman / Stranded mode detection & utility planners
+│   ├── sb_mining.py                  # Glacite (Fossils/Corpses), HOTM 10, Mining Gear & Golemforge (0.28)
 │   ├── sb_pets.py                    # Pet stats, Pet Score, Taming 51-60 & Patch 0.28 overrides
 │   ├── sb_sbxp.py                    # Cross-system cheapest SkyBlock XP aggregator
 │   ├── sb_shards.py                  # Content-aware Hunting Attribute Shard advisor engine
 │   ├── sb_rift_state.py              # Rift guide evaluator, accessories & Enigma guides
 │   ├── sb_ledger.py                  # Local SQLite ledger (events, snapshots, overrides)
-│   ├── mc_local.py                   # Read-only log parser & mod config reader
+│   ├── mc_local.py                   # Read-only log parser, modpack repo & mod config reader
 │   ├── nbt_parser.py                 # Pure-Python Minecraft NBT inventory decoder
 │   ├── tips_catalog.json             # Curated SkyBlock tips catalog
-│   └── test_*.py                     # Unit test suite (16 test modules)
+│   └── test_*.py                     # Unit test suite (21 test modules)
 ├── LICENSE                           # MIT License
 └── .gitignore                        # Ignores .env, data/, caches, and logs
 ```

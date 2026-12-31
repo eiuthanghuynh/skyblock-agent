@@ -14,11 +14,28 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 from sb_constants import MINION_TIER_SB_XP  # noqa: E402
+import sb_fishing  # noqa: E402
+import sb_garden  # noqa: E402
+import sb_mining  # noqa: E402
 import sb_prices  # noqa: E402
 
 FAIRY_SOULS_MAX: int = 295
 FAIRY_SOUL_EXCHANGE_SIZE: int = 5
 FAIRY_SOUL_EXCHANGE_XP: int = 10
+
+TROPHY_TIERS_ORDER: tuple[str, ...] = ("bronze", "silver", "gold", "diamond")
+TROPHY_FISH_TIER_XP: dict[str, int] = {
+    "bronze": 4,
+    "silver": 8,
+    "gold": 16,
+    "diamond": 32,
+}
+TROPHY_FROG_TIER_XP: dict[str, int] = {
+    "bronze": 3,
+    "silver": 6,
+    "gold": 12,
+    "diamond": 24,
+}
 
 SYSTEM_LABELS: dict[str, str] = {
     "accessories": "Accessories",
@@ -26,6 +43,8 @@ SYSTEM_LABELS: dict[str, str] = {
     "attributes": "Attributes",
     "pets": "Pets",
     "essence": "Essence",
+    "fossils": "Fossils",
+    "composter": "Composter",
 }
 
 
@@ -606,6 +625,385 @@ def _extract_essence_coin_opps(essence_res: dict | None) -> list[dict]:
     return out
 
 
+def _collect_owned_item_counts(
+    detail: dict,
+    island_chests: list[dict] | None = None,
+) -> dict[str, int]:
+    pool: dict[str, int] = {}
+
+    def _add(item_id: object, qty_raw: object) -> None:
+        if not item_id:
+            return
+        nid = str(item_id).strip().upper()
+        if not nid:
+            return
+        qty = _safe_nonneg_int(qty_raw, 1 if qty_raw is None else 0)
+        if qty > 0:
+            pool[nid] = pool.get(nid, 0) + qty
+
+    gear = detail.get("gear") if isinstance(detail.get("gear"), dict) else {}
+    for container in ("inventory", "ender_chest", "personal_vault"):
+        items = gear.get(container)
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict):
+                    _add(item.get("id"), item.get("count"))
+    backpacks = gear.get("backpacks")
+    if isinstance(backpacks, dict):
+        for bp_items in backpacks.values():
+            if isinstance(bp_items, list):
+                for item in bp_items:
+                    if isinstance(item, dict):
+                        _add(item.get("id"), item.get("count"))
+    elif isinstance(backpacks, list):
+        for item in backpacks:
+            if isinstance(item, dict):
+                _add(item.get("id"), item.get("count"))
+    sacks = gear.get("sacks")
+    if isinstance(sacks, dict):
+        for iid, qty in sacks.items():
+            _add(iid, qty)
+    elif isinstance(sacks, list):
+        for item in sacks:
+            if isinstance(item, dict):
+                _add(item.get("id"), item.get("count"))
+    if isinstance(island_chests, list):
+        for item in island_chests:
+            if isinstance(item, dict):
+                _add(item.get("id"), item.get("count"))
+    return pool
+
+
+def _price_buy_unit(prices: object, item_id: str, buy_mode: str) -> float | None:
+    if prices is None or not hasattr(prices, "buy_price"):
+        return None
+    try:
+        raw = prices.buy_price(item_id, mode=buy_mode)  # type: ignore[attr-defined]
+    except Exception:
+        return None
+    if isinstance(raw, tuple):
+        raw = raw[0] if raw else None
+    return _safe_positive_float(raw)
+
+
+def _extract_fossils_opps(
+    glacite_res: dict | None,
+    owned_pool: dict[str, int],
+    prices: object,
+    buy_mode: str,
+    ironman: bool,
+) -> tuple[list[dict], list[dict], list[dict], dict]:
+    if not isinstance(glacite_res, dict):
+        return [], [], [], {}
+    f_block = glacite_res.get("fossils")
+    if not isinstance(f_block, dict):
+        return [], [], [], {}
+
+    donated_count = _safe_nonneg_int(f_block.get("donated_count"))
+    total_count = _safe_nonneg_int(f_block.get("total_count"), 8)
+    sb_xp_earned = _safe_nonneg_int(f_block.get("sb_xp_earned"), donated_count * 10)
+    sb_xp_total = _safe_nonneg_int(f_block.get("sb_xp_total"), 80)
+    sb_xp_remaining = _safe_nonneg_int(
+        f_block.get("sb_xp_remaining"), max(0, sb_xp_total - sb_xp_earned)
+    )
+    summary = {
+        "donated_count": donated_count,
+        "total_count": total_count,
+        "sb_xp_earned": sb_xp_earned,
+        "sb_xp_remaining": sb_xp_remaining,
+        "sb_xp_total": sb_xp_total,
+    }
+
+    free_owned: list[dict] = []
+    progression: list[dict] = []
+    coin_opps: list[dict] = []
+    seen_ids: set[str] = set()
+
+    for entry in f_block.get("missing") or []:
+        if not isinstance(entry, dict):
+            continue
+        fid = str(entry.get("id") or "").strip().upper()
+        if not fid or fid in seen_ids:
+            continue
+        seen_ids.add(fid)
+        name = str(entry.get("name") or fid)
+        pet = str(entry.get("pet") or "")
+        xp = _safe_nonneg_int(entry.get("sb_xp"), 10)
+        if xp <= 0:
+            continue
+        powder = _safe_nonneg_int(entry.get("glacite_powder"), 30_000)
+
+        is_owned = owned_pool.get(fid, 0) > 0 or (
+            fid == "HELIX" and owned_pool.get("HELIX_FOSSIL", 0) > 0
+        )
+        if is_owned:
+            free_owned.append(
+                {
+                    "id": fid,
+                    "name": name,
+                    "pet": pet,
+                    "sb_xp": xp,
+                    "glacite_powder": powder,
+                    "source": "owned",
+                }
+            )
+            continue
+
+        cost = None
+        if not ironman:
+            cost = _price_buy_unit(prices, fid, buy_mode)
+            if cost is None and fid == "HELIX":
+                cost = _price_buy_unit(prices, "HELIX_FOSSIL", buy_mode)
+
+        if not ironman and cost is not None:
+            coin_opps.append(
+                {
+                    "system": "fossils",
+                    "id": fid,
+                    "label": f"{name} Donation",
+                    "cost": cost,
+                    "sb_xp": xp,
+                    "effective_sb_xp": xp,
+                    "raw_sb_xp": xp,
+                    "coins_per_sb_xp": cost / xp,
+                    "notes": ["+30k Glacite Powder"],
+                    "meta": {"fossil_id": fid, "pet": pet, "glacite_powder": powder},
+                }
+            )
+        else:
+            progression.append(
+                {
+                    "id": fid,
+                    "name": name,
+                    "pet": pet,
+                    "sb_xp": xp,
+                    "glacite_powder": powder,
+                    "source": "excavate",
+                }
+            )
+
+    return free_owned, progression, coin_opps, summary
+
+
+def _extract_composter_opps(
+    garden_res: dict | None,
+    garden_catalog: dict | None,
+    prices: object,
+    buy_mode: str,
+    ironman: bool,
+) -> tuple[list[dict], list[dict], dict]:
+    if not isinstance(garden_res, dict):
+        return [], [], {}
+    enabled = bool(garden_res.get("enabled") is True)
+    comp = garden_res.get("composter") if isinstance(garden_res.get("composter"), dict) else {}
+    if not enabled:
+        return (
+            [],
+            [],
+            {
+                "enabled": False,
+                "sb_xp_earned": 0,
+                "sb_xp_max": sb_garden.COMPOSTER_MAX_SB_XP,
+                "sb_xp_remaining": 0,
+            },
+        )
+
+    sb_xp_earned = _safe_nonneg_int(comp.get("sb_xp_earned"))
+    sb_xp_max = _safe_nonneg_int(comp.get("sb_xp_max"), sb_garden.COMPOSTER_MAX_SB_XP)
+    sb_xp_remaining = _safe_nonneg_int(
+        comp.get("sb_xp_remaining"), max(0, sb_xp_max - sb_xp_earned)
+    )
+    summary = {
+        "enabled": True,
+        "sb_xp_earned": sb_xp_earned,
+        "sb_xp_max": sb_xp_max,
+        "sb_xp_remaining": sb_xp_remaining,
+    }
+    if not isinstance(garden_catalog, dict):
+        return [], [], summary
+
+    comp_cat = garden_catalog.get("composter") if isinstance(garden_catalog.get("composter"), dict) else {}
+    upgrades_map = comp_cat.get("upgrades") if isinstance(comp_cat.get("upgrades"), dict) else {}
+    tier_xp_map = comp_cat.get("tier_sb_xp") if isinstance(comp_cat.get("tier_sb_xp"), dict) else {}
+    cur_upgrades = comp.get("upgrades") if isinstance(comp.get("upgrades"), dict) else {}
+
+    progression: list[dict] = []
+    coin_opps: list[dict] = []
+    for track in sb_garden.COMPOSTER_TRACKS:
+        cur_lvl = _safe_nonneg_int(cur_upgrades.get(track), 0)
+        track_list = upgrades_map.get(track) or []
+        xp_curve = tier_xp_map.get(track) or ()
+        track_label = track.replace("_", " ").title()
+        chain_broken = False
+        for tier_idx in range(cur_lvl, min(sb_garden.COMPOSTER_MAX_TIER, len(track_list))):
+            t_obj = track_list[tier_idx]
+            if not isinstance(t_obj, dict):
+                break
+            to_level = tier_idx + 1
+            xp = _safe_nonneg_int(xp_curve[tier_idx] if tier_idx < len(xp_curve) else 0)
+            if xp <= 0:
+                continue
+            brass = _safe_nonneg_int(t_obj.get("brass"), 0)
+            items = dict(t_obj.get("items") or {})
+
+            if tier_idx == cur_lvl:
+                progression.append(
+                    {
+                        "track": track,
+                        "label": f"{track_label} Lv {to_level - 1}->{to_level}",
+                        "from_level": to_level - 1,
+                        "to_level": to_level,
+                        "sb_xp": xp,
+                        "brass": brass,
+                        "items": items,
+                    }
+                )
+
+            if ironman or prices is None or chain_broken:
+                continue
+
+            total_cost = 0.0
+            missing_price = False
+            for iid, qty_raw in items.items():
+                qty = _safe_nonneg_int(qty_raw, 0)
+                if qty <= 0:
+                    continue
+                unit = _price_buy_unit(prices, str(iid), buy_mode)
+                if unit is None:
+                    missing_price = True
+                    break
+                total_cost += unit * qty
+            if missing_price or total_cost <= 0.0 or not math.isfinite(total_cost):
+                chain_broken = True
+                continue
+
+            coin_opps.append(
+                {
+                    "system": "composter",
+                    "id": f"composter:{track}:{to_level}",
+                    "label": f"Composter {track_label} Lv {to_level - 1}->{to_level}",
+                    "cost": total_cost,
+                    "sb_xp": xp,
+                    "effective_sb_xp": xp,
+                    "raw_sb_xp": xp,
+                    "coins_per_sb_xp": total_cost / xp,
+                    "notes": [f"[{brass:,} Brass]"],
+                    "meta": {
+                        "track": track,
+                        "from_level": to_level - 1,
+                        "to_level": to_level,
+                        "brass": brass,
+                        "items": items,
+                    },
+                }
+            )
+
+    return progression, coin_opps, summary
+
+
+def _trophy_species_progress(
+    highest_tier: str | None,
+    tier_xp_map: dict[str, int],
+) -> tuple[int, int, str | None, int]:
+    norm = str(highest_tier or "").strip().lower()
+    rank = (TROPHY_TIERS_ORDER.index(norm) + 1) if norm in TROPHY_TIERS_ORDER else 0
+    earned = sum(tier_xp_map[t] for t in TROPHY_TIERS_ORDER[:rank])
+    total = sum(tier_xp_map.values())
+    remaining = max(0, total - earned)
+    if rank >= len(TROPHY_TIERS_ORDER):
+        return earned, 0, None, 0
+    nxt = TROPHY_TIERS_ORDER[rank]
+    return earned, remaining, nxt, tier_xp_map[nxt]
+
+
+def _extract_trophy_fishing_opps(
+    fishing_res: dict | None,
+) -> tuple[list[dict], dict]:
+    if not isinstance(fishing_res, dict):
+        return [], {}
+    ci_block = fishing_res.get("ci_trophy_fish")
+    frogs_block = fishing_res.get("lotus_trophy_frogs")
+    if not isinstance(ci_block, dict) and not isinstance(frogs_block, dict):
+        return [], {}
+
+    ci_by_id = ci_block.get("by_id") if isinstance(ci_block, dict) and isinstance(ci_block.get("by_id"), dict) else {}
+    frogs_by_id = frogs_block.get("by_id") if isinstance(frogs_block, dict) and isinstance(frogs_block.get("by_id"), dict) else {}
+
+    ci_earned_xp = 0
+    ci_max_xp = max(len(ci_by_id), 18) * sum(TROPHY_FISH_TIER_XP.values())
+    frogs_earned_xp = 0
+    frogs_max_xp = max(len(frogs_by_id), 12) * sum(TROPHY_FROG_TIER_XP.values())
+    candidates: list[tuple[tuple, dict]] = []
+
+    for fid, info in ci_by_id.items():
+        if not isinstance(info, dict):
+            continue
+        earned, rem_xp, nxt, nxt_xp = _trophy_species_progress(
+            info.get("highest_tier"), TROPHY_FISH_TIER_XP
+        )
+        ci_earned_xp += earned
+        if nxt is None:
+            continue
+        nxt_rank = TROPHY_TIERS_ORDER.index(nxt)
+        name = str(info.get("name") or fid)
+        rate = _safe_nonneg_int(info.get("rate"), 0)
+        caught = _safe_nonneg_int(info.get("total_caught"), 0)
+        entry = {
+            "domain": "crimson_isle",
+            "id": str(fid),
+            "name": name,
+            "current_tier": info.get("highest_tier"),
+            "next_tier": nxt,
+            "sb_xp": nxt_xp,
+            "remaining_species_sb_xp": rem_xp,
+            "note": str(info.get("condition") or ""),
+        }
+        candidates.append(((nxt_rank, -rate, -caught, "crimson_isle", name.lower(), str(fid)), entry))
+
+    for fid, info in frogs_by_id.items():
+        if not isinstance(info, dict):
+            continue
+        earned, rem_xp, nxt, nxt_xp = _trophy_species_progress(
+            info.get("highest_tier"), TROPHY_FROG_TIER_XP
+        )
+        frogs_earned_xp += earned
+        if nxt is None:
+            continue
+        nxt_rank = TROPHY_TIERS_ORDER.index(nxt)
+        name = str(info.get("name") or fid)
+        pity_target = 1
+        if nxt == "gold":
+            pity_target = _safe_nonneg_int(info.get("gold_pity"), 50)
+        elif nxt == "diamond":
+            pity_target = _safe_nonneg_int(info.get("diamond_pity"), 300)
+        local_total = _safe_nonneg_int(info.get("local_total"), 0)
+        entry = {
+            "domain": "lotus_atoll",
+            "id": str(fid),
+            "name": name,
+            "current_tier": info.get("highest_tier"),
+            "next_tier": nxt,
+            "sb_xp": nxt_xp,
+            "remaining_species_sb_xp": rem_xp,
+            "note": str(info.get("condition") or ""),
+        }
+        candidates.append(((nxt_rank, pity_target, -local_total, "lotus_atoll", name.lower(), str(fid)), entry))
+
+    candidates.sort(key=lambda pair: pair[0])
+    ci_rem_xp = max(0, ci_max_xp - ci_earned_xp)
+    frogs_rem_xp = max(0, frogs_max_xp - frogs_earned_xp)
+    summary = {
+        "ci_earned_xp": ci_earned_xp,
+        "ci_max_xp": ci_max_xp,
+        "ci_remaining_xp": ci_rem_xp,
+        "frogs_earned_xp": frogs_earned_xp,
+        "frogs_max_xp": frogs_max_xp,
+        "frogs_remaining_xp": frogs_rem_xp,
+        "total_remaining_xp": ci_rem_xp + frogs_rem_xp,
+    }
+    return [entry for _, entry in candidates], summary
+
+
 def _item_budget_cost(item: dict) -> float:
     if item.get("system") in ("minions", "essence"):
         net = _safe_nonneg_float((item.get("meta") or {}).get("net_buy_cost"))
@@ -680,6 +1078,7 @@ def _select_budget_with_prerequisites(
 ) -> tuple[list[dict], float]:
     minion_chains: dict[str, list[dict]] = {}
     essence_chains: dict[tuple[str, str], list[dict]] = {}
+    composter_chains: dict[str, list[dict]] = {}
     independents: list[dict] = []
     use_pet_gate = score_deficit > 0 and len(pet_opps) > 1
 
@@ -690,6 +1089,8 @@ def _select_budget_with_prerequisites(
             minion_chains.setdefault(str(meta["minion_type"]), []).append(item)
         elif sys_key == "essence" and meta.get("shop_id") and meta.get("perk_id"):
             essence_chains.setdefault((str(meta["shop_id"]), str(meta["perk_id"])), []).append(item)
+        elif sys_key == "composter" and meta.get("track"):
+            composter_chains.setdefault(str(meta["track"]), []).append(item)
         elif sys_key == "pets" and use_pet_gate:
             continue
         else:
@@ -702,6 +1103,9 @@ def _select_budget_with_prerequisites(
     for e_list in essence_chains.values():
         e_list.sort(key=lambda r: (_safe_nonneg_int((r.get("meta") or {}).get("to_level")), r["cost"], r["label"]))
         chains.append(e_list)
+    for c_list in composter_chains.values():
+        c_list.sort(key=lambda r: (_safe_nonneg_int((r.get("meta") or {}).get("to_level")), r["cost"], r["label"]))
+        chains.append(c_list)
 
     chain_heads = [0] * len(chains)
     heap: list[tuple] = []
@@ -819,6 +1223,13 @@ def compute_cheapest_sbxp(
     pets_res: dict | None = None,
     essence_res: dict | None = None,
     bestiary_res: dict | None = None,
+    glacite_res: dict | None = None,
+    garden_res: dict | None = None,
+    fishing_res: dict | None = None,
+    prices: object = None,
+    buy_mode: str = "instant",
+    island_chests: list[dict] | None = None,
+    instance_dir: Path | None = None,
     budget: float | None = None,
     top: int | None = 20,
     ironman: bool = False,
@@ -826,6 +1237,8 @@ def compute_cheapest_sbxp(
     """Combine Free/Already-Owned SB XP and Coin-Buyable SB XP across all systems."""
     if top is not None and (isinstance(top, bool) or top < 0):
         raise ValueError("--top must be >= 0 (use 0 to show all rows).")
+    if buy_mode not in ("instant", "order"):
+        raise ValueError(f"Unsupported buy_mode: {buy_mode!r}")
 
     budget_val: float | None = None
     if budget is not None:
@@ -841,11 +1254,38 @@ def compute_cheapest_sbxp(
 
     safe_detail = detail if isinstance(detail, dict) else {}
 
+    if glacite_res is None and isinstance(safe_detail.get("glacite"), dict):
+        glacite_res = sb_mining.build_glacite_inspect(
+            safe_detail,
+            instance_dir=instance_dir,
+            prices=None if ironman else prices,
+            ironman=ironman,
+            buy_mode=buy_mode,
+        )
+    if garden_res is None and isinstance(safe_detail.get("garden"), dict):
+        garden_res = sb_garden.build_garden_inspect(safe_detail, instance_dir=instance_dir)
+    if fishing_res is None and isinstance(safe_detail.get("fishing"), dict):
+        fishing_res = sb_fishing.build_fishing_inspect(safe_detail, instance_dir=instance_dir)
+
+    owned_pool = _collect_owned_item_counts(safe_detail, island_chests=island_chests)
+    garden_catalog = (
+        sb_garden.load_garden_catalog(instance_dir)
+        if isinstance(garden_res, dict) and garden_res.get("enabled") is True
+        else None
+    )
+
     museum_free, museum_enabled = _extract_free_museum(museum_res)
     fairy_souls_free, current_fairy_souls = _extract_free_fairy_souls(safe_detail)
     bestiary_free, bestiary_summary = _extract_free_bestiary(bestiary_res)
     attributes_free = _extract_free_attributes(attributes_res)
     essence_free = _extract_free_essence(essence_res)
+    fossils_free, fossils_progression, fossils_coin, fossils_summary = _extract_fossils_opps(
+        glacite_res, owned_pool, prices, buy_mode, ironman
+    )
+    composter_progression, composter_coin, composter_summary = _extract_composter_opps(
+        garden_res, garden_catalog, prices, buy_mode, ironman
+    )
+    trophy_fishing_list, trophy_fishing_summary = _extract_trophy_fishing_opps(fishing_res)
 
     free_opportunities = {
         "museum": museum_free,
@@ -853,6 +1293,10 @@ def compute_cheapest_sbxp(
         "bestiary": bestiary_free,
         "attributes": attributes_free,
         "essence": essence_free,
+        "fossils": fossils_free,
+        "fossils_progression": fossils_progression,
+        "composter_progression": composter_progression,
+        "trophy_fishing": trophy_fishing_list,
     }
 
     museum_xp = sum(e["sb_xp"] for e in museum_free)
@@ -860,6 +1304,7 @@ def compute_cheapest_sbxp(
     fairy_xp = FAIRY_SOUL_EXCHANGE_XP if fairy_souls_free is not None else 0
     attributes_xp = sum(e["sb_xp"] for e in attributes_free)
     essence_xp = sum(e["sb_xp"] for e in essence_free)
+    fossils_xp = sum(e["sb_xp"] for e in fossils_free)
     free_summary = {
         "museum_enabled": museum_enabled,
         "museum_xp": museum_xp,
@@ -868,9 +1313,15 @@ def compute_cheapest_sbxp(
         "fairy_souls_xp": fairy_xp,
         "attributes_xp": attributes_xp,
         "essence_xp": essence_xp,
+        "fossils_xp": fossils_xp,
+        "fossils_summary": fossils_summary,
+        "composter_summary": composter_summary,
+        "trophy_fishing_summary": trophy_fishing_summary,
         "bestiary_count": len(bestiary_free),
         "bestiary_summary": bestiary_summary,
-        "total_guaranteed_free_sb_xp": guaranteed_museum_xp + fairy_xp + attributes_xp + essence_xp,
+        "total_guaranteed_free_sb_xp": (
+            guaranteed_museum_xp + fairy_xp + attributes_xp + essence_xp + fossils_xp
+        ),
     }
 
     pet_opps, cur_pet_score, high_pet_score, pet_deficit, pet_warn, deficit_excluded_pets = (
@@ -883,6 +1334,8 @@ def compute_cheapest_sbxp(
         all_coin.extend(_extract_attribute_coin_opps(attributes_res))
         all_coin.extend(pet_opps)
         all_coin.extend(_extract_essence_coin_opps(essence_res))
+        all_coin.extend(fossils_coin)
+        all_coin.extend(composter_coin)
 
         all_coin.sort(
             key=lambda r: (
@@ -1112,6 +1565,74 @@ def format_cheapest_sbxp(res: dict) -> str:
         if len(ess_free) > 10:
             lines.append(f"    ... ({len(ess_free) - 10} more free essence perks)")
 
+    fossils_free = free.get("fossils") or []
+    f_sum = free_sum.get("fossils_summary") or {}
+    if fossils_free or f_sum:
+        f_hdr = (
+            f"{f_sum.get('donated_count', 0)}/{f_sum.get('total_count', 8)} donated, "
+            f"+{f_sum.get('sb_xp_remaining', 0)}/{f_sum.get('sb_xp_total', 80)} SB XP remaining"
+            if f_sum
+            else ""
+        )
+        lines.append(
+            f"  Glacite Fossils Ready in Storage ({len(fossils_free)}, +{free_sum.get('fossils_xp', 0)} SB XP"
+            + (f" | {f_hdr}" if f_hdr else "")
+            + "):"
+        )
+        if not fossils_free:
+            lines.append("    (none owned in storage)")
+        else:
+            for fos in fossils_free:
+                lines.append(
+                    f"    {fos['name']} ({fos['pet']} pet, +{fos['sb_xp']} SB XP, +{fos['glacite_powder']:,} Glacite Powder)"
+                )
+        fos_prog = free.get("fossils_progression") or []
+        if fos_prog:
+            lines.append(
+                f"    Missing Fossils to Excavate ({len(fos_prog)}): "
+                + ", ".join(f"{fp['name']} (+{fp['sb_xp']} XP)" for fp in fos_prog[:8])
+            )
+
+    c_sum = free_sum.get("composter_summary") or {}
+    c_prog = free.get("composter_progression") or []
+    if c_sum:
+        if c_sum.get("enabled"):
+            lines.append(
+                f"  Composter Upgrades: {c_sum.get('sb_xp_earned', 0)}/{c_sum.get('sb_xp_max', 305)} SB XP "
+                f"({c_sum.get('sb_xp_remaining', 0)} SB XP remaining)"
+            )
+            if is_ironman and c_prog:
+                for cp in c_prog:
+                    items_txt = ", ".join(f"{k} x{v}" for k, v in (cp.get("items") or {}).items())
+                    lines.append(
+                        f"    {cp['label']}: +{cp['sb_xp']} SB XP ({cp['brass']:,} Brass"
+                        + (f" + {items_txt}" if items_txt else "")
+                        + ")"
+                    )
+        else:
+            lines.append("  Composter Upgrades: Garden locked (unlock Garden for up to 305 SB XP)")
+
+    tf_sum = free_sum.get("trophy_fishing_summary") or {}
+    tf_list = free.get("trophy_fishing") or []
+    if tf_sum or tf_list:
+        lines.append(
+            f"  Trophy Fishing & Frogs (+{tf_sum.get('total_remaining_xp', 0)} SB XP remaining | "
+            f"CI Fish {tf_sum.get('ci_earned_xp', 0)}/{tf_sum.get('ci_max_xp', 1080)}, "
+            f"Lotus Frogs {tf_sum.get('frogs_earned_xp', 0)}/{tf_sum.get('frogs_max_xp', 540)}):"
+        )
+        if not tf_list:
+            lines.append("    (all Trophy Fish & Frogs at Diamond)")
+        else:
+            for tf_row in tf_list[:8]:
+                cur_t = str(tf_row.get("current_tier") or "none").upper()
+                nxt_t = str(tf_row.get("next_tier") or "").upper()
+                dom = "CI" if tf_row.get("domain") == "crimson_isle" else "Frog"
+                lines.append(
+                    f"    [{dom}] {tf_row['name']}: {cur_t} -> {nxt_t} (+{tf_row['sb_xp']} SB XP)"
+                )
+            if len(tf_list) > 8:
+                lines.append(f"    ... ({len(tf_list) - 8} more Trophy tiers remaining)")
+
     lines.append("")
     if is_ironman:
         lines.append("--- Coin-Buyable SB XP [IRONMAN: Suppressed] ---")
@@ -1139,7 +1660,7 @@ def format_cheapest_sbxp(res: dict) -> str:
         by_system = res.get("by_system") or {}
         if by_system:
             lines.append("  Summary by System:")
-            for sys_key in ("accessories", "minions", "attributes", "pets", "essence"):
+            for sys_key in ("accessories", "minions", "attributes", "pets", "essence", "fossils", "composter"):
                 if sys_key not in by_system:
                     continue
                 b = by_system[sys_key]

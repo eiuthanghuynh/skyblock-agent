@@ -1104,7 +1104,7 @@ class TestSkyBlockOfficialSync(unittest.TestCase):
             sb_inspect.show_garden(detail, None)
         gdn_out = buf_gdn.getvalue()
         self.assertIn("Brass: 350", gdn_out)
-        self.assertIn("Greenhouse:", gdn_out)
+        self.assertIn("Greenhouse (Garden 7+):", gdn_out)
         self.assertIn("Composter:", gdn_out)
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -2874,6 +2874,85 @@ class TestSyncDiff(unittest.TestCase):
             self.assertEqual(sl_json["slayers"]["zombie"]["meter_xp"], 9230)
             self.assertEqual(sl_json["slayers"]["zombie"]["rng_meter"]["item_goal"], "Warden Heart")
             self.assertEqual(sl_json["rng_meter"]["zombie"]["meter_xp"], 9230)
+
+    def test_compute_sync_diff_v050_island_deltas_and_guards(self):
+        prev = self._base_detail()
+        prev["leveling"]["completed_tasks"] = ["TROPHY_COMMON_FROG_BRONZE"]
+        prev["garden"] = {"enabled": True, "level": 8, "brass": 150, "unique_visitors": 20}
+        prev["glacite"] = {"fossils_donated": ["HELIX"], "corpses_looted": {"lapis": 5, "umber": 1}}
+        prev["safari"] = {"discovered_critters": ["CAVERNFISH"]}
+        prev["fishing"] = {"trophy_fish": {"total_caught": 40}}
+        prev["crimson"] = {"dojo_score": 1200, "matriarch": {"pearls_collected": 10}}
+
+        # Unchanged snapshot stays silent
+        same = json.loads(json.dumps(prev))
+        res_same = sb_sync.compute_sync_diff(prev, same)
+        self.assertTrue(res_same["ok"])
+        self.assertFalse(res_same["has_changes"])
+        self.assertEqual(res_same["changes"], {})
+
+        # Real deltas on all 10 v0.5.0 fields
+        nxt = json.loads(json.dumps(prev))
+        nxt["leveling"]["completed_tasks"] = ["TROPHY_COMMON_FROG_BRONZE", "TROPHY_LEAP_FROG_BRONZE"]
+        nxt["garden"] = {"enabled": True, "level": 9, "brass": 325, "unique_visitors": 23}
+        nxt["glacite"] = {"fossils_donated": ["HELIX", "CLAW_FOSSIL"], "corpses_looted": {"lapis": 8, "umber": 2}}
+        nxt["safari"] = {"discovered_critters": ["CAVERNFISH", "FLITTER", "GLOWWORM"]}
+        nxt["fishing"] = {"trophy_fish": {"total_caught": 55}}
+        nxt["crimson"] = {"dojo_score": 1650, "matriarch": {"pearls_collected": 14}}
+
+        res = sb_sync.compute_sync_diff(prev, nxt)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["has_changes"])
+        ch = res["changes"]
+        self.assertEqual(ch["garden_level"]["delta"], 1)
+        self.assertEqual(ch["garden_brass"]["delta"], 175)
+        self.assertEqual(ch["garden_visitors_unique"]["delta"], 3)
+        self.assertEqual(ch["glacite_fossils_donated"]["delta"], 1)
+        self.assertEqual(ch["glacite_corpses_total"]["delta"], 4)
+        self.assertEqual(ch["safari_discovered"]["delta"], 2)
+        self.assertEqual(ch["trophy_fish_total"]["delta"], 15)
+        self.assertEqual(ch["trophy_frogs_unlocked"]["delta"], 1)
+        self.assertEqual(ch["crimson_dojo_score"]["delta"], 450)
+        self.assertEqual(ch["crimson_matriarch_pearls"]["delta"], 4)
+
+        formatted = sb_sync.format_sync_diff(res)
+        for label in (
+            "Garden Lv:",
+            "Garden Brass:",
+            "Garden Unique Visitors:",
+            "Glacite Fossils:",
+            "Frozen Corpses Looted:",
+            "Safari Critters:",
+            "Trophy Fish Caught:",
+            "Trophy Frogs Unlocked:",
+            "Crimson Dojo Score:",
+            "Matriarch Pearls:",
+        ):
+            self.assertIn(label, formatted)
+
+        # Legacy "copper" key fallback in garden
+        prev_legacy = json.loads(json.dumps(prev))
+        prev_legacy["garden"] = {"enabled": True, "level": 8, "copper": 100, "unique_visitors": 20}
+        res_leg = sb_sync.compute_sync_diff(prev_legacy, nxt)
+        self.assertEqual(res_leg["changes"]["garden_brass"]["delta"], 225)
+
+        # Mismatched profile rejected cleanly
+        other_prof = json.loads(json.dumps(nxt))
+        other_prof["meta"]["profile_id"] = "99999999-9999-4999-8999-999999999999"
+        self.assertFalse(sb_sync.compute_sync_diff(prev, other_prof)["ok"])
+
+        # bool / NaN / malformed container guards
+        bad_prev = json.loads(json.dumps(prev))
+        bad_prev["garden"]["brass"] = True
+        bad_prev["crimson"]["dojo_score"] = float("nan")
+        bad_prev["glacite"]["fossils_donated"] = "bad"
+        bad_prev["glacite"]["corpses_looted"] = True
+        res_bad = sb_sync.compute_sync_diff(bad_prev, nxt)
+        self.assertTrue(res_bad["ok"])
+        self.assertNotIn("garden_brass", res_bad["changes"])
+        self.assertNotIn("crimson_dojo_score", res_bad["changes"])
+        self.assertNotIn("glacite_fossils_donated", res_bad["changes"])
+        self.assertNotIn("glacite_corpses_total", res_bad["changes"])
 
 
 if __name__ == "__main__":

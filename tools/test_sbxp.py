@@ -525,6 +525,206 @@ class TestCheapestSbxp(unittest.TestCase):
         self.assertIn("Perk 1", output)
         self.assertIn("Zombie", output)
 
+    def test_fossils_80_sbxp_free_vs_bz_and_ironman_no_double_count(self):
+        detail = {
+            "misc": {"fairy_souls": 295},
+            "glacite": {
+                "fossils_donated": ["HELIX", "CLAW_FOSSIL"],
+                "corpses_looted": {},
+                "mineshafts_entered": 5,
+            },
+            "gear": {
+                "inventory": [
+                    {"id": "SPINE_FOSSIL", "name": "Spine Fossil", "count": 1},
+                ],
+                "ender_chest": [],
+                "personal_vault": [],
+                "backpacks": {},
+                "sacks": {},
+            },
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "CLUBBED_FOSSIL": {"quick_status": {"buyPrice": 50_000.0, "sellPrice": 40_000.0}},
+                "FOOTPRINT_FOSSIL": {"quick_status": {"buyPrice": 80_000.0, "sellPrice": 70_000.0}},
+                "SPINE_FOSSIL": {"quick_status": {"buyPrice": 60_000.0, "sellPrice": 50_000.0}},
+                "TUSK_FOSSIL": {"quick_status": {"buyPrice": 120_000.0, "sellPrice": 100_000.0}},
+                "UGLY_FOSSIL": {"quick_status": {"buyPrice": 200_000.0, "sellPrice": 180_000.0}},
+                "WEBBED_FOSSIL": {"quick_status": {"buyPrice": 300_000.0, "sellPrice": 250_000.0}},
+            }
+        )
+        # Normal mode with budget 150k: SPINE_FOSSIL is already owned -> free (+10 SB XP),
+        # never double-counted in coin_opportunities; budget picks CLUBBED (50k) + FOOTPRINT (80k) = 130k (+20 SB XP).
+        res = sb_sbxp.compute_cheapest_sbxp(
+            detail=detail,
+            prices=prices,
+            budget=150_000.0,
+            top=0,
+        )
+        fsum = res["free_summary"]["fossils_summary"]
+        self.assertEqual(fsum["donated_count"], 2)
+        self.assertEqual(fsum["total_count"], 8)
+        self.assertEqual(fsum["sb_xp_earned"], 20)
+        self.assertEqual(fsum["sb_xp_remaining"], 60)
+        self.assertEqual(fsum["sb_xp_total"], 80)
+        self.assertEqual([f["id"] for f in res["free_opportunities"]["fossils"]], ["SPINE_FOSSIL"])
+        self.assertEqual(res["free_summary"]["fossils_xp"], 10)
+        self.assertEqual(res["free_summary"]["total_guaranteed_free_sb_xp"], 10)
+
+        # Unbudgeted Normal check: all 5 unowned BZ fossils appear, SPINE_FOSSIL does not
+        res_all = sb_sbxp.compute_cheapest_sbxp(detail=detail, prices=prices, top=0)
+        coin_fossil_ids = [c["id"] for c in res_all["coin_opportunities"] if c["system"] == "fossils"]
+        self.assertNotIn("SPINE_FOSSIL", coin_fossil_ids)
+        self.assertEqual(len(coin_fossil_ids), 5)
+
+        # Budgeted Normal check
+        self.assertEqual(
+            [c["id"] for c in res["coin_opportunities"]],
+            ["CLUBBED_FOSSIL", "FOOTPRINT_FOSSIL"],
+        )
+        self.assertEqual(res["budget_used"], 130_000.0)
+        self.assertEqual(res["budget_sb_xp_gained"], 20)
+
+        # Ironman mode: suppresses BZ fossil purchases, keeps owned SPINE in free, lists 5 to excavate
+        res_im = sb_sbxp.compute_cheapest_sbxp(detail=detail, prices=prices, ironman=True, top=0)
+        self.assertEqual(res_im["coin_opportunities"], [])
+        self.assertEqual([f["id"] for f in res_im["free_opportunities"]["fossils"]], ["SPINE_FOSSIL"])
+        self.assertEqual(len(res_im["free_opportunities"]["fossils_progression"]), 5)
+        self.assertEqual(res_im["free_summary"]["total_guaranteed_free_sb_xp"], 10)
+
+    def test_composter_305_sbxp_prerequisite_order_budget_and_ironman(self):
+        detail_fresh = {
+            "misc": {"fairy_souls": 295},
+            "garden": {
+                "enabled": True,
+                "level": 5,
+                "brass": 10_000,
+                "composter": {"upgrades": {}},
+            },
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "ENCHANTED_WHEAT": {"quick_status": {"buyPrice": 500.0, "sellPrice": 450.0}},
+                "ENCHANTED_HAY_BALE": {"quick_status": {"buyPrice": 5_000.0, "sellPrice": 4_500.0}},
+                "ENCHANTED_GOLDEN_CARROT": {"quick_status": {"buyPrice": 1_000.0, "sellPrice": 900.0}},
+                "ENCHANTED_BAKED_POTATO": {"quick_status": {"buyPrice": 10_000.0, "sellPrice": 9_000.0}},
+                "ENCHANTED_PUMPKIN": {"quick_status": {"buyPrice": 2_000.0, "sellPrice": 1_800.0}},
+                "POLISHED_PUMPKIN": {"quick_status": {"buyPrice": 150_000.0, "sellPrice": 140_000.0}},
+                "ENCHANTED_SUGAR_CANE": {"quick_status": {"buyPrice": 12_000.0, "sellPrice": 10_000.0}},
+                "ENCHANTED_MELON_BLOCK": {"quick_status": {"buyPrice": 3_000.0, "sellPrice": 2_500.0}},
+                "ENCHANTED_CACTUS": {"quick_status": {"buyPrice": 8_000.0, "sellPrice": 7_000.0}},
+                "ENCHANTED_COOKIE": {"quick_status": {"buyPrice": 4_000.0, "sellPrice": 3_500.0}},
+                "ENCHANTED_BROWN_MUSHROOM": {"quick_status": {"buyPrice": 1_000.0, "sellPrice": 900.0}},
+                "MUTANT_NETHER_STALK": {"quick_status": {"buyPrice": 25_000.0, "sellPrice": 20_000.0}},
+                "ENCHANTED_HUGE_MUSHROOM_2": {"quick_status": {"buyPrice": 30_000.0, "sellPrice": 25_000.0}},
+                "ENCHANTED_HUGE_MUSHROOM_1": {"quick_status": {"buyPrice": 30_000.0, "sellPrice": 25_000.0}},
+                "CROPIE": {"quick_status": {"buyPrice": 20_000.0, "sellPrice": 18_000.0}},
+                "SQUASH": {"quick_status": {"buyPrice": 50_000.0, "sellPrice": 45_000.0}},
+                "FERMENTO": {"quick_status": {"buyPrice": 200_000.0, "sellPrice": 180_000.0}},
+                "CONDENSED_FERMENTO": {"quick_status": {"buyPrice": 1_500_000.0, "sellPrice": 1_400_000.0}},
+            }
+        )
+        res_all = sb_sbxp.compute_cheapest_sbxp(detail=detail_fresh, prices=prices, top=0)
+        csum = res_all["free_summary"]["composter_summary"]
+        self.assertTrue(csum["enabled"])
+        self.assertEqual(csum["sb_xp_max"], 305)
+        self.assertEqual(csum["sb_xp_earned"], 0)
+        self.assertEqual(csum["sb_xp_remaining"], 305)
+        comp_opps = [c for c in res_all["coin_opportunities"] if c["system"] == "composter"]
+        self.assertEqual(sum(c["effective_sb_xp"] for c in comp_opps), 305)
+        self.assertEqual(len(comp_opps), 125)
+
+        # Budgeted check: prerequisite order honored per track (to_level 1 before 2 before 3)
+        res_bud = sb_sbxp.compute_cheapest_sbxp(detail=detail_fresh, prices=prices, budget=100_000.0, top=0)
+        self.assertLessEqual(res_bud["budget_used"], 100_000.0)
+        seen_by_track: dict[str, list[int]] = {}
+        for c in res_bud["coin_opportunities"]:
+            if c["system"] == "composter":
+                meta = c["meta"]
+                seen_by_track.setdefault(meta["track"], []).append(meta["to_level"])
+        for track, levels in seen_by_track.items():
+            self.assertEqual(levels, list(range(1, len(levels) + 1)), f"Out-of-order {track}: {levels}")
+
+        # Partial progress: speed at Lv 7 (7 SB XP earned -> 298 remaining)
+        detail_partial = {
+            "misc": {"fairy_souls": 295},
+            "garden": {
+                "enabled": True,
+                "level": 5,
+                "brass": 500,
+                "composter": {"upgrades": {"speed": 7}},
+            },
+        }
+        res_part = sb_sbxp.compute_cheapest_sbxp(detail=detail_partial, prices=prices, top=0)
+        self.assertEqual(res_part["free_summary"]["composter_summary"]["sb_xp_earned"], 7)
+        self.assertEqual(res_part["free_summary"]["composter_summary"]["sb_xp_remaining"], 298)
+        speed_lvls = [
+            c["meta"]["to_level"]
+            for c in res_part["coin_opportunities"]
+            if c["system"] == "composter" and c["meta"]["track"] == "speed"
+        ]
+        self.assertEqual(speed_lvls[0], 8)
+        self.assertEqual(len(speed_lvls), 18)
+
+        # Ironman: coin_opportunities empty, composter_progression lists next tiers
+        res_im = sb_sbxp.compute_cheapest_sbxp(detail=detail_partial, prices=prices, ironman=True, top=0)
+        self.assertEqual(res_im["coin_opportunities"], [])
+        self.assertEqual(len(res_im["free_opportunities"]["composter_progression"]), 5)
+        self.assertEqual(res_im["free_summary"]["total_guaranteed_free_sb_xp"], 0)
+
+        # Locked garden: no composter coin opportunities
+        detail_locked = {"misc": {"fairy_souls": 295}, "garden": {"enabled": False}}
+        res_locked = sb_sbxp.compute_cheapest_sbxp(detail=detail_locked, prices=prices, top=0)
+        self.assertFalse(res_locked["free_summary"]["composter_summary"]["enabled"])
+        self.assertEqual(res_locked["free_summary"]["composter_summary"]["sb_xp_remaining"], 0)
+        self.assertEqual([c for c in res_locked["coin_opportunities"] if c["system"] == "composter"], [])
+
+    def test_trophy_fish_and_frogs_milestone_sbxp_and_ironman(self):
+        detail = {
+            "misc": {"fairy_souls": 295},
+            "leveling": {
+                "completed_tasks": [
+                    "TROPHY_COMMON_FROG_BRONZE",  # +3 SB XP (42 remaining)
+                ]
+            },
+            "fishing": {
+                "trophy_fish": {
+                    "total_caught": 50,
+                    "tiers": {
+                        "blobfish": {"bronze": 10, "silver": 2, "gold": 0, "diamond": 0},  # 4+8=12 earned, 48 rem
+                        "sulphur_skitter": {"bronze": 20, "silver": 10, "gold": 5, "diamond": 1},  # 60 earned, 0 rem
+                    },
+                },
+                "items_fished": {"trophy_frog": 5},
+            },
+        }
+        res = sb_sbxp.compute_cheapest_sbxp(detail=detail, top=0)
+        tsum = res["free_summary"]["trophy_fishing_summary"]
+        self.assertEqual(tsum["ci_earned_xp"], 72)
+        self.assertEqual(tsum["ci_max_xp"], 1080)
+        self.assertEqual(tsum["ci_remaining_xp"], 1008)
+        self.assertEqual(tsum["frogs_earned_xp"], 3)
+        self.assertEqual(tsum["frogs_max_xp"], 540)
+        self.assertEqual(tsum["frogs_remaining_xp"], 537)
+        self.assertEqual(tsum["total_remaining_xp"], 1545)
+
+        # No coin leakage & no guaranteed free inflation
+        self.assertEqual(res["coin_opportunities"], [])
+        self.assertEqual(res["free_summary"]["total_guaranteed_free_sb_xp"], 0)
+
+        tf_entries = res["free_opportunities"]["trophy_fishing"]
+        tf_ids = [(e["domain"], e["id"]) for e in tf_entries]
+        # Completed diamond fish must not appear; each species appears at most once
+        self.assertNotIn(("crimson_isle", "sulphur_skitter"), tf_ids)
+        self.assertEqual(len(tf_ids), len(set(tf_ids)))
+
+        # Ironman keeps trophy fishing progression visible
+        res_im = sb_sbxp.compute_cheapest_sbxp(detail=detail, ironman=True, top=0)
+        self.assertEqual(res_im["free_summary"]["trophy_fishing_summary"]["total_remaining_xp"], 1545)
+        self.assertTrue(len(res_im["free_opportunities"]["trophy_fishing"]) > 0)
+        out = sb_sbxp.format_cheapest_sbxp(res_im)
+        self.assertIn("Trophy", out)
+
 
 if __name__ == "__main__":
     unittest.main()

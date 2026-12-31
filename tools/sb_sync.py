@@ -1711,6 +1711,72 @@ def _backup_prev_detail(
     return None
 
 
+def _garden_brass_val(garden_obj: dict) -> object:
+    if not garden_obj:
+        return None
+    if "brass" in garden_obj and garden_obj.get("brass") is not None:
+        return garden_obj.get("brass")
+    return garden_obj.get("copper")
+
+
+def _count_unique_str_list(val: object) -> int | None:
+    if not isinstance(val, list):
+        return None
+    return len({s.strip() for s in val if isinstance(s, str) and s.strip()})
+
+
+def _sum_nonneg_int_dict(val: object) -> int | None:
+    if not isinstance(val, dict):
+        return None
+    total = 0
+    for v in val.values():
+        if isinstance(v, bool) or v is None:
+            continue
+        if isinstance(v, (int, float)) and math.isfinite(v):
+            total += max(0, int(v))
+    return total
+
+
+_TROPHY_FROG_TASK_IDS: frozenset[str] = frozenset({
+    "COMMON_FROG",
+    "LEAP_FROG",
+    "WETLANDS_FROG",
+    "REALITY_HOPPER",
+    "EXPLODING_FROG",
+    "BLESSED_FROG",
+    "BULLFROG",
+    "SEA_FROG",
+    "CAVE_FROG",
+    "HIGHLANDS_FROG",
+    "TREE_FROG",
+    "PUDDLE_JUMPER",
+})
+_TROPHY_FROG_TASK_TIERS: tuple[str, ...] = ("BRONZE", "SILVER", "GOLD", "DIAMOND")
+
+
+def _count_unlocked_trophy_frogs(leveling_obj: dict) -> int | None:
+    if not leveling_obj or "completed_tasks" not in leveling_obj:
+        return None
+    raw_tasks = leveling_obj.get("completed_tasks")
+    if not isinstance(raw_tasks, list):
+        return None
+    unlocked: set[str] = set()
+    for entry in raw_tasks:
+        if not isinstance(entry, str):
+            continue
+        up = entry.strip().upper()
+        if not up.startswith("TROPHY_"):
+            continue
+        for tier in _TROPHY_FROG_TASK_TIERS:
+            suffix = f"_{tier}"
+            if up.endswith(suffix):
+                fid = up[len("TROPHY_") : -len(suffix)]
+                if fid in _TROPHY_FROG_TASK_IDS:
+                    unlocked.add(fid)
+                break
+    return len(unlocked)
+
+
 def compute_sync_diff(prev_detail: dict | None, new_detail: dict | None) -> dict:
     """Compute a structured progression delta between two profile_detail snapshots."""
     if not isinstance(prev_detail, dict) or not isinstance(new_detail, dict):
@@ -1763,6 +1829,22 @@ def compute_sync_diff(prev_detail: dict | None, new_detail: dict | None) -> dict
     new_best = _as_dict(new_detail.get("bestiary"))
     prev_misc = _as_dict(prev_detail.get("misc"))
     new_misc = _as_dict(new_detail.get("misc"))
+    prev_garden = _as_dict(prev_detail.get("garden"))
+    new_garden = _as_dict(new_detail.get("garden"))
+    prev_glacite = _as_dict(prev_detail.get("glacite"))
+    new_glacite = _as_dict(new_detail.get("glacite"))
+    prev_safari = _as_dict(prev_detail.get("safari"))
+    new_safari = _as_dict(new_detail.get("safari"))
+    prev_fishing = _as_dict(prev_detail.get("fishing"))
+    new_fishing = _as_dict(new_detail.get("fishing"))
+    prev_crimson = _as_dict(prev_detail.get("crimson"))
+    new_crimson = _as_dict(new_detail.get("crimson"))
+    prev_tf_block = _as_dict(prev_fishing.get("trophy_fish"))
+    new_tf_block = _as_dict(new_fishing.get("trophy_fish"))
+    prev_tf_total = prev_tf_block["total_caught"] if "total_caught" in prev_tf_block else prev_crimson.get("trophy_fish_total")
+    new_tf_total = new_tf_block["total_caught"] if "total_caught" in new_tf_block else new_crimson.get("trophy_fish_total")
+    prev_matriarch = _as_dict(prev_crimson.get("matriarch"))
+    new_matriarch = _as_dict(new_crimson.get("matriarch"))
 
     skills_ok = _vis_both("skills")
     banking_ok = _vis_both("banking")
@@ -1787,6 +1869,16 @@ def compute_sync_diff(prev_detail: dict | None, new_detail: dict | None) -> dict
         ("pet_score", prev_pets.get("pet_score"), new_pets.get("pet_score")),
         ("bestiary_kills", prev_best.get("total_kills"), new_best.get("total_kills")),
         ("bestiary_families", prev_best.get("families_count"), new_best.get("families_count")),
+        ("garden_level", prev_garden.get("level"), new_garden.get("level")),
+        ("garden_brass", _garden_brass_val(prev_garden), _garden_brass_val(new_garden)),
+        ("garden_visitors_unique", prev_garden.get("unique_visitors"), new_garden.get("unique_visitors")),
+        ("glacite_fossils_donated", _count_unique_str_list(prev_glacite.get("fossils_donated")), _count_unique_str_list(new_glacite.get("fossils_donated"))),
+        ("glacite_corpses_total", _sum_nonneg_int_dict(prev_glacite.get("corpses_looted")), _sum_nonneg_int_dict(new_glacite.get("corpses_looted"))),
+        ("safari_discovered", _count_unique_str_list(prev_safari.get("discovered_critters")), _count_unique_str_list(new_safari.get("discovered_critters"))),
+        ("trophy_fish_total", prev_tf_total, new_tf_total),
+        ("trophy_frogs_unlocked", _count_unlocked_trophy_frogs(prev_lvl), _count_unlocked_trophy_frogs(new_lvl)),
+        ("crimson_dojo_score", prev_crimson.get("dojo_score"), new_crimson.get("dojo_score")),
+        ("crimson_matriarch_pearls", prev_matriarch.get("pearls_collected"), new_matriarch.get("pearls_collected")),
     ]
     if skills_ok:
         scalar_specs.append(("skill_avg", prev_lvl.get("skill_avg"), new_lvl.get("skill_avg")))
@@ -1932,6 +2024,16 @@ def format_sync_diff(diff_res: dict) -> str:
         ("museum_value", "Museum Value", True),
         ("bestiary_kills", "Bestiary Kills", True),
         ("bestiary_families", "Bestiary Families", False),
+        ("garden_level", "Garden Lv", False),
+        ("garden_brass", "Garden Brass", False),
+        ("garden_visitors_unique", "Garden Unique Visitors", False),
+        ("glacite_fossils_donated", "Glacite Fossils", False),
+        ("glacite_corpses_total", "Frozen Corpses Looted", False),
+        ("safari_discovered", "Safari Critters", False),
+        ("trophy_fish_total", "Trophy Fish Caught", False),
+        ("trophy_frogs_unlocked", "Trophy Frogs Unlocked", False),
+        ("crimson_dojo_score", "Crimson Dojo Score", False),
+        ("crimson_matriarch_pearls", "Matriarch Pearls", False),
     )
     for key, label, compact in scalar_labels:
         if key not in ch:

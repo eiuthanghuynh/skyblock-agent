@@ -35,8 +35,9 @@ Always verify facts in this priority order to stay accurate and token-efficient:
 
 4. **Profile Sync, Inspection & Progression Optimizers (Cross-Reference):**
    - Profile sync + progression delta: `python tools/sb_sync.py [--diff]` (or `--local-only`)
-   - Profile/mod inspection: `python tools/sb_inspect.py <section> [--format text|json]`
-   - Deterministic optimizers (`--mode auto|normal|ironman`, `--format text|json|md`): `missing-mp`, `donatable-museum`, `cheapest-minions`, `forge-profit`, `bits-roi`, `bestiary-plan`, `cheapest-pets`, `essence-shop`, `cheapest-sbxp`, `rift-checklist`, `cheapest-attributes`, `shard-plan`
+   - Profile/mod inspection (`glacite`, `foraging`, `safari`, `fishing`, upgraded `garden`/`crimson`, etc.): `python tools/sb_inspect.py <section> [--format text|json]`
+   - Deterministic optimizers (`--mode auto|normal|ironman`, `--format text|json|md`): `missing-mp`, `donatable-museum`, `cheapest-minions`, `forge-profit`, `bits-roi`, `bestiary-plan`, `cheapest-pets`, `essence-shop`, `cheapest-sbxp`, `garden-roi`, `greenhouse-plan`, `hotm-plan`, `mining-gear`, `hotf-plan`, `trophy-fishing`, `dungeon-plan`, `slayer-plan`, `rift-checklist`, `cheapest-attributes`, `shard-plan`
+   - Hybrid modpack repos (`mc_local.resolve_modpack_repo_file` over `neurepo`, `shrepo`, `meowdding-repo-cache`, `skyblocker`) & read-only mod data (`SkyHanni`, `SkyBlockAPI`, `Feesh`) supplement API-blind fields (Golemforge 3ch/19t, active Mining Comms, Hina/Helia chapters, per-frog catch/pity counts, Outpost/Marvin, Greenhouse timers, Slayer RNG Meter XP) with explicit disclaimers.
    - Cross-platform read-only log watcher (`schtasks` / `launchd` / `systemd`): `python tools/sb_watch.py <status|run|stop|install-task|uninstall-task>`
 
 5. **Community Meta & Patch Notes Verification:**
