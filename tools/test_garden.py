@@ -479,6 +479,269 @@ class TestGarden(unittest.TestCase):
         self.assertFalse(sb_garden.compute_garden_roi(None, prices)["enabled"])
         self.assertFalse(sb_garden.compute_greenhouse_plan(None, prices)["greenhouse_unlocked"])
 
+    def test_garden_plot_grid_coords_and_api_mapping(self):
+        self.assertEqual(len(sb_garden.GARDEN_PLOT_GRID_COORDS), 25)
+        self.assertEqual(sb_garden.GARDEN_PLOT_GRID_COORDS[0], (2, 2))
+        # Skyblocker index 17 = y*5 + x = 3*5 + 2 = (2, 3) -> Plot 4
+        self.assertEqual(sb_garden.GARDEN_PLOT_GRID_COORDS[4], (2, 3))
+        self.assertEqual(sb_garden.GARDEN_PLOT_GRID_COORDS[21], (0, 0))
+        self.assertEqual(sb_garden.GARDEN_PLOT_GRID_COORDS[24], (4, 4))
+        self.assertEqual(len(set(sb_garden.GARDEN_PLOT_GRID_COORDS.values())), 25)
+
+        self.assertEqual(len(sb_garden.API_PLOT_KEY_TO_ID), 24)
+        self.assertEqual(sb_garden.API_PLOT_KEY_TO_ID["beginner_1"], 2)
+        self.assertEqual(sb_garden.API_PLOT_KEY_TO_ID["beginner_2"], 1)
+        self.assertEqual(sb_garden.API_PLOT_KEY_TO_ID["beginner_3"], 4)
+        self.assertEqual(sb_garden.API_PLOT_KEY_TO_ID["beginner_4"], 3)
+        self.assertEqual(sb_garden.API_PLOT_KEY_TO_ID["advanced_3"], 17)
+        self.assertEqual(sb_garden.API_PLOT_KEY_TO_ID["expert_4"], 24)
+
+    def test_build_garden_plots_grid_merges_all_3_mods_and_96x96_coords(self):
+        inst = self.root / "mc_plots_merge"
+        uuid = "0" * 32
+        prof_id = "1" * 32
+        (inst / "config" / "skyblockapi").mkdir(parents=True)
+        (inst / "config" / "skyhanni").mkdir(parents=True)
+        (inst / "config" / "skyblocker" / "garden_plots").mkdir(parents=True)
+
+        # SkyBlockAPI plots.json (out of order): Plot 2 has deskIcon=wheat + 2 pests; Plot 5 is greenhouse
+        (inst / "config" / "skyblockapi" / "plots.json").write_text(
+            json.dumps(
+                {
+                    "@skyblockapi:data": {
+                        uuid: {
+                            "Banana": [
+                                {
+                                    "id": 2,
+                                    "name": "2",
+                                    "pest": {"pest": 2, "inaccurate": False},
+                                    "deskIcon": "minecraft:wheat",
+                                    "isGreenhouse": False,
+                                    "locked": False,
+                                },
+                                {
+                                    "id": 5,
+                                    "name": "GH1",
+                                    "pest": {"pest": 0, "inaccurate": False},
+                                    "isGreenhouse": True,
+                                    "locked": False,
+                                },
+                                {
+                                    "id": 0,
+                                    "name": "",
+                                    "pest": {"pest": 0, "inaccurate": False},
+                                    "deskIcon": "minecraft:dark_oak_planks",
+                                    "isGreenhouse": False,
+                                    "locked": False,
+                                },
+                            ]
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # SkyHanni: Plot 1 has custom name "Potato Lane" + sprayExpiryTime active;
+        # Plot 3 has plotIcon=MELON + uncleared=True;
+        # Plot 4 (x=2, y=3 -> wx in [-48, 48), wz in [48, 144)) via cropLastFarmedLocations
+        now_ms = 1_800_000_000_000
+        (inst / "config" / "skyhanni" / "config.json").write_text(
+            json.dumps(
+                {
+                    "storage": {
+                        "players": {
+                            uuid: {
+                                "profiles": {
+                                    "Banana": {
+                                        "garden": {
+                                            "plotData": {
+                                                "1": {
+                                                    "id": 1,
+                                                    "name": "Potato Lane",
+                                                    "pests": 0,
+                                                    "sprayExpiryTime": now_ms + 600_000,
+                                                    "locked": False,
+                                                    "uncleared": False,
+                                                },
+                                                "3": {
+                                                    "id": 3,
+                                                    "name": "3",
+                                                    "pests": 1,
+                                                    "locked": False,
+                                                    "uncleared": True,
+                                                },
+                                            },
+                                            "plotIcon": {"plotList": {"3": "MELON"}},
+                                            "cropLastFarmedLocations": {
+                                                "CARROT_ITEM": "10.0:70.0:80.0"
+                                            },
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Skyblocker: index 18 (y=3, x=3 -> Plot 8) = sugar_cane
+        sbk = [None] * 25
+        sbk[18] = {"icon": "minecraft:sugar_cane", "name": "8"}
+        (inst / "config" / "skyblocker" / "garden_plots" / f"{prof_id}.json").write_text(
+            json.dumps(sbk), encoding="utf-8"
+        )
+
+        detail = _make_unlocked_detail()
+        grid_res = sb_garden.build_garden_plots_grid(detail, instance_dir=inst, now_ms=now_ms)
+        self.assertEqual(len(grid_res["grid"]), 5)
+        self.assertEqual(len(grid_res["grid"][0]), 5)
+
+        cells = {c["plot_id"]: c for row in grid_res["grid"] for c in row}
+        self.assertEqual(cells[0]["status"], "barn")
+        self.assertEqual(cells[2]["detected_crop"], "Wheat")
+        self.assertEqual(cells[2]["crop_source"], "desk_icon")
+        self.assertEqual(cells[2]["pests"], 2)
+
+        self.assertEqual(cells[1]["detected_crop"], "Potato")
+        self.assertEqual(cells[1]["crop_source"], "plot_name")
+        self.assertTrue(cells[1]["spray_active"])
+
+        self.assertEqual(cells[3]["status"], "uncleared")
+        self.assertEqual(cells[3]["detected_crop"], "Melon")
+        self.assertEqual(cells[3]["crop_source"], "skyhanni_icon")
+        self.assertEqual(cells[3]["pests"], 1)
+
+        self.assertEqual(cells[4]["x"], 2)
+        self.assertEqual(cells[4]["y"], 3)
+        self.assertEqual(cells[4]["detected_crop"], "Carrot")
+        self.assertEqual(cells[4]["crop_source"], "farm_coords")
+
+        self.assertEqual(cells[8]["x"], 3)
+        self.assertEqual(cells[8]["y"], 3)
+        self.assertEqual(cells[8]["detected_crop"], "Sugar Cane")
+        self.assertEqual(cells[8]["crop_source"], "skyblocker")
+
+        self.assertEqual(cells[5]["status"], "greenhouse")
+        self.assertTrue(cells[5]["is_greenhouse"])
+        self.assertEqual(cells[21]["status"], "locked")
+
+        self.assertEqual(grid_res["unlocked_count"], 8)
+        self.assertEqual(grid_res["locked_count"], 16)
+        self.assertEqual(sorted(grid_res["pest_plots"]), [2, 3])
+        self.assertEqual(grid_res["greenhouse_plots"], [5])
+        self.assertEqual(grid_res["uncleared_plots"], [3])
+        self.assertIn("Hypixel", grid_res["preset_limitation_note"])
+        self.assertIn("/desk", grid_res["preset_limitation_note"])
+
+    def test_compute_garden_plot_plan_stage_aware_early_mid_and_locked(self):
+        # 1. Early (unlocked_count <= 8): 6 unlocked plots favoring y=1 [15,5,1,6,16] (already has 5,1,6 = 3 unlocked)
+        early_detail = _make_unlocked_detail()
+        early_detail["garden"]["level"] = 5
+        early_detail["garden"]["unlocked_plots"] = 6
+        early_detail["garden"]["unlocked_plots_ids"] = [
+            "beginner_1", "beginner_2", "beginner_3", "beginner_4",
+            "intermediate_1", "intermediate_3",
+        ]  # plots 2, 1, 4, 3, 5, 6
+        plan_early = sb_garden.compute_garden_plot_plan(early_detail)
+        self.assertEqual(plan_early["stage"], "early")
+        self.assertEqual(plan_early["superfarm_lane"]["plot_ids"], [15, 5, 1, 6, 16])
+        rec_early = {c["plot_id"]: c for row in plan_early["recommended_grid"] for c in row}
+        self.assertEqual(rec_early[15]["recommended_action"], "unlock_next")
+        self.assertEqual(rec_early[16]["recommended_action"], "unlock_next")
+        # Lowest milestone & missing gold should be prioritized (e.g., Potato/Pumpkin/Sugar Cane before Wheat which already has Gold)
+        self.assertNotEqual(rec_early[1]["recommended_crop"], "Wheat")
+
+        # 2. Garden 7+ with 0 Greenhouse plots marked -> reserves 1-3 adjacent Greenhouse plots while preserving 5-plot lane
+        mid_detail = _make_unlocked_detail()
+        mid_detail["garden"]["level"] = 8
+        plan_mid = sb_garden.compute_garden_plot_plan(mid_detail)
+        rec_mid = {c["plot_id"]: c for row in plan_mid["recommended_grid"] for c in row}
+        gh_reserved = [pid for pid, cell in rec_mid.items() if cell["recommended_action"] == "greenhouse"]
+        self.assertTrue(1 <= len(gh_reserved) <= 3)
+        self.assertTrue(set(gh_reserved).issubset({1, 2, 3, 4, 5, 6, 7, 8}))
+        # Chosen 5-plot Superfarm lane must not lose its unlocked plots to Greenhouse
+        lane_ids = set(plan_mid["superfarm_lane"]["plot_ids"])
+        self.assertEqual(lane_ids & set(gh_reserved), set())
+
+        # 3. Locked Garden -> starter unlock guide for plots 1, 2, 3, 4 around Barn
+        locked_detail = {
+            "meta": {"profile_name": "Banana", "mode": "normal"},
+            "garden": {"enabled": False, "level": 0, "xp": 0, "brass": 0},
+        }
+        plan_locked = sb_garden.compute_garden_plot_plan(locked_detail)
+        self.assertFalse(plan_locked["enabled"])
+        self.assertEqual(plan_locked["stage"], "locked")
+        rec_locked = {c["plot_id"]: c for row in plan_locked["recommended_grid"] for c in row}
+        for pid in (1, 2, 3, 4):
+            self.assertEqual(rec_locked[pid]["recommended_action"], "unlock_next")
+        txt_locked = sb_garden.format_garden_plot_plan(plan_locked)
+        self.assertIn("Current 5x5", txt_locked)
+        self.assertIn("Recommended 5x5", txt_locked)
+        self.assertIn("/desk", txt_locked)
+
+    def test_garden_plots_cli_and_inspect_json_integration(self):
+        detail_im = _make_unlocked_detail(mode="ironman")
+        with (
+            mock.patch.object(sb_opt, "_load_runtime_context", return_value=(detail_im, {"profile_name": "Banana"}, sb_prices.MarketPrices(), [], None)),
+            mock.patch.object(sb_prices, "load_market_prices", side_effect=AssertionError("garden-plots must not fetch prices")),
+        ):
+            for argv in (
+                ["garden-plots", "--format", "json"],
+                ["--format", "md", "garden-plots", "--mode", "ironman"],
+                ["garden-plots", "--format", "text"],
+            ):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = sb_opt.main(argv)
+                self.assertEqual(rc, 0)
+                out = buf.getvalue()
+                if "json" in argv:
+                    parsed = json.loads(out)
+                    self.assertIn("current_grid", parsed)
+                    self.assertIn("recommended_grid", parsed)
+                elif "md" in argv:
+                    self.assertIn("# Skyblock Optimizer: `garden-plots`", out)
+                    self.assertIn("```text", out)
+                else:
+                    self.assertIn("5x5", out)
+
+        # detail is None fallback returns exit 0
+        with (
+            mock.patch.object(sb_opt, "_load_runtime_context", return_value=(None, {"profile_name": "Banana"}, sb_prices.MarketPrices(), [], None)),
+            mock.patch.object(sb_prices, "load_market_prices", side_effect=AssertionError("garden-plots must not fetch prices")),
+        ):
+            buf_none = io.StringIO()
+            with contextlib.redirect_stdout(buf_none):
+                rc_none = sb_opt.main(["garden-plots", "--format", "json"])
+            self.assertEqual(rc_none, 0)
+            self.assertFalse(json.loads(buf_none.getvalue())["enabled"])
+
+        # sb_inspect garden --format json exposes plots_grid & text includes plot summary line
+        detail_path = self.root / "profile_detail.json"
+        cfg_path = self.root / "config.json"
+        detail_path.write_text(json.dumps(detail_im), encoding="utf-8")
+        cfg_path.write_text(json.dumps({"profile_name": "Banana", "uuid": "0" * 32}), encoding="utf-8")
+        with (
+            mock.patch.object(sb_inspect, "DETAIL_PATH", detail_path),
+            mock.patch.object(sb_inspect, "CONFIG_PATH", cfg_path),
+        ):
+            buf_j = io.StringIO()
+            with contextlib.redirect_stdout(buf_j):
+                sb_inspect.main(["garden", "--format", "json"])
+            j_out = json.loads(buf_j.getvalue())
+            self.assertIn("plots_grid", j_out)
+            self.assertEqual(len(j_out["plots_grid"]["grid"]), 5)
+
+            buf_t = io.StringIO()
+            with contextlib.redirect_stdout(buf_t):
+                sb_inspect.main(["garden"])
+            txt_out = buf_t.getvalue()
+            self.assertIn("Plot Grid:", txt_out)
+            self.assertIn("Pests:", txt_out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

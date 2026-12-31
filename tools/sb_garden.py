@@ -2,6 +2,7 @@
 """Garden, Composter, Jacob's/Anita, Greenhouse (0.27.2), Mutations, and Garden Chips planner."""
 
 from copy import deepcopy
+import datetime
 import json
 import math
 from pathlib import Path
@@ -61,6 +62,131 @@ JACOBS_BRACKETS: dict[str, int] = {
 FARMING_CAP_GOLD_UNIQUE_REQUIRED = 10
 MAX_LARVA_CONSUMED = 5
 TOTAL_PLOTS = 24
+
+# Exact verified 5x5 Garden Plot Grid (from skyhanni/neurepo/constants/garden.json)
+# (x, y) where x in 0..4 (col left->right), y in 0..4 (row top->bottom).
+GARDEN_PLOT_GRID_COORDS: dict[int, tuple[int, int]] = {
+    21: (0, 0), 13: (1, 0), 9: (2, 0), 14: (3, 0), 22: (4, 0),
+    15: (0, 1), 5: (1, 1), 1: (2, 1), 6: (3, 1), 16: (4, 1),
+    10: (0, 2), 2: (1, 2), 0: (2, 2), 3: (3, 2), 11: (4, 2),
+    17: (0, 3), 7: (1, 3), 4: (2, 3), 8: (3, 3), 18: (4, 3),
+    23: (0, 4), 19: (1, 4), 12: (2, 4), 20: (3, 4), 24: (4, 4),
+}
+_COORDS_TO_PLOT_ID: dict[tuple[int, int], int] = {
+    coord: pid for pid, coord in GARDEN_PLOT_GRID_COORDS.items()
+}
+
+API_PLOT_KEY_TO_ID: dict[str, int] = {
+    "beginner_1": 2,
+    "beginner_2": 1,
+    "beginner_3": 4,
+    "beginner_4": 3,
+    "intermediate_1": 5,
+    "intermediate_2": 7,
+    "intermediate_3": 6,
+    "intermediate_4": 8,
+    "advanced_1": 15,
+    "advanced_2": 10,
+    "advanced_3": 17,
+    "advanced_4": 13,
+    "advanced_5": 19,
+    "advanced_6": 9,
+    "advanced_7": 12,
+    "advanced_8": 14,
+    "advanced_9": 20,
+    "advanced_10": 16,
+    "advanced_11": 11,
+    "advanced_12": 18,
+    "expert_1": 21,
+    "expert_2": 23,
+    "expert_3": 22,
+    "expert_4": 24,
+}
+PLOT_ID_TO_API_KEY: dict[int, str] = {
+    **{pid: key for key, pid in API_PLOT_KEY_TO_ID.items()},
+    0: "barn",
+}
+
+_PRESET_LIMITATION_NOTE = (
+    "Hypixel does not store preset filenames after pasting a plot. "
+    "Set each plot's Desk Icon or Name in /desk -> Configure Plots so crops are tracked directly."
+)
+
+_MC_ICON_TO_CROP: dict[str, str] = {
+    "minecraft:wheat": "Wheat",
+    "minecraft:hay_block": "Wheat",
+    "minecraft:wheat_seeds": "Wheat",
+    "minecraft:carrot": "Carrot",
+    "minecraft:carrots": "Carrot",
+    "minecraft:golden_carrot": "Carrot",
+    "minecraft:potato": "Potato",
+    "minecraft:potatoes": "Potato",
+    "minecraft:baked_potato": "Potato",
+    "minecraft:pumpkin": "Pumpkin",
+    "minecraft:carved_pumpkin": "Pumpkin",
+    "minecraft:jack_o_lantern": "Pumpkin",
+    "minecraft:melon": "Melon",
+    "minecraft:melon_slice": "Melon",
+    "minecraft:melon_block": "Melon",
+    "minecraft:sugar_cane": "Sugar Cane",
+    "minecraft:reeds": "Sugar Cane",
+    "minecraft:cactus": "Cactus",
+    "minecraft:cocoa_beans": "Cocoa Beans",
+    "minecraft:cocoa": "Cocoa Beans",
+    "minecraft:ink_sack:3": "Cocoa Beans",
+    "minecraft:red_mushroom": "Mushroom",
+    "minecraft:brown_mushroom": "Mushroom",
+    "minecraft:mushroom_stew": "Mushroom",
+    "minecraft:nether_wart": "Nether Wart",
+    "minecraft:nether_stalk": "Nether Wart",
+    "minecraft:sunflower": "Sunflower",
+    "minecraft:double_plant": "Sunflower",
+    "minecraft:cornflower": "Moonflower",
+    "minecraft:blue_orchid": "Moonflower",
+    "minecraft:rose_bush": "Wild Rose",
+    "minecraft:poppy": "Wild Rose",
+    "minecraft:red_rose": "Wild Rose",
+    "WHEAT": "Wheat",
+    "ENCHANTED_WHEAT": "Wheat",
+    "ENCHANTED_HAY_BALE": "Wheat",
+    "CARROT_ITEM": "Carrot",
+    "CARROT": "Carrot",
+    "POTATO_ITEM": "Potato",
+    "POTATO": "Potato",
+    "PUMPKIN": "Pumpkin",
+    "MELON": "Melon",
+    "MELON_BLOCK": "Melon",
+    "SUGAR_CANE": "Sugar Cane",
+    "CACTUS": "Cactus",
+    "INK_SACK:3": "Cocoa Beans",
+    "INK_SACK-3": "Cocoa Beans",
+    "COCOA": "Cocoa Beans",
+    "MUSHROOM_COLLECTION": "Mushroom",
+    "RED_MUSHROOM": "Mushroom",
+    "BROWN_MUSHROOM": "Mushroom",
+    "NETHER_STALK": "Nether Wart",
+    "NETHER_WART": "Nether Wart",
+    "DOUBLE_PLANT": "Sunflower",
+    "SUNFLOWER": "Sunflower",
+    "MOONFLOWER": "Moonflower",
+    "WILD_ROSE": "Wild Rose",
+}
+
+_PLOT_NAME_CROP_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\bwheat\b", re.IGNORECASE), "Wheat"),
+    (re.compile(r"\bcarrots?\b", re.IGNORECASE), "Carrot"),
+    (re.compile(r"\bpotato(?:es)?\b", re.IGNORECASE), "Potato"),
+    (re.compile(r"\bpumpkins?\b", re.IGNORECASE), "Pumpkin"),
+    (re.compile(r"\bmelons?\b", re.IGNORECASE), "Melon"),
+    (re.compile(r"\b(?:sugar\s*cane|cane)\b", re.IGNORECASE), "Sugar Cane"),
+    (re.compile(r"\bcactus(?:es)?\b", re.IGNORECASE), "Cactus"),
+    (re.compile(r"\bcocoa(?:\s*beans?)?\b", re.IGNORECASE), "Cocoa Beans"),
+    (re.compile(r"\b(?:mushrooms?|shrooms?)\b", re.IGNORECASE), "Mushroom"),
+    (re.compile(r"\b(?:nether\s*wart|warts?)\b", re.IGNORECASE), "Nether Wart"),
+    (re.compile(r"\bsunflowers?\b", re.IGNORECASE), "Sunflower"),
+    (re.compile(r"\bmoonflowers?\b", re.IGNORECASE), "Moonflower"),
+    (re.compile(r"\bwild\s*roses?\b", re.IGNORECASE), "Wild Rose"),
+)
 
 _CROP_DEFS: tuple[dict[str, Any], ...] = (
     {"id": "WHEAT", "name": "Wheat", "garden_req": 1, "personal_best": 1_000_000},
@@ -1101,6 +1227,8 @@ def build_garden_inspect(detail: dict | None, instance_dir: Path | None = None) 
     raw_skin = g.get("selected_barn_skin")
     selected_barn_skin = str(raw_skin).strip() if isinstance(raw_skin, str) and raw_skin.strip() else None
 
+    plots_grid = build_garden_plots_grid(d, instance_dir=instance_dir)
+
     return {
         "enabled": enabled,
         "currency": CURRENCY_NAME,
@@ -1119,6 +1247,7 @@ def build_garden_inspect(detail: dict | None, instance_dir: Path | None = None) 
             "unlocked_ids": unlocked_plots_ids,
             "farming_fortune_bonus": 3 * unlocked_plots,
         },
+        "plots_grid": plots_grid,
         "crops": crops_rows,
         "composter": composter,
         "greenhouse": greenhouse,
@@ -1159,6 +1288,25 @@ def format_garden_inspect(insp: dict[str, Any], flt: str | None = None) -> str:
         f"Larva: {insp.get('larva_consumed', 0)}/{insp.get('max_larva_consumed', MAX_LARVA_CONSUMED)} | "
         f"Barn Skin: {insp.get('selected_barn_skin') or 'default'}"
     )
+    pgrid = insp.get("plots_grid")
+    if isinstance(pgrid, dict):
+        pest_list = pgrid.get("pest_plots") or []
+        pest_str = ", ".join(f"#{pid}" for pid in pest_list) if pest_list else "none"
+        crop_counts: dict[str, int] = {}
+        for row in pgrid.get("grid") or []:
+            for cell in row or []:
+                crop = cell.get("detected_crop") if isinstance(cell, dict) else None
+                if crop:
+                    crop_counts[crop] = crop_counts.get(crop, 0) + 1
+        crops_str = (
+            ", ".join(f"{name} x{cnt}" for name, cnt in sorted(crop_counts.items()))
+            if crop_counts
+            else "none (set /desk icons)"
+        )
+        lines.append(
+            f"Plot Grid: {pgrid.get('unlocked_count', 0)}/{TOTAL_PLOTS} unlocked | "
+            f"Pests: {pest_str} | Identified Crops: {crops_str}"
+        )
 
     comp = insp.get("composter") or {}
     ups = comp.get("upgrades") or {}
@@ -1782,4 +1930,711 @@ def format_greenhouse_plan(res: dict[str, Any]) -> str:
         lines.append(f"Missing Mutations (top {len(missing_list)}):")
         for m in missing_list:
             lines.append(f"  - {m['name']} ({m['id']}, {m['rarity']})")
+    return "\n".join(lines)
+
+
+_CROP_ID_TO_NAME: dict[str, str] = {c["id"]: c["name"] for c in _CROP_DEFS}
+
+
+def _map_icon_to_crop(icon: object) -> str | None:
+    if not isinstance(icon, str):
+        return None
+    raw = icon.strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    if low in _MC_ICON_TO_CROP:
+        return _MC_ICON_TO_CROP[low]
+    upper = raw.upper()
+    if upper in _MC_ICON_TO_CROP:
+        return _MC_ICON_TO_CROP[upper]
+    no_ns = low.removeprefix("minecraft:")
+    if f"minecraft:{no_ns}" in _MC_ICON_TO_CROP:
+        return _MC_ICON_TO_CROP[f"minecraft:{no_ns}"]
+    if no_ns.upper() in _MC_ICON_TO_CROP:
+        return _MC_ICON_TO_CROP[no_ns.upper()]
+    return None
+
+
+def _map_name_to_crop(name: object) -> str | None:
+    if not isinstance(name, str):
+        return None
+    cleaned = _strip_mc(name).strip()
+    if not cleaned or cleaned.isdigit():
+        return None
+    if re.fullmatch(r"plot\s*#?\d+", cleaned, re.IGNORECASE):
+        return None
+    for pat, crop_name in _PLOT_NAME_CROP_PATTERNS:
+        if pat.search(cleaned):
+            return crop_name
+    return None
+
+
+def identify_plot_role(icon: str = "", name: str = "", *, is_barn: bool = False, is_greenhouse: bool = False) -> str:
+    """Map deskIcon/icon or custom plot name to canonical crop name, greenhouse, barn, or unassigned."""
+    if is_barn:
+        return "barn"
+    if is_greenhouse:
+        return "greenhouse"
+    crop = _map_icon_to_crop(icon) or _map_name_to_crop(name)
+    if crop:
+        return crop
+    cleaned_name = _strip_mc(name).strip().lower() if isinstance(name, str) else ""
+    if "greenhouse" in cleaned_name:
+        return "greenhouse"
+    return "unassigned"
+
+
+def _parse_farm_coord_xz(raw_loc: object) -> tuple[float, float] | None:
+    if isinstance(raw_loc, str):
+        parts = [p.strip() for p in re.split(r"[:,;\s]+", raw_loc.strip()) if p.strip()]
+        if len(parts) < 3:
+            return None
+        try:
+            wx = float(parts[0])
+            wz = float(parts[2])
+        except (TypeError, ValueError):
+            return None
+        if math.isfinite(wx) and math.isfinite(wz):
+            return wx, wz
+        return None
+    if isinstance(raw_loc, dict):
+        x_raw = raw_loc.get("x")
+        z_raw = raw_loc.get("z")
+        if isinstance(x_raw, bool) or isinstance(z_raw, bool) or x_raw is None or z_raw is None:
+            return None
+        try:
+            wx = float(x_raw)
+            wz = float(z_raw)
+        except (TypeError, ValueError):
+            return None
+        if math.isfinite(wx) and math.isfinite(wz):
+            return wx, wz
+    return None
+
+
+def _extract_farm_coord_crops(sh_garden: dict[str, Any]) -> dict[int, str]:
+    """Infer plot_id -> crop name from SkyHanni 96x96 cropLastFarmedLocations / cropStartLocations."""
+    out: dict[int, str] = {}
+    for key in ("cropLastFarmedLocations", "cropStartLocations"):
+        raw_map = sh_garden.get(key)
+        if not isinstance(raw_map, dict):
+            continue
+        for crop_key, loc_val in sorted(raw_map.items()):
+            cid = _normalize_crop_id(crop_key)
+            crop_name = _CROP_ID_TO_NAME.get(cid)
+            if not crop_name:
+                continue
+            xz = _parse_farm_coord_xz(loc_val)
+            if xz is None:
+                continue
+            wx, wz = xz
+            x_col = int(math.floor((wx + 240.0) / 96.0))
+            y_row = int(math.floor((wz + 240.0) / 96.0))
+            if 0 <= x_col <= 4 and 0 <= y_row <= 4:
+                pid = _COORDS_TO_PLOT_ID[(x_col, y_row)]
+                if pid != 0:
+                    out.setdefault(pid, crop_name)
+    return out
+
+
+def _extract_skyhanni_plot_maps(
+    sh_garden: dict[str, Any],
+) -> tuple[dict[int, dict[str, Any]], dict[int, str], dict[int, str]]:
+    plot_data: dict[int, dict[str, Any]] = {}
+    raw_pd = sh_garden.get("plotData")
+    if isinstance(raw_pd, dict):
+        for k, v in raw_pd.items():
+            if not isinstance(v, dict):
+                continue
+            raw_pid = v.get("id", k)
+            if isinstance(raw_pid, bool):
+                continue
+            try:
+                pid = int(float(raw_pid))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= pid <= 24:
+                plot_data[pid] = v
+
+    plot_icons: dict[int, str] = {}
+    raw_pi = sh_garden.get("plotIcon")
+    raw_list = raw_pi.get("plotList") if isinstance(raw_pi, dict) else None
+    if isinstance(raw_list, dict):
+        for k, v in raw_list.items():
+            try:
+                pid = int(k)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= pid <= 24 and isinstance(v, str) and v.strip():
+                plot_icons[pid] = v.strip()
+
+    farm_coord_crops = _extract_farm_coord_crops(sh_garden)
+    return plot_data, plot_icons, farm_coord_crops
+
+
+def build_garden_plots_grid(
+    detail: dict | None,
+    instance_dir: Path | None = None,
+    *,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """Merge Hypixel API unlocked_plots_ids with SkyBlockAPI, SkyHanni, and Skyblocker plot caches."""
+    d = detail if isinstance(detail, dict) else {}
+    g_raw = d.get("garden")
+    g = g_raw if isinstance(g_raw, dict) else {}
+    meta_raw = d.get("meta")
+    meta = meta_raw if isinstance(meta_raw, dict) else {}
+
+    uuid = str(meta.get("uuid") or "").strip()
+    profile_name = str(meta.get("profile_name") or "").strip()
+    profile_id = str(meta.get("profile_id") or "").strip()
+    enabled = bool(g.get("enabled") is True)
+
+    if now_ms is not None and not isinstance(now_ms, bool):
+        cur_ms = int(now_ms)
+    else:
+        cur_ms = int(datetime.datetime.now(datetime.timezone.utc).timestamp() * 1000)
+
+    api_unlocked_ids: set[int] = set()
+    raw_unlocked = g.get("unlocked_plots_ids")
+    if isinstance(raw_unlocked, list):
+        for raw_key in raw_unlocked:
+            if not isinstance(raw_key, str):
+                continue
+            pid = API_PLOT_KEY_TO_ID.get(raw_key.strip().lower())
+            if pid is not None:
+                api_unlocked_ids.add(pid)
+
+    sbapi_plots: dict[int, dict[str, Any]] = {}
+    sh_garden: dict[str, Any] = {}
+    skyblocker_plots: list[dict | None] = []
+    if instance_dir is not None:
+        if uuid and profile_name:
+            sbapi_plots = mc_local.read_skyblockapi_plots(instance_dir, uuid, profile_name)
+            sh_garden = mc_local.read_skyhanni_profile_section(instance_dir, uuid, profile_name, "garden")
+        if profile_id:
+            skyblocker_plots = mc_local.read_skyblocker_garden_plots(instance_dir, profile_id)
+
+    sh_plot_data, sh_plot_icons, farm_coord_crops = _extract_skyhanni_plot_maps(sh_garden)
+
+    sources_used: list[str] = []
+    if g:
+        sources_used.append("api")
+    if sbapi_plots:
+        sources_used.append("skyblockapi")
+    if sh_plot_data or sh_plot_icons or farm_coord_crops:
+        sources_used.append("skyhanni")
+    if any(isinstance(x, dict) for x in skyblocker_plots):
+        sources_used.append("skyblocker")
+
+    grid: list[list[dict[str, Any]]] = []
+    unlocked_count = 0
+    locked_count = 0
+    pest_plots: list[int] = []
+    greenhouse_plots: list[int] = []
+    uncleared_plots: list[int] = []
+    total_pests = 0
+    identified_crops_count = 0
+
+    for y in range(5):
+        row_cells: list[dict[str, Any]] = []
+        for x in range(5):
+            pid = _COORDS_TO_PLOT_ID[(x, y)]
+            api_key = PLOT_ID_TO_API_KEY.get(pid, "")
+            sbapi = sbapi_plots.get(pid) or {}
+            sh_pd = sh_plot_data.get(pid) or {}
+            sh_icon = sh_plot_icons.get(pid, "")
+            sbk = skyblocker_plots[y * 5 + x] if len(skyblocker_plots) == 25 else None
+            sbk_dict = sbk if isinstance(sbk, dict) else {}
+
+            if pid == 0:
+                locked = False
+            elif not enabled:
+                locked = True
+            elif api_unlocked_ids:
+                locked = pid not in api_unlocked_ids
+            elif "locked" in sbapi:
+                locked = sbapi.get("locked") is True
+            elif "locked" in sh_pd:
+                locked = sh_pd.get("locked") is True
+            else:
+                locked = True
+
+            raw_name = sbapi.get("name") or sh_pd.get("name") or sbk_dict.get("name") or ""
+            cleaned_name = _strip_mc(raw_name).strip()
+            if not cleaned_name:
+                cleaned_name = "Barn" if pid == 0 else str(pid)
+
+            desk_icon = str(sbapi.get("desk_icon") or sh_icon or sbk_dict.get("icon") or "").strip()
+
+            is_greenhouse = bool(
+                not locked
+                and pid != 0
+                and (
+                    sbapi.get("is_greenhouse") is True
+                    or sh_pd.get("greenhouse") is True
+                    or "greenhouse" in cleaned_name.lower()
+                )
+            )
+            uncleared = bool(not locked and pid != 0 and sh_pd.get("uncleared") is True)
+
+            if pid == 0:
+                status = "barn"
+            elif locked:
+                status = "locked"
+            elif is_greenhouse:
+                status = "greenhouse"
+            elif uncleared:
+                status = "uncleared"
+            else:
+                status = "unlocked"
+
+            pests = max(
+                _safe_nonneg_int(sbapi.get("pest"), 0),
+                _safe_nonneg_int(sh_pd.get("pests"), 0),
+            )
+            spray_raw = sh_pd.get("sprayExpiryTime")
+            spray_active = bool(
+                isinstance(spray_raw, (int, float))
+                and not isinstance(spray_raw, bool)
+                and math.isfinite(float(spray_raw))
+                and float(spray_raw) > cur_ms
+            )
+
+            detected_crop: str | None = None
+            crop_source = "none"
+            if pid != 0 and not locked:
+                c_desk = _map_icon_to_crop(sbapi.get("desk_icon"))
+                c_name = _map_name_to_crop(sbapi.get("name")) or _map_name_to_crop(sh_pd.get("name"))
+                c_sh_icon = _map_icon_to_crop(sh_icon)
+                c_coord = farm_coord_crops.get(pid)
+                c_sbk = _map_icon_to_crop(sbk_dict.get("icon")) or _map_name_to_crop(sbk_dict.get("name"))
+                if c_desk:
+                    detected_crop, crop_source = c_desk, "desk_icon"
+                elif c_name:
+                    detected_crop, crop_source = c_name, "plot_name"
+                elif c_sh_icon:
+                    detected_crop, crop_source = c_sh_icon, "skyhanni_icon"
+                elif c_coord:
+                    detected_crop, crop_source = c_coord, "farm_coords"
+                elif c_sbk:
+                    detected_crop, crop_source = c_sbk, "skyblocker"
+
+            if pid != 0:
+                if locked:
+                    locked_count += 1
+                else:
+                    unlocked_count += 1
+                if pests > 0:
+                    pest_plots.append(pid)
+                    total_pests += pests
+                if is_greenhouse:
+                    greenhouse_plots.append(pid)
+                if uncleared:
+                    uncleared_plots.append(pid)
+                if detected_crop is not None:
+                    identified_crops_count += 1
+
+            row_cells.append(
+                {
+                    "plot_id": pid,
+                    "x": x,
+                    "y": y,
+                    "api_key": api_key,
+                    "status": status,
+                    "name": cleaned_name,
+                    "desk_icon": desk_icon,
+                    "detected_crop": detected_crop,
+                    "crop_source": crop_source,
+                    "pests": pests,
+                    "spray_active": spray_active,
+                    "is_greenhouse": is_greenhouse,
+                }
+            )
+        grid.append(row_cells)
+
+    return {
+        "grid": grid,
+        "unlocked_count": unlocked_count,
+        "locked_count": locked_count,
+        "pest_plots": sorted(pest_plots),
+        "total_pests": total_pests,
+        "greenhouse_plots": sorted(greenhouse_plots),
+        "uncleared_plots": sorted(uncleared_plots),
+        "identified_crops_count": identified_crops_count,
+        "sources_used": sources_used,
+        "preset_limitation_note": _PRESET_LIMITATION_NOTE,
+    }
+
+
+_EARLY_SUPERFARM_LANES: tuple[dict[str, Any], ...] = (
+    {"axis": "row", "index": 1, "label": "Row y=1", "plot_ids": [15, 5, 1, 6, 16]},
+    {"axis": "row", "index": 3, "label": "Row y=3", "plot_ids": [17, 7, 4, 8, 18]},
+    {"axis": "col", "index": 1, "label": "Col x=1", "plot_ids": [13, 5, 2, 7, 19]},
+    {"axis": "col", "index": 3, "label": "Col x=3", "plot_ids": [14, 6, 3, 8, 20]},
+)
+
+_ALL_SUPERFARM_LANES: tuple[dict[str, Any], ...] = _EARLY_SUPERFARM_LANES + (
+    {"axis": "row", "index": 0, "label": "Row y=0", "plot_ids": [21, 13, 9, 14, 22]},
+    {"axis": "row", "index": 4, "label": "Row y=4", "plot_ids": [23, 19, 12, 20, 24]},
+    {"axis": "col", "index": 0, "label": "Col x=0", "plot_ids": [21, 15, 10, 17, 23]},
+    {"axis": "col", "index": 4, "label": "Col x=4", "plot_ids": [22, 16, 11, 18, 24]},
+)
+
+_BARN_ADJACENT_GREENHOUSE_CANDIDATES: tuple[int, ...] = (1, 2, 3, 4, 5, 6, 7, 8)
+_STARTER_RING_PLOTS: frozenset[int] = frozenset({1, 2, 3, 4})
+
+
+def _rank_priority_crops(insp: dict[str, Any]) -> list[dict[str, Any]]:
+    level = _safe_nonneg_int(insp.get("level"), 0)
+    req_map = {c["id"]: c["garden_req"] for c in _CROP_DEFS}
+    order_map = {c["id"]: idx for idx, c in enumerate(_CROP_DEFS)}
+    rows: list[dict[str, Any]] = []
+    for c in insp.get("crops") or []:
+        cid = c["id"]
+        g_req = req_map.get(cid, 1)
+        missing_gold = c.get("highest_bracket") not in ("gold", "platinum", "diamond")
+        rows.append(
+            {
+                "id": cid,
+                "name": c["name"],
+                "garden_req": g_req,
+                "unlocked": g_req <= max(1, level),
+                "missing_gold": missing_gold,
+                "collected": _safe_nonneg_int(c.get("collected"), 0),
+                "_order": order_map.get(cid, 99),
+            }
+        )
+    rows.sort(
+        key=lambda r: (
+            0 if r["unlocked"] else 1,
+            0 if r["missing_gold"] else 1,
+            r["collected"],
+            r["garden_req"],
+            r["_order"],
+        )
+    )
+    for r in rows:
+        r.pop("_order", None)
+    return rows
+
+
+def compute_garden_plot_plan(
+    detail: dict | None,
+    *,
+    ironman: bool = False,
+    instance_dir: Path | None = None,
+    now_ms: int | None = None,
+) -> dict[str, Any]:
+    """Build 2-layer 5x5 Garden plot plan: current_grid + stage-aware recommended_grid."""
+    d = detail if isinstance(detail, dict) else {}
+    insp = build_garden_inspect(d, instance_dir=instance_dir)
+    current_grid = build_garden_plots_grid(d, instance_dir=instance_dir, now_ms=now_ms)
+    cells_by_id: dict[int, dict[str, Any]] = {
+        cell["plot_id"]: cell
+        for row in current_grid["grid"]
+        for cell in row
+    }
+
+    enabled = bool(insp.get("enabled"))
+    level = _safe_nonneg_int(insp.get("level"), 0)
+    unlocked_count = current_grid["unlocked_count"]
+    priority_crops = _rank_priority_crops(insp)
+    unlocked_crops = [c for c in priority_crops if c["unlocked"]] or priority_crops
+
+    if not enabled:
+        stage = "locked"
+    elif unlocked_count <= 8:
+        stage = "early"
+    elif unlocked_count < TOTAL_PLOTS:
+        stage = "mid"
+    else:
+        stage = "late"
+
+    superfarm_lane: dict[str, Any] | None = None
+    unlock_next_ids: set[int] = set()
+    reserved_gh_ids: set[int] = set()
+    plot_crop_targets: dict[int, str] = {}
+
+    existing_gh_ids = set(current_grid["greenhouse_plots"])
+    gh_upgrades = (insp.get("greenhouse") or {}).get("upgrades") or {}
+    gh_target_slots = (
+        min(3, 1 + _safe_nonneg_int(gh_upgrades.get("plot_limit"), 0))
+        if (enabled and level >= GREENHOUSE_UNLOCK_GARDEN_LEVEL)
+        else 0
+    )
+
+    if not enabled:
+        unlock_next_ids = set(_STARTER_RING_PLOTS)
+    else:
+        unlocked_non_gh = {
+            pid for pid, cell in cells_by_id.items()
+            if pid != 0 and cell["status"] != "locked" and not cell["is_greenhouse"]
+        }
+        lane_pool = _EARLY_SUPERFARM_LANES if stage == "early" else _ALL_SUPERFARM_LANES
+
+        def _lane_score(lane: dict[str, Any]) -> tuple[int, int, int]:
+            pids = lane["plot_ids"]
+            has_unlocked = sum(1 for pid in pids if pid in unlocked_non_gh)
+            has_gh_conflict = sum(1 for pid in pids if pid in existing_gh_ids)
+            missing_cnt = sum(1 for pid in pids if cells_by_id[pid]["status"] == "locked")
+            return (has_unlocked, -has_gh_conflict, -missing_cnt)
+
+        best_lane = max(lane_pool, key=_lane_score)
+        best_pids = list(best_lane["plot_ids"])
+        lane_unlocked = [pid for pid in best_pids if cells_by_id[pid]["status"] != "locked" and not cells_by_id[pid]["is_greenhouse"]]
+        lane_missing = [pid for pid in best_pids if cells_by_id[pid]["status"] == "locked"]
+        unlock_next_ids.update(lane_missing)
+
+        top_crop_name = unlocked_crops[0]["name"] if unlocked_crops else "Wheat"
+        superfarm_lane = {
+            "axis": best_lane["axis"],
+            "index": best_lane["index"],
+            "label": best_lane["label"],
+            "plot_ids": best_pids,
+            "unlocked_in_lane": lane_unlocked,
+            "missing_plot_ids": lane_missing,
+            "target_crop": top_crop_name,
+        }
+
+        if level >= GREENHOUSE_UNLOCK_GARDEN_LEVEL and not existing_gh_ids and unlocked_non_gh:
+            best_lane_set = set(best_pids)
+            max_reservable = max(1, len(unlocked_non_gh) - len(lane_unlocked)) if len(unlocked_non_gh) > len(lane_unlocked) else max(0, len(unlocked_non_gh) - 1)
+            need_gh = min(gh_target_slots, max_reservable)
+            # Prefer Barn-adjacent plots outside the primary Superfarm lane, unassigned first.
+            candidates = [
+                pid for pid in _BARN_ADJACENT_GREENHOUSE_CANDIDATES
+                if pid in unlocked_non_gh and pid not in best_lane_set
+            ]
+            if len(candidates) < need_gh:
+                candidates.extend(
+                    pid for pid in _BARN_ADJACENT_GREENHOUSE_CANDIDATES
+                    if pid in unlocked_non_gh and pid not in candidates
+                )
+            candidates.sort(
+                key=lambda pid: (
+                    1 if pid in best_lane_set else 0,
+                    1 if cells_by_id[pid]["detected_crop"] is not None else 0,
+                    _BARN_ADJACENT_GREENHOUSE_CANDIDATES.index(pid),
+                )
+            )
+            reserved_gh_ids = set(candidates[:need_gh])
+
+        # Assign primary crop to unlocked Superfarm lane plots, then secondary priority crops to other unlocked farming plots
+        for pid in lane_unlocked:
+            if pid not in reserved_gh_ids:
+                plot_crop_targets[pid] = top_crop_name
+
+        other_unlocked = sorted(
+            pid for pid in unlocked_non_gh
+            if pid not in plot_crop_targets and pid not in reserved_gh_ids
+        )
+        secondary_crops = unlocked_crops[1:] if len(unlocked_crops) > 1 else unlocked_crops
+        for idx, pid in enumerate(other_unlocked):
+            existing_crop = cells_by_id[pid]["detected_crop"]
+            if existing_crop and any(
+                c["name"] == existing_crop and c["missing_gold"] for c in unlocked_crops
+            ):
+                plot_crop_targets[pid] = existing_crop
+            elif secondary_crops:
+                plot_crop_targets[pid] = secondary_crops[idx % len(secondary_crops)]["name"]
+
+    recommended_grid: list[list[dict[str, Any]]] = []
+    next_actions: list[str] = []
+    for y in range(5):
+        rec_row: list[dict[str, Any]] = []
+        for x in range(5):
+            cur = current_grid["grid"][y][x]
+            pid = cur["plot_id"]
+            cur_status = cur["status"]
+            cur_crop = cur["detected_crop"]
+
+            if pid == 0:
+                rec_role = "barn"
+                rec_crop: str | None = None
+                rec_action = "keep"
+                reason = "Garden Barn center hub."
+            elif pid in unlock_next_ids:
+                rec_role = "starter_unlock" if not enabled else "superfarm_lane"
+                rec_crop = superfarm_lane["target_crop"] if superfarm_lane else None
+                rec_action = "unlock_next"
+                if not enabled:
+                    reason = "Starter Ring around Barn: unlock Beginner Plots 1-4 first."
+                else:
+                    reason = f"Unlock next to complete 5-plot Superfarm lane ({superfarm_lane['label']})."
+            elif cur_status == "locked":
+                rec_role = "locked"
+                rec_crop = None
+                rec_action = "keep"
+                reason = "Keep locked until current 5-plot Superfarm lane is complete."
+            elif cur["pests"] > 0:
+                rec_role = "greenhouse" if (pid in existing_gh_ids or pid in reserved_gh_ids) else (
+                    "superfarm_lane" if (superfarm_lane and pid in superfarm_lane["plot_ids"]) else "farming"
+                )
+                rec_crop = None if rec_role == "greenhouse" else plot_crop_targets.get(pid, cur_crop)
+                rec_action = "pest_clear"
+                reason = f"Clear {cur['pests']} pest(s) immediately to restore full Farming Fortune."
+                next_actions.append(f"Plot #{pid}: clear {cur['pests']} pest(s).")
+            elif cur_status == "uncleared":
+                rec_role = "greenhouse" if pid in reserved_gh_ids else (
+                    "superfarm_lane" if (superfarm_lane and pid in superfarm_lane["plot_ids"]) else "farming"
+                )
+                rec_crop = None if rec_role == "greenhouse" else plot_crop_targets.get(pid, cur_crop)
+                rec_action = "clear"
+                reason = "Clear uncleared plot debris before pasting farm preset."
+                next_actions.append(f"Plot #{pid}: clear plot debris.")
+            elif pid in existing_gh_ids:
+                rec_role = "greenhouse"
+                rec_crop = None
+                rec_action = "keep"
+                reason = "Active Greenhouse plot (keep watered for Mutation growth)."
+            elif pid in reserved_gh_ids:
+                rec_role = "greenhouse"
+                rec_crop = None
+                rec_action = "greenhouse"
+                reason = f"Garden {level} >= 7: convert Barn-adjacent plot to Greenhouse."
+                next_actions.append(f"Plot #{pid}: reserve/convert as Greenhouse plot.")
+            else:
+                target_crop = plot_crop_targets.get(pid, cur_crop)
+                is_lane = bool(superfarm_lane and pid in superfarm_lane["plot_ids"])
+                rec_role = "superfarm_lane" if is_lane else "farming"
+                rec_crop = target_crop
+                if target_crop and cur_crop == target_crop:
+                    rec_action = "keep"
+                    reason = f"Matches priority crop ({target_crop})."
+                elif target_crop:
+                    rec_action = "plant"
+                    reason = f"Plant/paste {target_crop} (missing Jacob's Gold / lowest milestone)."
+                    next_actions.append(f"Plot #{pid}: plant {target_crop}.")
+                else:
+                    rec_action = "keep"
+                    reason = "Unlocked farming plot."
+
+            rec_row.append(
+                {
+                    "plot_id": pid,
+                    "x": x,
+                    "y": y,
+                    "api_key": cur["api_key"],
+                    "current_status": cur_status,
+                    "current_crop": cur_crop,
+                    "recommended_role": rec_role,
+                    "recommended_crop": rec_crop,
+                    "recommended_action": rec_action,
+                    "reason": reason,
+                }
+            )
+        recommended_grid.append(rec_row)
+
+    if unlock_next_ids:
+        ordered_unlocks = sorted(unlock_next_ids)
+        next_actions.append(
+            "Unlock next plots: " + ", ".join(f"#{pid}" for pid in ordered_unlocks)
+        )
+
+    return {
+        "command": "garden-plots",
+        "enabled": enabled,
+        "ironman": bool(ironman),
+        "stage": stage,
+        "garden_level": level,
+        "unlocked_count": unlocked_count,
+        "total_plots": TOTAL_PLOTS,
+        "current_grid": current_grid,
+        "recommended_grid": recommended_grid,
+        "superfarm_lane": superfarm_lane,
+        "greenhouse_reservation": {
+            "target_slots": gh_target_slots,
+            "current_greenhouse_plots": sorted(existing_gh_ids),
+            "recommended_greenhouse_plots": sorted(reserved_gh_ids),
+        },
+        "priority_crops": priority_crops[:5],
+        "next_actions": next_actions,
+        "unlock_checklist": list(insp.get("unlock_checklist") or []),
+        "preset_limitation_note": _PRESET_LIMITATION_NOTE,
+    }
+
+
+def _short_cell_tag(cell: dict[str, Any], *, recommended: bool) -> str:
+    pid = cell["plot_id"]
+    if pid == 0:
+        return "[00:BARN   ]"
+    if not recommended:
+        status = cell["status"]
+        if status == "locked":
+            return f"[{pid:02d}:LOCKED ]"
+        if status == "greenhouse":
+            return f"[{pid:02d}:GH     ]"
+        if cell["pests"] > 0:
+            return f"[{pid:02d}:PESTx{cell['pests']:<2}]"
+        if status == "uncleared":
+            return f"[{pid:02d}:UNCLEAR]"
+        crop = (cell.get("detected_crop") or "OPEN")[:7].upper()
+        return f"[{pid:02d}:{crop:<7}]"
+
+    action = cell["recommended_action"]
+    if action == "unlock_next":
+        return f"[{pid:02d}:UNLOCK ]"
+    if cell["recommended_role"] == "locked":
+        return f"[{pid:02d}:LOCKED ]"
+    if action == "pest_clear":
+        return f"[{pid:02d}:PEST!  ]"
+    if action == "clear":
+        return f"[{pid:02d}:CLEAR! ]"
+    if action == "greenhouse" or cell["recommended_role"] == "greenhouse":
+        return f"[{pid:02d}:GH     ]"
+    crop = (cell.get("recommended_crop") or "KEEP")[:7].upper()
+    return f"[{pid:02d}:{crop:<7}]"
+
+
+def format_garden_plot_plan(res: dict[str, Any]) -> str:
+    """Format 2-layer 5x5 Garden Plot Grid & stage-aware recommendations in clean text."""
+    lines: list[str] = []
+    mode_tag = "IRONMAN" if res.get("ironman") else "NORMAL"
+    stage = str(res.get("stage") or "early").upper()
+    lines.append(
+        f"=== Garden 5x5 Plots ({mode_tag} | Stage: {stage} | Garden Lv {res.get('garden_level', 0)} | "
+        f"{res.get('unlocked_count', 0)}/{res.get('total_plots', TOTAL_PLOTS)} Unlocked) ==="
+    )
+
+    cur_grid = res.get("current_grid") or {}
+    lines.append("Current 5x5 Layout:")
+    for row in cur_grid.get("grid") or []:
+        lines.append("  " + " ".join(_short_cell_tag(c, recommended=False) for c in row))
+
+    lines.append("Recommended 5x5 Layout:")
+    for row in res.get("recommended_grid") or []:
+        lines.append("  " + " ".join(_short_cell_tag(c, recommended=True) for c in row))
+
+    lane = res.get("superfarm_lane")
+    if isinstance(lane, dict):
+        pids_str = ", ".join(f"#{pid}" for pid in lane.get("plot_ids") or [])
+        miss_str = ", ".join(f"#{pid}" for pid in lane.get("missing_plot_ids") or []) or "none (complete!)"
+        lines.append(
+            f"Superfarm 5-Plot Lane ({lane.get('label')}): [{pids_str}] | Target Crop: {lane.get('target_crop')} | Missing Unlocks: {miss_str}"
+        )
+
+    gh_res = res.get("greenhouse_reservation") or {}
+    if gh_res.get("target_slots", 0) > 0:
+        cur_gh = gh_res.get("current_greenhouse_plots") or []
+        rec_gh = gh_res.get("recommended_greenhouse_plots") or []
+        lines.append(
+            f"Greenhouse Reservation (Garden 7+, target {gh_res.get('target_slots')}): "
+            f"Active={cur_gh or 'none'} | Reserve={rec_gh or 'none'}"
+        )
+
+    actions = res.get("next_actions") or []
+    if actions:
+        lines.append("Next Actions:")
+        for act in actions[:8]:
+            lines.append(f"  - {act}")
+
+    if res.get("unlock_checklist"):
+        lines.append("Garden Unlock Checklist:")
+        for step in res["unlock_checklist"]:
+            lines.append(f"  - {step}")
+
+    note = res.get("preset_limitation_note") or _PRESET_LIMITATION_NOTE
+    lines.append(f"Note: {note}")
     return "\n".join(lines)

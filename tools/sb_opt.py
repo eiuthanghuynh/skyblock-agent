@@ -3416,6 +3416,7 @@ _IRONMAN_NO_PRICE_COMMANDS = frozenset(
         "cheapest-sbxp",
         "garden-roi",
         "greenhouse-plan",
+        "garden-plots",
         "hotm-plan",
         "hotf-plan",
         "mining-gear",
@@ -4183,7 +4184,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Hypixel SkyBlock optimizers (missing-mp, donatable-museum, cheapest-minions, forge-profit, "
             "rift-checklist, cheapest-attributes, shard-plan, bits-roi, bestiary-plan, cheapest-pets, "
-            "essence-shop, cheapest-sbxp, garden-roi, greenhouse-plan, hotm-plan, mining-gear, "
+            "essence-shop, cheapest-sbxp, garden-roi, greenhouse-plan, garden-plots, hotm-plan, mining-gear, "
             "hotf-plan, trophy-fishing, dungeon-plan, slayer-plan)."
         )
     )
@@ -4645,6 +4646,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Bazaar buy pricing mode (default instant)",
     )
 
+    sub.add_parser(
+        "garden-plots",
+        parents=[common],
+        help="Inspect 5x5 Garden plot grid (API + local mods) and stage-aware Superfarm/Greenhouse layout",
+    )
+
     p_hotm = sub.add_parser(
         "hotm-plan",
         parents=[common],
@@ -4920,6 +4927,7 @@ def main(argv: list[str] | None = None) -> int:
         "hotm-plan",
         "hotf-plan",
         "trophy-fishing",
+        "garden-plots",
     ) and not (
         mode_arg == "ironman"
         and args.command in _IRONMAN_NO_PRICE_COMMANDS
@@ -5011,6 +5019,7 @@ def main(argv: list[str] | None = None) -> int:
         "essence-shop",
         "garden-roi",
         "greenhouse-plan",
+        "garden-plots",
         "hotm-plan",
         "hotf-plan",
         "mining-gear",
@@ -5623,6 +5632,17 @@ def main(argv: list[str] | None = None) -> int:
         if mode_warning:
             res["mode_warning"] = mode_warning
         _emit_opt_output("greenhouse-plan", res, lambda: sb_garden.format_greenhouse_plan(res), output_format)
+        return 0
+
+    if args.command == "garden-plots":
+        res = sb_garden.compute_garden_plot_plan(
+            detail,
+            ironman=is_ironman,
+            instance_dir=instance_dir,
+        )
+        if mode_warning:
+            res["mode_warning"] = mode_warning
+        _emit_opt_output("garden-plots", res, lambda: sb_garden.format_garden_plot_plan(res), output_format)
         return 0
 
     if args.command == "hotm-plan":

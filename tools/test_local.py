@@ -3187,6 +3187,115 @@ class TestCrossPlatformWatcherAndInspectJson(unittest.TestCase):
                 ],
             )
 
+    def test_read_skyblockapi_plots_and_skyblocker_garden_plots(self):
+        uuid_dashless = "00000000000040008000000000000077"
+        uuid_dashed = "00000000-0000-4000-8000-000000000077"
+        prof_dashless = "35ac7a2e81744ccb8bc8dca206fec9ee"
+        prof_dashed = "35ac7a2e-8174-4ccb-8bc8-dca206fec9ee"
+
+        self.assertEqual(mc_local.read_skyblockapi_plots(None, uuid_dashless, "Banana"), {})
+        self.assertEqual(mc_local.read_skyblocker_garden_plots(None, prof_dashless), [])
+
+        inst = self.tmp_path / "mc_garden_plots"
+        (inst / "config" / "skyblockapi").mkdir(parents=True)
+        (inst / "config" / "skyblocker" / "garden_plots").mkdir(parents=True)
+
+        # Discovery-order list (NOT row-major) with bool/NaN/negative/out-of-range guards
+        (inst / "config" / "skyblockapi" / "plots.json").write_text(
+            json.dumps(
+                {
+                    "@skyblockapi:version": 0,
+                    "@skyblockapi:data": {
+                        uuid_dashed: {
+                            "banana": [
+                                {
+                                    "id": 21,
+                                    "name": "21",
+                                    "pest": {"pest": -2, "inaccurate": True},
+                                    "isGreenhouse": False,
+                                    "locked": True,
+                                },
+                                {
+                                    "id": 4,
+                                    "name": "§aWheat Main",
+                                    "pest": {"pest": 3, "inaccurate": False},
+                                    "deskIcon": "minecraft:wheat",
+                                    "isGreenhouse": False,
+                                    "locked": False,
+                                },
+                                {
+                                    "id": 0,
+                                    "name": "",
+                                    "pest": {"pest": 0, "inaccurate": False},
+                                    "deskIcon": "minecraft:dark_oak_planks",
+                                    "isGreenhouse": False,
+                                    "locked": False,
+                                },
+                                {
+                                    "id": 1,
+                                    "name": "1",
+                                    "pest": {"pest": True, "inaccurate": False},
+                                    "isGreenhouse": True,
+                                    "locked": False,
+                                },
+                                {"id": True, "name": "bad_bool"},
+                                {"id": 99, "name": "out_of_range"},
+                                {"id": -1, "name": "neg_id"},
+                            ]
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Skyblocker 25-element row-major array (index 17 = (x=2, y=3) = Plot 4)
+        sbk_arr = [None] * 25
+        sbk_arr[17] = {"icon": "minecraft:lime_stained_glass_pane", "name": "4"}
+        sbk_arr[11] = {"icon": "minecraft:sugar_cane", "name": "§bCane"}
+        sbk_arr[0] = "not_a_dict"
+        (inst / "config" / "skyblocker" / "garden_plots" / f"{prof_dashed}.json").write_text(
+            json.dumps(sbk_arr), encoding="utf-8"
+        )
+        # Alpha variant must NOT collide with exact profile_id lookup
+        (inst / "config" / "skyblocker" / "garden_plots" / f"{prof_dashed}-alpha.json").write_text(
+            json.dumps([{"icon": "minecraft:cactus", "name": "Alpha"}] * 25), encoding="utf-8"
+        )
+
+        before_files = sorted(str(p.relative_to(inst)) for p in inst.rglob("*"))
+
+        sbapi_plots = mc_local.read_skyblockapi_plots(inst, uuid_dashless, "Banana")
+        self.assertEqual(set(sbapi_plots.keys()), {0, 1, 4, 21})
+        self.assertEqual(sbapi_plots[4]["name"], "Wheat Main")
+        self.assertEqual(sbapi_plots[4]["pest"], 3)
+        self.assertEqual(sbapi_plots[4]["desk_icon"], "minecraft:wheat")
+        self.assertFalse(sbapi_plots[4]["locked"])
+        self.assertEqual(sbapi_plots[21]["pest"], 0)
+        self.assertTrue(sbapi_plots[21]["pest_inaccurate"])
+        self.assertTrue(sbapi_plots[21]["locked"])
+        self.assertEqual(sbapi_plots[1]["pest"], 0)
+        self.assertTrue(sbapi_plots[1]["is_greenhouse"])
+
+        sbk_plots = mc_local.read_skyblocker_garden_plots(inst, prof_dashless)
+        self.assertEqual(len(sbk_plots), 25)
+        self.assertIsNone(sbk_plots[0])
+        self.assertEqual(sbk_plots[17], {"icon": "minecraft:lime_stained_glass_pane", "name": "4"})
+        self.assertEqual(sbk_plots[11], {"icon": "minecraft:sugar_cane", "name": "Cane"})
+
+        # Corrupt / wrong-length guards
+        bad_inst = self.tmp_path / "mc_garden_bad"
+        (bad_inst / "config" / "skyblockapi").mkdir(parents=True)
+        (bad_inst / "config" / "skyblocker" / "garden_plots").mkdir(parents=True)
+        (bad_inst / "config" / "skyblockapi" / "plots.json").write_text("{corrupt", encoding="utf-8")
+        (bad_inst / "config" / "skyblocker" / "garden_plots" / f"{prof_dashless}.json").write_text(
+            json.dumps([None] * 10), encoding="utf-8"
+        )
+        self.assertEqual(mc_local.read_skyblockapi_plots(bad_inst, uuid_dashless, "Banana"), {})
+        self.assertEqual(mc_local.read_skyblocker_garden_plots(bad_inst, prof_dashless), [])
+
+        after_files = sorted(str(p.relative_to(inst)) for p in inst.rglob("*"))
+        self.assertEqual(before_files, after_files)
+
 
 if __name__ == "__main__":
     unittest.main()

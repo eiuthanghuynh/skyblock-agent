@@ -1562,6 +1562,109 @@ def read_skyhanni_slayer_data(
     }
 
 
+def read_skyblockapi_plots(
+    instance_dir: Path | None, uuid: str = "", profile_name: str = ""
+) -> dict[int, dict]:
+    """Read SkyBlockAPI config/skyblockapi/plots.json strictly keyed by entry['id'] (0..24)."""
+    if not instance_dir or not str(uuid or "").strip() or not str(profile_name or "").strip():
+        return {}
+    sbapi_dir = Path(instance_dir) / "config" / "skyblockapi"
+    data, err = _read_json_readonly(sbapi_dir / "plots.json")
+    if err or not isinstance(data, dict):
+        return {}
+    root_data = data.get("@skyblockapi:data")
+    user_obj = _lookup_uuid_key(root_data, uuid)
+    prof_list = _lookup_profile_key(user_obj, profile_name)
+    if not isinstance(prof_list, list):
+        return {}
+
+    out: dict[int, dict] = {}
+    for entry in prof_list:
+        if not isinstance(entry, dict):
+            continue
+        raw_id = entry.get("id")
+        if isinstance(raw_id, bool) or raw_id is None:
+            continue
+        try:
+            id_num = float(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(id_num) or id_num != int(id_num):
+            continue
+        pid = int(id_num)
+        if not (0 <= pid <= 24):
+            continue
+
+        pest_raw = entry.get("pest")
+        if isinstance(pest_raw, dict):
+            pest_count = _clamp_nonneg_int(pest_raw.get("pest"))
+            pest_inaccurate = pest_raw.get("inaccurate") is True
+        else:
+            pest_count = _clamp_nonneg_int(pest_raw)
+            pest_inaccurate = False
+
+        raw_icon = entry.get("deskIcon") if "deskIcon" in entry else entry.get("desk_icon")
+        desk_icon = str(raw_icon).strip() if isinstance(raw_icon, str) else ""
+        raw_name = entry.get("name")
+        name = strip_mc(raw_name).strip() if isinstance(raw_name, str) else ""
+        is_greenhouse = entry.get("isGreenhouse") is True or entry.get("is_greenhouse") is True
+        locked = entry.get("locked") is True
+
+        out[pid] = {
+            "id": pid,
+            "name": name,
+            "pest": pest_count,
+            "pest_inaccurate": pest_inaccurate,
+            "desk_icon": desk_icon,
+            "is_greenhouse": is_greenhouse,
+            "locked": locked,
+        }
+    return out
+
+
+def read_skyblocker_garden_plots(
+    instance_dir: Path | None, profile_id: str = ""
+) -> list[dict | None]:
+    """Read Skyblocker config/skyblocker/garden_plots/<profile_id>.json (25-element row-major)."""
+    if not instance_dir or not str(profile_id or "").strip():
+        return []
+    plots_dir = Path(instance_dir) / "config" / "skyblocker" / "garden_plots"
+    if not plots_dir.is_dir():
+        return []
+
+    dashed, dashless = _uuid_variants(profile_id)
+    target_path: Path | None = None
+    for cand in (f"{dashed}.json", f"{dashless}.json"):
+        p = plots_dir / cand
+        if p.is_file():
+            target_path = p
+            break
+    if target_path is None:
+        try:
+            for p in plots_dir.iterdir():
+                if p.is_file() and p.suffix.lower() == ".json" and p.stem.lower().replace("-", "") == dashless:
+                    target_path = p
+                    break
+        except OSError:
+            return []
+    if target_path is None:
+        return []
+
+    data, err = _read_json_readonly(target_path)
+    if err or not isinstance(data, list) or len(data) != 25:
+        return []
+
+    out: list[dict | None] = []
+    for entry in data:
+        if not isinstance(entry, dict):
+            out.append(None)
+            continue
+        icon = str(entry.get("icon") or "").strip() if isinstance(entry.get("icon"), str) else ""
+        name = strip_mc(entry.get("name")).strip() if isinstance(entry.get("name"), str) else ""
+        out.append({"icon": icon, "name": name})
+    return out
+
+
 def read_all_local_snapshots(
     instance_dir: Path,
     uuid: str,
