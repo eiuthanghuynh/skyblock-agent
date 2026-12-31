@@ -19,6 +19,7 @@ if str(TOOLS_DIR) not in sys.path:
 import mc_local  # noqa: E402
 import sb_calendar  # noqa: E402
 from sb_constants import CROESUS_WINDOW_HOURS  # noqa: E402
+import sb_foraging  # noqa: E402
 import sb_garden  # noqa: E402
 import sb_ironman  # noqa: E402
 import sb_ledger  # noqa: E402
@@ -323,6 +324,18 @@ def show_glacite(d: dict, _flt):
         ironman=(effective_mode == "ironman"),
     )
     print(sb_mining.format_glacite_inspect(insp, flt=_flt))
+
+
+def show_foraging(d: dict, flt):
+    _, _, _, instance_dir = _load_config()
+    insp = sb_foraging.build_foraging_inspect(d, instance_dir=instance_dir)
+    print(sb_foraging.format_foraging_inspect(insp, flt=flt))
+
+
+def show_safari(d: dict, flt):
+    _, _, _, instance_dir = _load_config()
+    insp = sb_foraging.build_safari_inspect(d, instance_dir=instance_dir)
+    print(sb_foraging.format_safari_inspect(insp, flt=flt))
 
 
 def show_rift(d: dict, flt=None):
@@ -1563,6 +1576,8 @@ HANDLERS = {
     "chests": show_chests,
     "garden": show_garden,
     "glacite": show_glacite,
+    "foraging": show_foraging,
+    "safari": show_safari,
     "rift": show_rift,
     "crimson": show_crimson,
     "minions": show_minions,
@@ -1682,6 +1697,14 @@ def inspect_section_json(
             ironman=(effective_mode == "ironman"),
         )
         return {"section": "glacite", "glacite": d.get("glacite") or {}, **insp}
+    if section == "foraging":
+        _, _, _, instance_dir = _load_config()
+        insp = sb_foraging.build_foraging_inspect(d, instance_dir=instance_dir)
+        return {"section": "foraging", "foraging": d.get("foraging") or {}, "hotf": d.get("hotf") or {}, **insp}
+    if section == "safari":
+        _, _, _, instance_dir = _load_config()
+        insp = sb_foraging.build_safari_inspect(d, instance_dir=instance_dir)
+        return {"section": "safari", "safari": d.get("safari") or {}, **insp}
     if section == "rift":
         r = d.get("rift") or {}
         vamp = ((d.get("combat") or {}).get("slayers") or {}).get("vampire") or {"level": 0, "xp": 0}

@@ -21,6 +21,7 @@ import mc_local  # noqa: E402
 import sb_bestiary  # noqa: E402
 import sb_bits  # noqa: E402
 import sb_essence  # noqa: E402
+import sb_foraging  # noqa: E402
 import sb_garden  # noqa: E402
 from sb_constants import (  # noqa: E402
     HUNTING_REQ_BY_RARITY,
@@ -3205,6 +3206,7 @@ _IRONMAN_NO_PRICE_COMMANDS = frozenset(
         "garden-roi",
         "greenhouse-plan",
         "hotm-plan",
+        "hotf-plan",
         "mining-gear",
     }
 )
@@ -4442,6 +4444,24 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Max rows per section (default 15; 0 = all)",
     )
 
+    p_hotf = sub.add_parser(
+        "hotf-plan",
+        parents=[common],
+        help="Plan HOTF 8 perk priorities and Forest/Desert Whisper upgrades (whispers|fortune|safari)",
+    )
+    p_hotf.add_argument(
+        "--goal",
+        choices=("whispers", "fortune", "safari"),
+        default="whispers",
+        help="HOTF optimization goal (default whispers)",
+    )
+    p_hotf.add_argument(
+        "--top",
+        type=int,
+        default=15,
+        help="Max rows per section (default 15; 0 = all)",
+    )
+
     p_mgear = sub.add_parser(
         "mining-gear",
         parents=[common],
@@ -4595,6 +4615,7 @@ def main(argv: list[str] | None = None) -> int:
         "rift-mark",
         "bestiary-plan",
         "hotm-plan",
+        "hotf-plan",
     ) and not (
         mode_arg == "ironman"
         and args.command in _IRONMAN_NO_PRICE_COMMANDS
@@ -4658,7 +4679,7 @@ def main(argv: list[str] | None = None) -> int:
             print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
             return 2
 
-    if args.command in ("garden-roi", "greenhouse-plan", "hotm-plan", "mining-gear"):
+    if args.command in ("garden-roi", "greenhouse-plan", "hotm-plan", "hotf-plan", "mining-gear"):
         if args.top is not None and args.top < 0:
             print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
             return 2
@@ -4683,6 +4704,7 @@ def main(argv: list[str] | None = None) -> int:
         "garden-roi",
         "greenhouse-plan",
         "hotm-plan",
+        "hotf-plan",
         "mining-gear",
     ):
         print(
@@ -5290,6 +5312,22 @@ def main(argv: list[str] | None = None) -> int:
         if mode_warning:
             res["mode_warning"] = mode_warning
         _emit_opt_output("hotm-plan", res, lambda: sb_mining.format_hotm_plan(res), output_format)
+        return 0
+
+    if args.command == "hotf-plan":
+        try:
+            res = sb_foraging.compute_hotf_plan(
+                detail,
+                goal=args.goal,
+                top=args.top,
+                instance_dir=instance_dir,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if mode_warning:
+            res["mode_warning"] = mode_warning
+        _emit_opt_output("hotf-plan", res, lambda: sb_foraging.format_hotf_plan(res), output_format)
         return 0
 
     if args.command == "mining-gear":
