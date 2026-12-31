@@ -20,7 +20,9 @@ import mc_local  # noqa: E402
 import sb_calendar  # noqa: E402
 from sb_constants import CROESUS_WINDOW_HOURS  # noqa: E402
 import sb_garden  # noqa: E402
+import sb_ironman  # noqa: E402
 import sb_ledger  # noqa: E402
+import sb_mining  # noqa: E402
 import sb_pets  # noqa: E402
 import sb_prices  # noqa: E402
 import sb_rift_state  # noqa: E402
@@ -310,6 +312,17 @@ def show_garden(d: dict, _flt):
     _, _, _, instance_dir = _load_config()
     insp = sb_garden.build_garden_inspect(d, instance_dir=instance_dir)
     print(sb_garden.format_garden_inspect(insp, flt=_flt))
+
+
+def show_glacite(d: dict, _flt):
+    _, _, _, instance_dir = _load_config()
+    effective_mode, _ = sb_ironman.resolve_profile_mode(d, "auto")
+    insp = sb_mining.build_glacite_inspect(
+        d,
+        instance_dir=instance_dir,
+        ironman=(effective_mode == "ironman"),
+    )
+    print(sb_mining.format_glacite_inspect(insp, flt=_flt))
 
 
 def show_rift(d: dict, flt=None):
@@ -1549,6 +1562,7 @@ HANDLERS = {
     "museum": show_museum,
     "chests": show_chests,
     "garden": show_garden,
+    "glacite": show_glacite,
     "rift": show_rift,
     "crimson": show_crimson,
     "minions": show_minions,
@@ -1659,6 +1673,15 @@ def inspect_section_json(
         _, _, _, instance_dir = _load_config()
         insp = sb_garden.build_garden_inspect(d, instance_dir=instance_dir)
         return {"section": "garden", "garden": d.get("garden") or {}, **insp}
+    if section == "glacite":
+        _, _, _, instance_dir = _load_config()
+        effective_mode, _ = sb_ironman.resolve_profile_mode(d, "auto")
+        insp = sb_mining.build_glacite_inspect(
+            d,
+            instance_dir=instance_dir,
+            ironman=(effective_mode == "ironman"),
+        )
+        return {"section": "glacite", "glacite": d.get("glacite") or {}, **insp}
     if section == "rift":
         r = d.get("rift") or {}
         vamp = ((d.get("combat") or {}).get("slayers") or {}).get("vampire") or {"level": 0, "xp": 0}

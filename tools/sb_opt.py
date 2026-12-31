@@ -33,6 +33,7 @@ from sb_constants import (  # noqa: E402
 import sb_ledger  # noqa: E402
 import sb_ironman  # noqa: E402
 import sb_lookup  # noqa: E402
+import sb_mining  # noqa: E402
 import sb_pets  # noqa: E402
 import sb_prices  # noqa: E402
 from sb_prices import attribute_level_from_syphoned  # noqa: E402
@@ -3203,6 +3204,8 @@ _IRONMAN_NO_PRICE_COMMANDS = frozenset(
         "cheapest-sbxp",
         "garden-roi",
         "greenhouse-plan",
+        "hotm-plan",
+        "mining-gear",
     }
 )
 
@@ -4420,6 +4423,42 @@ def _build_parser() -> argparse.ArgumentParser:
         default="instant",
         help="Bazaar buy pricing mode (default instant)",
     )
+
+    p_hotm = sub.add_parser(
+        "hotm-plan",
+        parents=[common],
+        help="Plan HOTM 10 perk priorities and powder upgrades (powder|gemstone|glacite)",
+    )
+    p_hotm.add_argument(
+        "--goal",
+        choices=("powder", "gemstone", "glacite"),
+        default="powder",
+        help="HOTM optimization goal (default powder)",
+    )
+    p_hotm.add_argument(
+        "--top",
+        type=int,
+        default=15,
+        help="Max rows per section (default 15; 0 = all)",
+    )
+
+    p_mgear = sub.add_parser(
+        "mining-gear",
+        parents=[common],
+        help="Plan Mining Drill, Drill Parts, Armor, Gemstone Chambers, and Frozen Corpse keys",
+    )
+    p_mgear.add_argument(
+        "--top",
+        type=int,
+        default=12,
+        help="Max rows per section (default 12; 0 = all)",
+    )
+    p_mgear.add_argument(
+        "--buy-mode",
+        choices=("instant", "order"),
+        default="instant",
+        help="Bazaar buy pricing mode (default instant)",
+    )
     return parser
 
 
@@ -4555,6 +4594,7 @@ def main(argv: list[str] | None = None) -> int:
         "rift-checklist",
         "rift-mark",
         "bestiary-plan",
+        "hotm-plan",
     ) and not (
         mode_arg == "ironman"
         and args.command in _IRONMAN_NO_PRICE_COMMANDS
@@ -4618,7 +4658,7 @@ def main(argv: list[str] | None = None) -> int:
             print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
             return 2
 
-    if args.command in ("garden-roi", "greenhouse-plan"):
+    if args.command in ("garden-roi", "greenhouse-plan", "hotm-plan", "mining-gear"):
         if args.top is not None and args.top < 0:
             print("--top must be >= 0 (use 0 to show all rows).", file=sys.stderr)
             return 2
@@ -4642,6 +4682,8 @@ def main(argv: list[str] | None = None) -> int:
         "essence-shop",
         "garden-roi",
         "greenhouse-plan",
+        "hotm-plan",
+        "mining-gear",
     ):
         print(
             f"Missing {sb_sync.DETAIL_PATH}. Run tools/sb_sync.py first to sync profile data.",
@@ -5232,6 +5274,42 @@ def main(argv: list[str] | None = None) -> int:
         if mode_warning:
             res["mode_warning"] = mode_warning
         _emit_opt_output("greenhouse-plan", res, lambda: sb_garden.format_greenhouse_plan(res), output_format)
+        return 0
+
+    if args.command == "hotm-plan":
+        try:
+            res = sb_mining.compute_hotm_plan(
+                detail,
+                goal=args.goal,
+                top=args.top,
+                instance_dir=instance_dir,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if mode_warning:
+            res["mode_warning"] = mode_warning
+        _emit_opt_output("hotm-plan", res, lambda: sb_mining.format_hotm_plan(res), output_format)
+        return 0
+
+    if args.command == "mining-gear":
+        if detail is None and need_prices and not is_ironman:
+            prices = sb_prices.load_market_prices(refresh=refresh)
+        try:
+            res = sb_mining.compute_mining_gear_plan(
+                detail,
+                prices,
+                ironman=is_ironman,
+                buy_mode=args.buy_mode,
+                top=args.top,
+                instance_dir=instance_dir,
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if mode_warning:
+            res["mode_warning"] = mode_warning
+        _emit_opt_output("mining-gear", res, lambda: sb_mining.format_mining_gear_plan(res), output_format)
         return 0
 
     return 1
