@@ -1189,9 +1189,14 @@ def format_cheapest_sbxp(res: dict) -> str:
         if not l_acc and not l_attr:
             lines.append("  (none)")
         for acc in l_acc[:5]:
+            raw_reasons = acc.get("reasons")
+            if isinstance(raw_reasons, list) and raw_reasons:
+                reason_text = ", ".join(str(r) for r in raw_reasons if r)
+            else:
+                reason_text = str(acc.get("reason") or "")
             lines.append(
                 f"  [LOCKED Acc] {acc.get('name') or acc.get('id')} (+{acc.get('delta_mp', 0)} MP)"
-                + (f" — {acc.get('reason')}" if acc.get("reason") else "")
+                + (f" — {reason_text}" if reason_text else "")
             )
         if len(l_acc) > 5:
             lines.append(f"  ... ({len(l_acc) - 5} more locked accessories)")
