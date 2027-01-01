@@ -918,6 +918,104 @@ class TestGarden(unittest.TestCase):
             f"Expected off-lane Greenhouse note in next_actions, got: {plan['next_actions']}",
         )
 
+    def test_v052_greenhouse_slots_discovered_upgrades_and_inspect_format(self):
+        import sb_sync  # noqa: E402
+
+        # 1. Live-shaped Hypixel Garden payload parsed via sb_sync.parse_garden -> build_garden_inspect
+        garden_resp = {
+            "success": True,
+            "garden": {
+                "garden_experience": 50_000,
+                "unlocked_plots_ids": ["beginner_1", "beginner_2"],
+                "greenhouse_slots": [
+                    {"x": 6, "z": 3},
+                    {"x": 6, "z": 3},
+                    {"x": 99, "z": -1},
+                    {"x": True, "z": 2},
+                ],
+                "garden_upgrades": {"GROWTH_SPEED": 9, "YIELD": 9, "PLOT_LIMIT": 2},
+                "last_growth_stage_time": 1798796560397,
+            },
+        }
+        member = {
+            "garden_player_data": {
+                "brass": 500,
+                "discovered_greenhouse_crops": ["lonelily", "dustgrain", "DEAD_PLANT", "EXTRA_FUTURE"],
+                "analyzed_greenhouse_crops": ["lonelily"],
+            }
+        }
+        parsed_garden = sb_sync.parse_garden(garden_resp, member)
+        live_detail = {"meta": {"profile_name": "Banana", "mode": "normal"}, "garden": parsed_garden}
+        insp_live = sb_garden.build_garden_inspect(live_detail)
+        gh_live = insp_live["greenhouse"]
+        self.assertTrue(gh_live["unlocked"])
+        self.assertEqual(gh_live["unlocked_slots_count"], 13)
+        self.assertEqual(gh_live["max_slots"], 100)
+        self.assertEqual(gh_live["greenhouse_slots"], [{"x": 6, "z": 3}])
+        self.assertEqual(gh_live["discovered_count"], 2)
+        self.assertEqual(gh_live["discovered_mutations"], ["DUSTGRAIN", "LONELILY"])
+        self.assertEqual(gh_live["discovered_raw"], ["DUSTGRAIN", "EXTRA_FUTURE", "LONELILY"])
+        self.assertEqual(gh_live["analyzed_count"], 1)
+        self.assertEqual(gh_live["last_growth_stage_time"], 1798796560397)
+        self.assertEqual(gh_live["upgrades"], {"growth_speed": 9, "yield": 9, "plot_limit": 2})
+
+        txt_live = sb_garden.format_garden_inspect(insp_live)
+        self.assertIn("Unlocked=True", txt_live)
+        self.assertIn("Slots: 13/100", txt_live)
+        self.assertIn("Discovered: 2/40 | Analyzed: 1/40", txt_live)
+        self.assertIn("Upgrades: Speed=9/9, Yield=9/9, Plots=2/2", txt_live)
+
+        # 2. Full 88-slot payload -> 100/100 slots
+        default_12 = {
+            (r, c)
+            for r in range(3, 7)
+            for c in range(3, 7)
+            if (r, c) not in {(3, 3), (3, 6), (6, 3), (6, 6)}
+        }
+        all_88 = [{"x": c, "z": r} for r in range(10) for c in range(10) if (r, c) not in default_12]
+        self.assertEqual(len(all_88), 88)
+        full_detail = _make_unlocked_detail()
+        full_detail["garden"]["greenhouse_slots"] = all_88
+        insp_full = sb_garden.build_garden_inspect(full_detail)
+        self.assertEqual(insp_full["greenhouse"]["unlocked_slots_count"], 100)
+        self.assertIn("Slots: 100/100", sb_garden.format_garden_inspect(insp_full))
+
+        # 3. Empty greenhouse_slots at Lv 9 -> 12/100; Lv 6 (locked) -> 0/100
+        empty_lv9 = _make_unlocked_detail()
+        empty_lv9["garden"]["greenhouse_slots"] = []
+        insp_empty = sb_garden.build_garden_inspect(empty_lv9)
+        self.assertEqual(insp_empty["greenhouse"]["unlocked_slots_count"], 12)
+        self.assertIn("Slots: 12/100", sb_garden.format_garden_inspect(insp_empty))
+
+        locked_lv6 = _make_unlocked_detail()
+        locked_lv6["garden"]["level"] = 6
+        locked_lv6["garden"]["greenhouse_slots"] = [{"x": 0, "z": 0}]
+        insp_lv6 = sb_garden.build_garden_inspect(locked_lv6)
+        self.assertFalse(insp_lv6["greenhouse"]["unlocked"])
+        self.assertEqual(insp_lv6["greenhouse"]["unlocked_slots_count"], 0)
+        txt_lv6 = sb_garden.format_garden_inspect(insp_lv6)
+        self.assertIn("Unlocked=False", txt_lv6)
+        self.assertIn("Slots: 0/100", txt_lv6)
+
+        # 4. Legacy fixture without new keys works cleanly
+        legacy_detail = _make_unlocked_detail()
+        insp_legacy = sb_garden.build_garden_inspect(legacy_detail)
+        self.assertEqual(insp_legacy["greenhouse"]["unlocked_slots_count"], 12)
+        self.assertEqual(insp_legacy["greenhouse"]["discovered_count"], 0)
+        self.assertEqual(insp_legacy["greenhouse"]["analyzed_count"], 2)
+        self.assertIsNone(insp_legacy["greenhouse"]["last_growth_stage_time"])
+        self.assertEqual(insp_legacy["greenhouse"]["upgrades"], {"growth_speed": 2, "yield": 1, "plot_limit": 0})
+        txt_legacy = sb_garden.format_garden_inspect(insp_legacy)
+        self.assertIn("Slots: 12/100", txt_legacy)
+        self.assertIn("Discovered: 0/40 | Analyzed: 2/40", txt_legacy)
+
+        # 5. Upgrades merge prefers non-zero/explicit values from both garden_upgrades & greenhouse.upgrades
+        merge_detail = _make_unlocked_detail()
+        merge_detail["garden"]["greenhouse"] = {"upgrades": {"GROWTH_SPEED": 0, "YIELD": 4, "PLOT_LIMIT": 0}}
+        merge_detail["garden"]["garden_upgrades"] = {"GROWTH_SPEED": 7, "YIELD": 0, "PLOT_LIMIT": 2}
+        insp_merge = sb_garden.build_garden_inspect(merge_detail)
+        self.assertEqual(insp_merge["greenhouse"]["upgrades"], {"growth_speed": 7, "yield": 4, "plot_limit": 2})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

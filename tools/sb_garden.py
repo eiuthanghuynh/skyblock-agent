@@ -50,6 +50,14 @@ GREENHOUSE_UNLOCK_GARDEN_LEVEL = 7
 GREENHOUSE_UNIQUE_CROP_BONUS_CAP = 10
 GREENHOUSE_MAX_GROWTH_SPEED_PCT = 25
 GREENHOUSE_MAX_YIELD_PCT = 25
+GREENHOUSE_GRID_SIZE = 10
+GREENHOUSE_MAX_SLOTS = 100
+GREENHOUSE_DEFAULT_UNLOCKED_TILES: frozenset[tuple[int, int]] = frozenset(
+    (r, c)
+    for r in range(3, 7)
+    for c in range(3, 7)
+    if (r, c) not in {(3, 3), (3, 6), (6, 3), (6, 6)}
+)
 EXCLUDED_MUTATION_IDS: frozenset[str] = frozenset({"DEAD_PLANT"})
 
 JACOBS_BRACKETS: dict[str, int] = {
@@ -1057,6 +1065,67 @@ def _compute_chips_state(garden: dict[str, Any], catalog: dict[str, Any]) -> dic
     }
 
 
+def _normalize_greenhouse_slots(raw: object) -> list[dict[str, int]]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    seen: set[tuple[int, int]] = set()
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        x = entry.get("x")
+        z = entry.get("z")
+        if (
+            isinstance(x, int)
+            and not isinstance(x, bool)
+            and isinstance(z, int)
+            and not isinstance(z, bool)
+            and 0 <= x < GREENHOUSE_GRID_SIZE
+            and 0 <= z < GREENHOUSE_GRID_SIZE
+        ):
+            seen.add((z, x))
+    return [{"x": x, "z": z} for z, x in sorted(seen)]
+
+
+def _normalize_positive_ms(raw: object) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)) and math.isfinite(raw) and raw > 0:
+        return int(raw)
+    return None
+
+
+def _parse_bounded_int(raw: object, cap: int) -> int | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return min(cap, max(0, raw))
+    if isinstance(raw, float):
+        if not math.isfinite(raw):
+            return None
+        return min(cap, max(0, int(raw)))
+    try:
+        parsed = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(parsed):
+        return None
+    return min(cap, max(0, int(parsed)))
+
+
+def _pick_greenhouse_upgrade(g_val: object, gh_val: object, cap: int) -> int:
+    g_int = _parse_bounded_int(g_val, cap)
+    gh_int = _parse_bounded_int(gh_val, cap)
+    if g_int is not None and g_int > 0:
+        return g_int
+    if gh_int is not None and gh_int > 0:
+        return gh_int
+    if g_int is not None:
+        return g_int
+    if gh_int is not None:
+        return gh_int
+    return 0
+
+
 def _compute_greenhouse_state(
     garden: dict[str, Any], level: int, enabled: bool, catalog: dict[str, Any]
 ) -> dict[str, Any]:
@@ -1065,14 +1134,38 @@ def _compute_greenhouse_state(
     up_raw = gh.get("upgrades")
     up_in = up_raw if isinstance(up_raw, dict) else {}
     up_norm = {str(k).strip().upper(): v for k, v in up_in.items()}
+    g_up_raw = garden.get("garden_upgrades")
+    g_up_in = g_up_raw if isinstance(g_up_raw, dict) else {}
+    g_up_norm = {str(k).strip().upper(): v for k, v in g_up_in.items()}
 
     upgrades = {
-        "growth_speed": min(9, _safe_nonneg_int(up_norm.get("GROWTH_SPEED"), 0)),
-        "yield": min(9, _safe_nonneg_int(up_norm.get("YIELD"), 0)),
-        "plot_limit": min(2, _safe_nonneg_int(up_norm.get("PLOT_LIMIT"), 0)),
+        "growth_speed": _pick_greenhouse_upgrade(g_up_norm.get("GROWTH_SPEED"), up_norm.get("GROWTH_SPEED"), 9),
+        "yield": _pick_greenhouse_upgrade(g_up_norm.get("YIELD"), up_norm.get("YIELD"), 9),
+        "plot_limit": _pick_greenhouse_upgrade(g_up_norm.get("PLOT_LIMIT"), up_norm.get("PLOT_LIMIT"), 2),
     }
 
+    slots_raw = garden.get("greenhouse_slots")
+    if slots_raw is None:
+        slots_raw = gh.get("greenhouse_slots")
+    greenhouse_slots = _normalize_greenhouse_slots(slots_raw)
+
     valid_mut_ids = {m["id"]: m for m in catalog["mutations"]}
+    raw_discovered = garden.get("discovered_greenhouse_crops")
+    discovered_set: set[str] = set()
+    discovered_raw_set: set[str] = set()
+    if isinstance(raw_discovered, (list, tuple, set)):
+        for entry in raw_discovered:
+            if not isinstance(entry, str):
+                continue
+            mid = entry.strip().upper()
+            if not mid or mid in EXCLUDED_MUTATION_IDS:
+                continue
+            discovered_raw_set.add(mid)
+            if mid in valid_mut_ids:
+                discovered_set.add(mid)
+    discovered_list = sorted(discovered_set)
+    discovered_raw_list = sorted(discovered_raw_set)
+
     raw_analyzed = garden.get("analyzed_greenhouse_crops")
     analyzed_list: list[str] = []
     seen_a: set[str] = set()
@@ -1089,15 +1182,38 @@ def _compute_greenhouse_state(
 
     missing_mutations = [m for m in catalog["mutations"] if m["id"] not in seen_a]
     unlocked = bool(enabled and level >= GREENHOUSE_UNLOCK_GARDEN_LEVEL)
+    if unlocked:
+        unlocked_tile_set = set(GREENHOUSE_DEFAULT_UNLOCKED_TILES) | {
+            (s["z"], s["x"]) for s in greenhouse_slots
+        }
+        unlocked_slots_count = min(
+            GREENHOUSE_MAX_SLOTS,
+            max(len(GREENHOUSE_DEFAULT_UNLOCKED_TILES), len(unlocked_tile_set)),
+        )
+    else:
+        unlocked_slots_count = 0
+
+    raw_growth_ts = garden.get("last_growth_stage_time")
+    if raw_growth_ts is None:
+        raw_growth_ts = gh.get("last_growth_stage_time")
+    last_growth_stage_time = _normalize_positive_ms(raw_growth_ts)
+
     return {
         "unlocked": unlocked,
         "unlock_garden_level": GREENHOUSE_UNLOCK_GARDEN_LEVEL,
+        "unlocked_slots_count": unlocked_slots_count,
+        "max_slots": GREENHOUSE_MAX_SLOTS,
+        "greenhouse_slots": greenhouse_slots,
         "upgrades": upgrades,
+        "discovered_mutations": discovered_list,
+        "discovered_raw": discovered_raw_list,
+        "discovered_count": len(discovered_list),
         "analyzed_mutations": analyzed_list,
         "analyzed_count": len(analyzed_list),
         "total_mutations": len(catalog["mutations"]),
         "missing_count": len(missing_mutations),
         "missing_mutations": missing_mutations,
+        "last_growth_stage_time": last_growth_stage_time,
         "unique_crop_bonus_cap": GREENHOUSE_UNIQUE_CROP_BONUS_CAP,
         "rules": dict(catalog["greenhouse_rules"]),
         "desk_costs": deepcopy(catalog["greenhouse_desk_costs"]),
@@ -1348,9 +1464,15 @@ def format_garden_inspect(insp: dict[str, Any], flt: str | None = None) -> str:
 
     gh = insp.get("greenhouse") or {}
     gh_ups = gh.get("upgrades") or {}
+    default_slots = len(GREENHOUSE_DEFAULT_UNLOCKED_TILES) if gh.get("unlocked") else 0
+    slots_unlocked = gh.get("unlocked_slots_count")
+    if slots_unlocked is None:
+        slots_unlocked = default_slots
     lines.append(
         f"Greenhouse (Garden {gh.get('unlock_garden_level', 7)}+): Unlocked={gh.get('unlocked', False)} | "
-        f"Mutations {gh.get('analyzed_count', 0)}/{gh.get('total_mutations', 40)} | "
+        f"Slots: {slots_unlocked}/{gh.get('max_slots', GREENHOUSE_MAX_SLOTS)} | "
+        f"Discovered: {gh.get('discovered_count', 0)}/{gh.get('total_mutations', 40)} | "
+        f"Analyzed: {gh.get('analyzed_count', 0)}/{gh.get('total_mutations', 40)} | "
         f"Upgrades: Speed={gh_ups.get('growth_speed', 0)}/9, Yield={gh_ups.get('yield', 0)}/9, Plots={gh_ups.get('plot_limit', 0)}/2"
     )
 

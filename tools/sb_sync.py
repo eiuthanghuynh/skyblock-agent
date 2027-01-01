@@ -472,6 +472,47 @@ def parse_museum(museum_resp: dict | None, uuid: str) -> dict:
     }
 
 
+def _normalize_greenhouse_slots(val: object) -> list[dict[str, int]]:
+    if not isinstance(val, (list, tuple)):
+        return []
+    seen: set[tuple[int, int]] = set()
+    for entry in val:
+        if not isinstance(entry, dict):
+            continue
+        x = entry.get("x")
+        z = entry.get("z")
+        if (
+            isinstance(x, int)
+            and not isinstance(x, bool)
+            and isinstance(z, int)
+            and not isinstance(z, bool)
+            and 0 <= x <= 9
+            and 0 <= z <= 9
+        ):
+            seen.add((z, x))
+    return [{"x": x, "z": z} for z, x in sorted(seen)]
+
+
+def _normalize_positive_ms(val: object) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)) and math.isfinite(val) and val > 0:
+        return int(val)
+    return None
+
+
+def _normalize_upper_str_set(val: object) -> list[str]:
+    if not isinstance(val, (list, tuple, set)):
+        return []
+    out: set[str] = set()
+    for entry in val:
+        if isinstance(entry, str):
+            norm = entry.strip().upper()
+            if norm:
+                out.add(norm)
+    return sorted(out)
+
+
 def parse_garden(garden_resp: dict | None, member: dict) -> dict:
     member = _as_dict(member)
     g = (garden_resp or {}).get("garden") if isinstance(garden_resp, dict) else None
@@ -479,9 +520,17 @@ def parse_garden(garden_resp: dict | None, member: dict) -> dict:
     raw_brass = g_mem.get("brass") if g_mem.get("brass") is not None else g_mem.get("copper")
     brass_val = max(0, _safe_int(raw_brass, 0))
     larva_consumed = max(0, _safe_int(g_mem.get("larva_consumed"), 0))
+    discovered_raw = g_mem.get("discovered_greenhouse_crops")
+    if discovered_raw is None:
+        discovered_raw = member.get("discovered_greenhouse_crops")
+    if discovered_raw is None and isinstance(g, dict):
+        discovered_raw = g.get("discovered_greenhouse_crops")
+    discovered_crops = _normalize_upper_str_set(discovered_raw)
     analyzed_raw = g_mem.get("analyzed_greenhouse_crops")
     if analyzed_raw is None:
         analyzed_raw = member.get("analyzed_greenhouse_crops")
+    if analyzed_raw is None and isinstance(g, dict):
+        analyzed_raw = g.get("analyzed_greenhouse_crops")
     analyzed_crops = _safe_str_list(analyzed_raw)
     garden_chips = _safe_nonneg_int_dict(member.get("garden_chips"))
     jacobs_contest = _sanitize_dict(member.get("jacobs_contest"))
@@ -500,6 +549,10 @@ def parse_garden(garden_resp: dict | None, member: dict) -> dict:
             "garden_chips": garden_chips,
             "jacobs_contest": jacobs_contest,
             "larva_consumed": larva_consumed,
+            "greenhouse_slots": [],
+            "last_growth_stage_time": None,
+            "garden_upgrades": {},
+            "discovered_greenhouse_crops": discovered_crops,
             "analyzed_greenhouse_crops": analyzed_crops,
         }
     xp = max(0.0, _safe_float(g.get("garden_experience"), 0.0))
@@ -508,6 +561,21 @@ def parse_garden(garden_resp: dict | None, member: dict) -> dict:
     unlocked_plots_ids = _safe_str_list(g.get("unlocked_plots_ids"))
     raw_skin = g.get("selected_barn_skin")
     selected_barn_skin = str(raw_skin).strip() if isinstance(raw_skin, str) and raw_skin.strip() else None
+    greenhouse_slots = _normalize_greenhouse_slots(g.get("greenhouse_slots"))
+    last_growth_stage_time = _normalize_positive_ms(g.get("last_growth_stage_time"))
+    garden_upgrades = _safe_nonneg_int_dict(g.get("garden_upgrades"))
+    greenhouse = dict(_as_dict(g.get("greenhouse")))
+    if garden_upgrades:
+        existing_ups = dict(_as_dict(greenhouse.get("upgrades")))
+        existing_upper = {str(k).strip().upper() for k in existing_ups}
+        for k, v in garden_upgrades.items():
+            k_up = str(k).strip().upper()
+            if k_up and k_up not in existing_upper:
+                existing_ups[k_up] = v
+                existing_upper.add(k_up)
+        if existing_ups or "upgrades" in greenhouse:
+            greenhouse["upgrades"] = existing_ups
+
     return {
         "enabled": True,
         "level": lvl,
@@ -519,7 +587,10 @@ def parse_garden(garden_resp: dict | None, member: dict) -> dict:
         "unlocked_plots": len(unlocked_plots_ids),
         "unlocked_plots_ids": unlocked_plots_ids,
         "crop_milestones": _as_dict(g.get("resources_collected")),
-        "greenhouse": _as_dict(g.get("greenhouse")),
+        "greenhouse": greenhouse,
+        "greenhouse_slots": greenhouse_slots,
+        "last_growth_stage_time": last_growth_stage_time,
+        "garden_upgrades": garden_upgrades,
         "composter": _as_dict(g.get("composter_data")),
         "active_commissions": _sanitize_dict(g.get("active_commissions")),
         "crop_upgrade_levels": _safe_nonneg_int_dict(g.get("crop_upgrade_levels")),
@@ -527,6 +598,7 @@ def parse_garden(garden_resp: dict | None, member: dict) -> dict:
         "garden_chips": garden_chips,
         "jacobs_contest": jacobs_contest,
         "larva_consumed": larva_consumed,
+        "discovered_greenhouse_crops": discovered_crops,
         "analyzed_greenhouse_crops": analyzed_crops,
     }
 

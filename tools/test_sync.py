@@ -2965,6 +2965,100 @@ class TestSyncDiff(unittest.TestCase):
         res_tf = sb_sync.compute_sync_diff(prev_tf_none, nxt)
         self.assertEqual(res_tf["changes"]["trophy_fish_total"]["delta"], 15)
 
+    def test_v052_greenhouse_sync_extraction_and_guards(self):
+        garden_resp = {
+            "success": True,
+            "garden": {
+                "garden_experience": 15_000,
+                "unlocked_plots_ids": ["beginner_1", "beginner_2"],
+                "greenhouse_slots": [
+                    {"x": 6, "z": 3},
+                    {"x": 6, "z": 3},
+                    {"x": 99, "z": -1},
+                    {"x": True, "z": 2},
+                    {"x": 1.5, "z": 2},
+                    {"x": "4", "z": 5},
+                    "bad",
+                ],
+                "last_growth_stage_time": 1798796560397,
+                "garden_upgrades": {
+                    "GROWTH_SPEED": 9,
+                    "YIELD": 9,
+                    "PLOT_LIMIT": 2,
+                    "BETTER_ADVERTISING": 5,
+                    "MAX_OCCUPANCY": 3,
+                },
+            },
+        }
+        member = {
+            "garden_player_data": {
+                "brass": 900,
+                "discovered_greenhouse_crops": ["lonelily", "dustgrain", "LONELILY", "", 123],
+                "analyzed_greenhouse_crops": ["lonelily"],
+            }
+        }
+        parsed = sb_sync.parse_garden(garden_resp, member)
+        self.assertTrue(parsed["enabled"])
+        self.assertEqual(parsed["brass"], 900)
+        self.assertEqual(parsed["copper"], 900)
+        self.assertEqual(parsed["greenhouse_slots"], [{"x": 6, "z": 3}])
+        self.assertEqual(parsed["last_growth_stage_time"], 1798796560397)
+        self.assertEqual(
+            parsed["garden_upgrades"],
+            {
+                "GROWTH_SPEED": 9,
+                "YIELD": 9,
+                "PLOT_LIMIT": 2,
+                "BETTER_ADVERTISING": 5,
+                "MAX_OCCUPANCY": 3,
+            },
+        )
+        self.assertEqual(parsed["discovered_greenhouse_crops"], ["DUSTGRAIN", "LONELILY"])
+        self.assertEqual(parsed["analyzed_greenhouse_crops"], ["lonelily"])
+        gh_ups = {k.upper(): v for k, v in (parsed["greenhouse"].get("upgrades") or {}).items()}
+        self.assertEqual(gh_ups.get("GROWTH_SPEED"), 9)
+        self.assertEqual(gh_ups.get("YIELD"), 9)
+        self.assertEqual(gh_ups.get("PLOT_LIMIT"), 2)
+
+        # Preserve existing greenhouse.upgrades keys and fallback discovered/analyzed from member & garden root
+        parsed_merge = sb_sync.parse_garden(
+            {
+                "garden": {
+                    "garden_experience": 15_000,
+                    "greenhouse": {"upgrades": {"GROWTH_SPEED": 4}},
+                    "garden_upgrades": {"GROWTH_SPEED": 9, "YIELD": 6},
+                    "last_growth_stage_time": 1798796560397.0,
+                    "discovered_greenhouse_crops": ["shadevine", "dustgrain"],
+                    "analyzed_greenhouse_crops": ["shadevine"],
+                }
+            },
+            {},
+        )
+        self.assertEqual(parsed_merge["greenhouse"]["upgrades"]["GROWTH_SPEED"], 4)
+        self.assertEqual(parsed_merge["greenhouse"]["upgrades"]["YIELD"], 6)
+        self.assertEqual(parsed_merge["last_growth_stage_time"], 1798796560397)
+        self.assertEqual(parsed_merge["discovered_greenhouse_crops"], ["DUSTGRAIN", "SHADEVINE"])
+        self.assertEqual(parsed_merge["analyzed_greenhouse_crops"], ["shadevine"])
+
+        # Invalid last_growth_stage_time & disabled garden
+        for bad_ts in (0, -5, True, "1798796560397", float("nan")):
+            res_bad_ts = sb_sync.parse_garden(
+                {"garden": {"garden_experience": 100, "last_growth_stage_time": bad_ts}},
+                {},
+            )
+            self.assertIsNone(res_bad_ts["last_growth_stage_time"])
+
+        res_disabled = sb_sync.parse_garden(
+            None,
+            {"discovered_greenhouse_crops": ["lonelily"], "analyzed_greenhouse_crops": ["lonelily"]},
+        )
+        self.assertFalse(res_disabled["enabled"])
+        self.assertEqual(res_disabled["greenhouse_slots"], [])
+        self.assertIsNone(res_disabled["last_growth_stage_time"])
+        self.assertEqual(res_disabled["garden_upgrades"], {})
+        self.assertEqual(res_disabled["discovered_greenhouse_crops"], ["LONELILY"])
+        self.assertEqual(res_disabled["analyzed_greenhouse_crops"], ["lonelily"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
