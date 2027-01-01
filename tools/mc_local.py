@@ -1678,6 +1678,21 @@ def read_skyblocker_garden_plots(
     return out
 
 
+def read_skyblocker_greenhouse_presets(mc_dir: Path | str | None) -> dict[str, str]:
+    """Read Skyblocker config/skyblocker/greenhouse_presets.json strictly read-only."""
+    if not mc_dir:
+        return {}
+    path = Path(mc_dir) / "config" / "skyblocker" / "greenhouse_presets.json"
+    data, err = _read_json_readonly(path)
+    if err or not isinstance(data, dict):
+        return {}
+    return {
+        k: v
+        for k, v in data.items()
+        if isinstance(k, str) and isinstance(v, str)
+    }
+
+
 def read_all_local_snapshots(
     instance_dir: Path,
     uuid: str,

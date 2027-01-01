@@ -3305,6 +3305,48 @@ class TestCrossPlatformWatcherAndInspectJson(unittest.TestCase):
         after_files = sorted(str(p.relative_to(inst)) for p in inst.rglob("*"))
         self.assertEqual(before_files, after_files)
 
+    def test_read_skyblocker_greenhouse_presets(self):
+        self.assertEqual(mc_local.read_skyblocker_greenhouse_presets(None), {})
+
+        inst = self.tmp_path / "mc_gh_presets"
+        gh_path = inst / "config" / "skyblocker" / "greenhouse_presets.json"
+        gh_path.parent.mkdir(parents=True)
+        gh_path.write_text(
+            json.dumps(
+                {
+                    "Dustgrain": "https://greenhouse.skyshards.com/designer?layout=abc123",
+                    "BadInt": 42,
+                    "BadNull": None,
+                    "SkyMut": "https://skymutations.eu/share/xyz",
+                }
+            ),
+            encoding="utf-8",
+        )
+        before_text = gh_path.read_text(encoding="utf-8")
+        presets = mc_local.read_skyblocker_greenhouse_presets(inst)
+        self.assertEqual(
+            presets,
+            {
+                "Dustgrain": "https://greenhouse.skyshards.com/designer?layout=abc123",
+                "SkyMut": "https://skymutations.eu/share/xyz",
+            },
+        )
+        self.assertEqual(gh_path.read_text(encoding="utf-8"), before_text)
+
+        bad_inst = self.tmp_path / "mc_gh_presets_bad"
+        (bad_inst / "config" / "skyblocker").mkdir(parents=True)
+        (bad_inst / "config" / "skyblocker" / "greenhouse_presets.json").write_text(
+            json.dumps(["not", "a", "dict"]), encoding="utf-8"
+        )
+        self.assertEqual(mc_local.read_skyblocker_greenhouse_presets(bad_inst), {})
+
+        corrupt_inst = self.tmp_path / "mc_gh_presets_corrupt"
+        (corrupt_inst / "config" / "skyblocker").mkdir(parents=True)
+        (corrupt_inst / "config" / "skyblocker" / "greenhouse_presets.json").write_text(
+            "{corrupt", encoding="utf-8"
+        )
+        self.assertEqual(mc_local.read_skyblocker_greenhouse_presets(corrupt_inst), {})
+
 
 if __name__ == "__main__":
     unittest.main()
