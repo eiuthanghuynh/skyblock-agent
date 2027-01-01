@@ -4698,5 +4698,223 @@ class TestOptFormatExport(unittest.TestCase):
         self.assertNotIn("B", lower_than.get("FOO_BADGE", set()))
 
 
+class TestGreenhouseLayoutCLI(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_discover_text_and_json_offline(self):
+        fake_detail = {
+            "meta": {"mode": "Normal", "profile_name": "Banana"},
+            "garden": {
+                "level": 12,
+                "discovered_greenhouse_crops": ["LONELILY"],
+            },
+        }
+        fake_cfg = {"profile_name": "Banana"}
+        with (
+            mock.patch.object(
+                sb_opt,
+                "_load_runtime_context",
+                return_value=(fake_detail, fake_cfg, sb_prices.MarketPrices(), [], None),
+            ),
+            mock.patch.object(
+                sb_prices,
+                "load_market_prices",
+                side_effect=AssertionError("discover must not fetch market prices"),
+            ),
+            mock.patch.object(
+                sb_volume,
+                "resolve_items_volume_map",
+                side_effect=AssertionError("discover must not fetch volume"),
+            ),
+        ):
+            buf_txt = io.StringIO()
+            with contextlib.redirect_stdout(buf_txt):
+                rc_txt = sb_opt.main(["greenhouse-layout", "--goal", "discover", "--format", "text"])
+            self.assertEqual(rc_txt, 0)
+            txt = buf_txt.getvalue()
+            self.assertIn("Greenhouse 10x10 Layout", txt)
+            self.assertIn("https://greenhouse.skyshards.com/designer?layout=", txt)
+            self.assertIn("/skyblocker garden greenhouse paste", txt)
+
+            buf_json = io.StringIO()
+            with contextlib.redirect_stdout(buf_json):
+                rc_json = sb_opt.main(["greenhouse-layout", "--goal", "discover", "--format", "json"])
+            self.assertEqual(rc_json, 0)
+            parsed = json.loads(buf_json.getvalue())
+            self.assertEqual(parsed["goal"], "discover")
+            self.assertEqual(parsed["effective_goal"], "discover")
+            self.assertTrue(parsed["validation"]["valid"])
+            self.assertGreaterEqual(len(parsed["targets"]), 1)
+
+    def test_target_flag_auto_switches_to_target_mode(self):
+        fake_detail = {"meta": {"mode": "Normal", "profile_name": "Banana"}, "garden": {"level": 10}}
+        with mock.patch.object(
+            sb_opt,
+            "_load_runtime_context",
+            return_value=(fake_detail, {"profile_name": "Banana"}, sb_prices.MarketPrices(), [], None),
+        ):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = sb_opt.main(["greenhouse-layout", "--target", "gloomgourd", "--format", "json"])
+            self.assertEqual(rc, 0)
+            parsed = json.loads(buf.getvalue())
+            self.assertEqual(parsed["goal"], "target")
+            self.assertEqual(parsed["effective_goal"], "target")
+            self.assertTrue(all(t["crop_id"] == "gloomgourd" for t in parsed["targets"]))
+            self.assertTrue(parsed["skyshards_url"].startswith("https://greenhouse.skyshards.com/designer?layout="))
+            self.assertEqual(parsed["paste_command"], "/skyblocker garden greenhouse paste")
+
+    def test_expand_and_render_svg_and_default_cache_path(self):
+        import xml.etree.ElementTree as ET
+
+        fake_detail = {"meta": {"mode": "Normal", "profile_name": "Banana"}, "garden": {"level": 12}}
+        out_svg = self.root / "gh_layout.svg"
+        fake_cache = self.root / "cache"
+        with (
+            mock.patch.object(
+                sb_opt,
+                "_load_runtime_context",
+                return_value=(fake_detail, {"profile_name": "Banana"}, sb_prices.MarketPrices(), [], None),
+            ),
+            mock.patch.object(sb_prices, "CACHE_DIR", fake_cache),
+        ):
+            buf_json = io.StringIO()
+            with contextlib.redirect_stdout(buf_json):
+                rc_json = sb_opt.main(
+                    ["greenhouse-layout", "--expand", "4", "--render", str(out_svg), "--format", "json"]
+                )
+            self.assertEqual(rc_json, 0)
+            parsed = json.loads(buf_json.getvalue())
+            self.assertEqual(parsed["expand_count"], 4)
+            self.assertEqual(parsed["render_path"], str(out_svg))
+            self.assertTrue(out_svg.is_file())
+            ET.fromstring(out_svg.read_text(encoding="utf-8"))
+
+            buf_txt = io.StringIO()
+            with contextlib.redirect_stdout(buf_txt):
+                rc_txt = sb_opt.main(
+                    ["greenhouse-layout", "--expand", "4", "--render", str(out_svg), "--format", "text"]
+                )
+            self.assertEqual(rc_txt, 0)
+            self.assertIn(f"Rendered 10x10 layout image: {out_svg}", buf_txt.getvalue())
+
+            # --render with no path writes into sb_prices.CACHE_DIR
+            buf_def = io.StringIO()
+            with contextlib.redirect_stdout(buf_def):
+                rc_def = sb_opt.main(["greenhouse-layout", "--render", "--format", "json"])
+            self.assertEqual(rc_def, 0)
+            def_path = Path(json.loads(buf_def.getvalue())["render_path"])
+            self.assertEqual(def_path.parent, fake_cache)
+            self.assertTrue(def_path.is_file())
+
+    def test_audit_presets_reads_mocked_mc_dir_readonly(self):
+        import sb_greenhouse
+
+        mc_dir = self.root / "mc_inst"
+        presets_dir = mc_dir / "config" / "skyblocker"
+        presets_dir.mkdir(parents=True, exist_ok=True)
+        code = sb_greenhouse.encode_skyshards_layout(
+            [
+                {"crop_id": "wheat", "row": 4, "col": 3},
+                {"crop_id": "wheat", "row": 4, "col": 5},
+            ],
+            [{"crop_id": "dustgrain", "row": 4, "col": 4}],
+        )
+        presets_file = presets_dir / "greenhouse_presets.json"
+        raw_content = json.dumps({"DustStarter": sb_greenhouse.skyshards_designer_url(code)})
+        presets_file.write_text(raw_content, encoding="utf-8")
+
+        fake_detail = {"meta": {"mode": "Normal", "profile_name": "Banana"}, "garden": {"level": 12}}
+        with mock.patch.object(
+            sb_opt,
+            "_load_runtime_context",
+            return_value=(fake_detail, {"profile_name": "Banana"}, sb_prices.MarketPrices(), [], mc_dir),
+        ):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = sb_opt.main(["greenhouse-layout", "--audit-presets", "--format", "json"])
+        self.assertEqual(rc, 0)
+        parsed = json.loads(buf.getvalue())
+        self.assertEqual(len(parsed["preset_audits"]), 1)
+        self.assertEqual(parsed["preset_audits"][0]["name"], "DustStarter")
+        self.assertEqual(parsed["preset_audits"][0]["status"], "ok")
+
+        with mock.patch.object(
+            sb_opt,
+            "_load_runtime_context",
+            return_value=(fake_detail, {"profile_name": "Banana"}, sb_prices.MarketPrices(), [], mc_dir),
+        ):
+            buf_single = io.StringIO()
+            with contextlib.redirect_stdout(buf_single):
+                rc_single = sb_opt.main(
+                    ["greenhouse-layout", "--preset", "DustStarter", "--format", "json"]
+                )
+        self.assertEqual(rc_single, 0)
+        parsed_single = json.loads(buf_single.getvalue())
+        self.assertEqual(parsed_single["preset_audits"][0]["status"], "ok")
+
+        # Strictly read-only: mc_dir contents unchanged
+        self.assertEqual(presets_file.read_text(encoding="utf-8"), raw_content)
+        self.assertEqual([p.name for p in presets_dir.iterdir()], ["greenhouse_presets.json"])
+
+    def test_ironman_profit_blocks_network_and_falls_back_to_discover(self):
+        fake_detail = {"meta": {"mode": "Ironman", "profile_name": "Pear"}, "garden": {"level": 12}}
+        with (
+            mock.patch.object(
+                sb_opt,
+                "_load_runtime_context",
+                return_value=(fake_detail, {"profile_name": "Pear"}, sb_prices.MarketPrices(), [], None),
+            ),
+            mock.patch.object(
+                sb_prices,
+                "load_market_prices",
+                side_effect=AssertionError("Ironman must never load market prices"),
+            ),
+            mock.patch.object(
+                sb_volume,
+                "resolve_items_volume_map",
+                side_effect=AssertionError("Ironman must never call sb_volume"),
+            ),
+        ):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = sb_opt.main(["greenhouse-layout", "--goal", "profit", "--format", "json"])
+        self.assertEqual(rc, 0)
+        parsed = json.loads(buf.getvalue())
+        self.assertEqual(parsed["goal"], "profit")
+        self.assertEqual(parsed["effective_goal"], "discover")
+        self.assertTrue(any("ironman" in w.lower() for w in parsed["warnings"]))
+
+    def test_invalid_arguments_exit_cleanly_without_traceback(self):
+        fake_detail = {"meta": {"mode": "Normal", "profile_name": "Banana"}, "garden": {"level": 12}}
+        with mock.patch.object(
+            sb_opt,
+            "_load_runtime_context",
+            return_value=(fake_detail, {"profile_name": "Banana"}, sb_prices.MarketPrices(), [], None),
+        ):
+            err_neg = io.StringIO()
+            with contextlib.redirect_stderr(err_neg):
+                rc_neg = sb_opt.main(["greenhouse-layout", "--expand", "-1"])
+            self.assertEqual(rc_neg, 2)
+            self.assertIn("expand", err_neg.getvalue().lower())
+
+            err_bad_t = io.StringIO()
+            with contextlib.redirect_stderr(err_bad_t):
+                rc_bad_t = sb_opt.main(["greenhouse-layout", "--target", "not_a_real_mutation"])
+            self.assertEqual(rc_bad_t, 2)
+            self.assertIn("unknown target mutation", err_bad_t.getvalue().lower())
+
+            err_no_t = io.StringIO()
+            with contextlib.redirect_stderr(err_no_t):
+                rc_no_t = sb_opt.main(["greenhouse-layout", "--goal", "target"])
+            self.assertEqual(rc_no_t, 2)
+            self.assertIn("target", err_no_t.getvalue().lower())
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

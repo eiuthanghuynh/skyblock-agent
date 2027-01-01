@@ -26,6 +26,8 @@ import sb_fishing  # noqa: E402
 import sb_foraging  # noqa: E402
 import sb_garden  # noqa: E402
 import sb_garden_render  # noqa: E402
+import sb_greenhouse  # noqa: E402
+import sb_greenhouse_render  # noqa: E402
 from sb_constants import (  # noqa: E402
     HUNTING_REQ_BY_RARITY,
     IGNORED_ADMIN_ACCESSORIES,
@@ -3460,6 +3462,7 @@ _IRONMAN_NO_PRICE_COMMANDS = frozenset(
         "cheapest-sbxp",
         "garden-roi",
         "greenhouse-plan",
+        "greenhouse-layout",
         "garden-plots",
         "hotm-plan",
         "hotf-plan",
@@ -4228,7 +4231,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description=(
             "Hypixel SkyBlock optimizers (missing-mp, donatable-museum, cheapest-minions, forge-profit, "
             "rift-checklist, cheapest-attributes, shard-plan, bits-roi, bestiary-plan, cheapest-pets, "
-            "essence-shop, cheapest-sbxp, garden-roi, greenhouse-plan, garden-plots, hotm-plan, mining-gear, "
+            "essence-shop, cheapest-sbxp, garden-roi, greenhouse-plan, greenhouse-layout, garden-plots, hotm-plan, mining-gear, "
             "hotf-plan, trophy-fishing, dungeon-plan, slayer-plan)."
         )
     )
@@ -4704,6 +4707,47 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Render visual 5x5 plot map to PNG/SVG (default: tools/.cache/garden_plots.png or .svg)",
     )
 
+    p_ghl = sub.add_parser(
+        "greenhouse-layout",
+        parents=[common],
+        help="Generate parent-sharing 10x10 Greenhouse layout (discover|sb-xp|profit|target), SkyShards URL, & SVG/PNG",
+    )
+    p_ghl.add_argument(
+        "--goal",
+        choices=("discover", "sb-xp", "profit", "target"),
+        default="discover",
+        help="Optimization goal (default discover)",
+    )
+    p_ghl.add_argument(
+        "--target",
+        default=None,
+        help="Comma-separated target mutation IDs/names (auto-selects --goal target when --goal is discover)",
+    )
+    p_ghl.add_argument(
+        "--expand",
+        type=int,
+        default=0,
+        help="Preview N additional unlocked tiles (default 0)",
+    )
+    p_ghl.add_argument(
+        "--preset",
+        default=None,
+        help="Audit a specific saved preset from Skyblocker greenhouse_presets.json",
+    )
+    p_ghl.add_argument(
+        "--audit-presets",
+        action="store_true",
+        help="Audit all saved presets from Skyblocker greenhouse_presets.json",
+    )
+    p_ghl.add_argument(
+        "--render",
+        nargs="?",
+        const="__DEFAULT__",
+        default=None,
+        metavar="PATH",
+        help="Render 10x10 layout image to PNG/SVG (default: tools/.cache/greenhouse_layout.png or .svg)",
+    )
+
     p_hotm = sub.add_parser(
         "hotm-plan",
         parents=[common],
@@ -4984,6 +5028,10 @@ def main(argv: list[str] | None = None) -> int:
         mode_arg == "ironman"
         and args.command in _IRONMAN_NO_PRICE_COMMANDS
     )
+    if args.command == "greenhouse-layout":
+        ghl_goal = "target" if (args.target is not None and args.goal == "discover") else args.goal
+        if ghl_goal != "profit" and (args.expand is None or args.expand <= 0):
+            need_prices = False
 
     if args.command == "shard-plan":
         valid_domains = ", ".join(sorted(sb_shards.CONTENT_DOMAINS.keys()))
@@ -5051,6 +5099,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.stored_xp is not None and args.stored_xp < 0:
             print("--stored-xp must be >= 0.", file=sys.stderr)
             return 2
+    if args.command == "greenhouse-layout":
+        if args.expand is not None and args.expand < 0:
+            print("--expand must be >= 0.", file=sys.stderr)
+            return 2
 
     detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
         refresh=refresh,
@@ -5071,6 +5123,7 @@ def main(argv: list[str] | None = None) -> int:
         "essence-shop",
         "garden-roi",
         "greenhouse-plan",
+        "greenhouse-layout",
         "garden-plots",
         "hotm-plan",
         "hotf-plan",
@@ -5717,6 +5770,92 @@ def main(argv: list[str] | None = None) -> int:
             return txt
 
         _emit_opt_output("garden-plots", res, _format_gplots_text, output_format)
+        return 0
+
+    if args.command == "greenhouse-layout":
+        raw_target_arg = getattr(args, "target", None)
+        if raw_target_arg is not None:
+            parsed_targets: list[str] | None = [
+                t.strip() for t in str(raw_target_arg).split(",") if t.strip()
+            ]
+            effective_cli_goal = "target" if args.goal == "discover" else args.goal
+        else:
+            parsed_targets = None
+            effective_cli_goal = args.goal
+
+        raw_top_mode = (
+            str(detail.get("mode") or "").strip().lower()
+            if isinstance(detail, dict)
+            else ""
+        )
+        raw_meta_mode = (
+            str((detail.get("meta") or {}).get("mode") or "").strip().lower()
+            if isinstance(detail, dict) and isinstance(detail.get("meta"), dict)
+            else ""
+        )
+        eff_is_ironman = is_ironman or (
+            mode_arg == "auto" and raw_top_mode in ("ironman", "stranded", "island", "bingo")
+        )
+        raw_mode_str = raw_meta_mode or raw_top_mode
+        gh_mode = (
+            (raw_mode_str if raw_mode_str in ("ironman", "stranded", "island", "bingo") else "ironman")
+            if eff_is_ironman
+            else "normal"
+        )
+        gh_profile = {
+            "mode": gh_mode,
+            "garden": (
+                detail.get("garden")
+                if isinstance(detail, dict) and isinstance(detail.get("garden"), dict)
+                else {}
+            ),
+        }
+
+        if detail is None and need_prices and not eff_is_ironman:
+            prices = sb_prices.load_market_prices(refresh=refresh)
+
+        try:
+            res = sb_greenhouse.compute_greenhouse_layout(
+                gh_profile,
+                goal=effective_cli_goal,
+                targets=parsed_targets,
+                expand=args.expand,
+                prices=None if eff_is_ironman else prices,
+                allow_volume_network=(effective_cli_goal == "profit" and not eff_is_ironman),
+                refresh_volume=refresh,
+                volume_cache_path=sb_volume.VOLUME_CACHE_PATH,
+                mc_dir=instance_dir,
+                preset_name=args.preset,
+                audit_presets=bool(args.audit_presets),
+            )
+        except ValueError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+
+        if mode_warning:
+            res["mode_warning"] = mode_warning
+
+        render_arg = getattr(args, "render", None)
+        if render_arg is not None:
+            out_path = (
+                Path(sb_prices.CACHE_DIR) / "greenhouse_layout.png"
+                if render_arg == "__DEFAULT__"
+                else Path(render_arg)
+            )
+            try:
+                saved_path = sb_greenhouse_render.render_greenhouse_image(res, out_path)
+            except (ValueError, OSError) as exc:
+                print(str(exc), file=sys.stderr)
+                return 2
+            res["render_path"] = str(saved_path)
+
+        def _format_gh_layout_text() -> str:
+            txt = sb_greenhouse.format_greenhouse_layout(res)
+            if res.get("render_path"):
+                txt = f"{txt}\nRendered 10x10 layout image: {res['render_path']}"
+            return txt
+
+        _emit_opt_output("greenhouse-layout", res, _format_gh_layout_text, output_format)
         return 0
 
     if args.command == "hotm-plan":
