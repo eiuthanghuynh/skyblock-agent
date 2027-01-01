@@ -28,6 +28,7 @@ import sb_calendar  # noqa: E402
 import sb_constants  # noqa: E402
 import sb_prices  # noqa: E402
 import sb_tip  # noqa: E402
+import sb_volume  # noqa: E402
 
 CACHE_DIR = ROOT / "tools" / ".cache"
 WIKI_CACHE_DIR = CACHE_DIR / "wiki"
@@ -166,41 +167,205 @@ def cmd_bazaar(args):
     for _, pid, qs in matches[: args.limit]:
         buy = qs.get("buyPrice", 0)
         sell = qs.get("sellPrice", 0)
-        vol = qs.get("buyMovingWeek", 0)
-        print(f"- {pid}: InstaBuy={fmt_coins(buy)} | InstaSell={fmt_coins(sell)} | WkVol={fmt_coins(vol)}")
+        vol = sb_volume.get_item_volume(
+            pid,
+            is_bazaar=True,
+            bz_quick_status=qs,
+            allow_network=False,
+            bz_30d=False,
+            cache_path=None,
+        )
+        buy7 = sb_volume.fmt_vol_num(vol.get("buy_7d"))
+        sell7 = sb_volume.fmt_vol_num(vol.get("sell_7d"))
+        est1 = sb_volume.fmt_vol_num(vol.get("sales_1d"))
+        tier_tags = sb_volume._format_tier_tags(
+            str(vol.get("demand_tier") or "UNKNOWN"),
+            list(vol.get("flags") or []),
+        )
+        print(
+            f"- {pid}: InstaBuy={fmt_coins(buy)} | InstaSell={fmt_coins(sell)} | "
+            f"Buy7d={buy7} / Sell7d={sell7} (~{est1}/d) {tier_tags}"
+        )
+
+
+def _load_prices_with_network_flag(refresh: bool, no_network: bool) -> sb_prices.MarketPrices:
+    if not no_network:
+        return sb_prices.load_market_prices(refresh=refresh)
+
+    def _offline_fetcher(_url: str):
+        raise urllib.error.URLError("offline (--no-network)")
+
+    return sb_prices.load_market_prices(refresh=False, fetcher=_offline_fetcher)
 
 
 def cmd_ah(args):
-    item_id = "_".join(args.query).upper()
+    q_raw = " ".join(args.query).strip()
+    q_upper = re.sub(r"[^A-Z0-9;]+", "_", q_raw.upper()).strip("_")
+    q_words = [w for w in re.split(r"[^A-Z0-9;]+", q_raw.upper()) if w]
     refresh = bool(getattr(args, "refresh", False))
-    prices = sb_prices.load_market_prices(refresh=refresh)
-    est = prices.ah_est.get(item_id)
+    allow_network = not bool(getattr(args, "no_network", False))
+    limit = max(1, int(getattr(args, "limit", 5) or 5))
+
+    prices = _load_prices_with_network_flag(refresh=refresh, no_network=not allow_network)
     now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
 
     if "ah" in prices.stale_sources and not prices.ah_live:
+        est = prices.ah_est.get(q_upper)
         print(f"[Unverified | Hypixel Live AH API v2 | {now_str}]")
         print("[!] Live AH fetch failed and no cached snapshot is available.")
         hist_part = f" | HistRef={fmt_coins(est)}" if est else ""
-        print(f"- {item_id}: Live AH UNAVAILABLE (cannot verify active BINs){hist_part}")
+        print(f"- {q_upper}: Live AH UNAVAILABLE (cannot verify active BINs){hist_part}")
         return
 
     print(f"[Verified | Hypixel Live AH API v2 | {now_str}]")
     if "ah" in prices.stale_sources:
         print("[!] Stale live AH cache fallback used.")
 
-    stats = prices.ah_stats(item_id)
-    if stats is not None:
-        low_liq, _ = prices.is_low_liquidity_ah(item_id)
-        tag = " [LOW-LIQ]" if low_liq else ""
-        est_part = f" | EstRef={fmt_coins(est)}" if est else ""
-        print(
-            f"- {item_id}: LBIN={fmt_coins(stats['lowest'])} | "
-            f"2ndLBIN={fmt_coins(stats['second_lowest'])} | "
-            f"ActiveBINs={stats['count']}{est_part}{tag}"
+    matches = []
+    for iid, entry in prices.ah_live.items():
+        if q_words and all(w in iid for w in q_words):
+            score = (
+                0 if iid == q_upper else 1 if iid.startswith(q_upper) else 2,
+                -int(entry.get("count") or 0),
+                iid,
+            )
+            matches.append((score, iid))
+    matches.sort(key=lambda x: x[0])
+    top_ids = [iid for _, iid in matches[:limit]]
+
+    if not top_ids:
+        est = prices.ah_est.get(q_upper)
+        vols = sb_volume.fetch_volumes_batch(
+            [(q_upper, False, None, 0)],
+            refresh=refresh,
+            allow_network=allow_network,
         )
-    else:
+        vol = vols.get(q_upper) or {}
         hist_part = f" | HistRef={fmt_coins(est)}" if est else ""
-        print(f"- {item_id}: ActiveBINs=0 (NONE ON AH){hist_part}")
+        print(
+            f"- {q_upper}: ActiveBINs=0 (NONE ON AH){hist_part} | "
+            f"Sold(1d/7d/30d)={sb_volume.format_volume_compact(vol)}"
+        )
+        return
+
+    batch_items = [
+        (iid, False, None, int((prices.ah_stats(iid) or {}).get("count") or 0))
+        for iid in top_ids
+    ]
+    vols = sb_volume.fetch_volumes_batch(
+        batch_items,
+        refresh=refresh,
+        allow_network=allow_network,
+    )
+    for iid in top_ids:
+        stats = prices.ah_stats(iid)
+        if stats is None:
+            continue
+        est = prices.ah_est.get(iid)
+        est_part = f" | EstRef={fmt_coins(est)}" if est else ""
+        vol = vols.get(iid) or {}
+        print(
+            f"- {iid}: LBIN={fmt_coins(stats['lowest'])} | "
+            f"2ndLBIN={fmt_coins(stats['second_lowest'])} | "
+            f"ActiveBINs={stats['count']}{est_part} | "
+            f"Sold(1d/7d/30d)={sb_volume.format_volume_compact(vol)}"
+        )
+
+
+def _resolve_volume_target(
+    q_raw: str,
+    prices: sb_prices.MarketPrices,
+) -> tuple[str, bool, dict | None, int | None]:
+    q_upper = re.sub(r"[^A-Z0-9;]+", "_", q_raw.upper()).strip("_")
+    q_words = [w for w in re.split(r"[^A-Z0-9;]+", q_raw.upper()) if w]
+
+    if q_upper in prices.bazaar:
+        return q_upper, True, prices.bazaar[q_upper].get("quick_status"), None
+    if q_upper in prices.ah_live:
+        return q_upper, False, None, int((prices.ah_stats(q_upper) or {}).get("count") or 0)
+
+    bz_matches = []
+    for pid, pdata in prices.bazaar.items():
+        if q_words and all(w in pid for w in q_words):
+            qs = pdata.get("quick_status") or {}
+            score = (0 if pid.startswith(q_upper) else 1, -float(qs.get("buyMovingWeek") or 0))
+            bz_matches.append((score, pid, qs))
+    bz_matches.sort(key=lambda x: x[0])
+
+    ah_matches = []
+    for iid, entry in prices.ah_live.items():
+        if q_words and all(w in iid for w in q_words):
+            score = (0 if iid.startswith(q_upper) else 1, -int(entry.get("count") or 0))
+            ah_matches.append((score, iid, int(entry.get("count") or 0)))
+    ah_matches.sort(key=lambda x: x[0])
+
+    if bz_matches and (not ah_matches or bz_matches[0][0][0] <= ah_matches[0][0][0]):
+        _, pid, qs = bz_matches[0]
+        return pid, True, qs, None
+    if ah_matches:
+        _, iid, cnt = ah_matches[0]
+        return iid, False, None, cnt
+    if q_upper in prices.ah_est:
+        return q_upper, False, None, 0 if prices.ah_live else None
+    return q_upper, False, None, 0 if prices.ah_live else None
+
+
+def cmd_volume(args) -> int:
+    q_raw = " ".join(args.query).strip()
+    refresh = bool(getattr(args, "refresh", False))
+    no_network = bool(getattr(args, "no_network", False))
+
+    prices = _load_prices_with_network_flag(refresh=refresh, no_network=no_network)
+    item_id, is_bazaar, bz_qs, active_listings = _resolve_volume_target(q_raw, prices)
+
+    vol = sb_volume.get_item_volume(
+        item_id,
+        is_bazaar=is_bazaar,
+        bz_quick_status=bz_qs,
+        active_listings=active_listings,
+        refresh=refresh,
+        allow_network=not no_network,
+        exact_1d=True,
+    )
+
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    status = "Unavailable/Offline" if vol.get("source") == "unavailable" else "Verified"
+    src_label = vol.get("source") or "unknown"
+    market_label = "Bazaar" if is_bazaar else "Auction House"
+    print(f"[{status} | {src_label} | {now_str}]")
+    print(f"Item: {item_id} ({market_label})")
+    print(
+        f"Sold Volume: 1d={sb_volume.fmt_vol_num(vol.get('sales_1d'))} | "
+        f"7d={sb_volume.fmt_vol_num(vol.get('sales_7d'))} | "
+        f"30d={sb_volume.fmt_vol_num(vol.get('sales_30d'))}"
+    )
+    trend = vol.get("trend_pct")
+    trend_str = f"{trend:+.1f}%" if trend is not None else "N/A"
+    avg7 = sb_volume.fmt_vol_num(vol.get("avg_per_day_7d"))
+    avg30 = sb_volume.fmt_vol_num(vol.get("avg_per_day_30d"))
+    print(f"Daily Avg: 7d={avg7}/d | 30d={avg30}/d | Trend (7d vs 30d): {trend_str}")
+
+    if is_bazaar:
+        b7 = sb_volume.fmt_vol_num(vol.get("buy_7d"))
+        s7 = sb_volume.fmt_vol_num(vol.get("sell_7d"))
+        bn7 = sb_volume.fmt_vol_num(vol.get("bottleneck_7d"))
+        bz_line = f"BZ MovingWeek: Buy7d={b7} | Sell7d={s7} | Bottleneck7d={bn7}"
+        if vol.get("buy_30d") is not None and vol.get("sell_30d") is not None:
+            bz_line += (
+                f" | Buy30d={sb_volume.fmt_vol_num(vol.get('buy_30d'))}"
+                f" | Sell30d={sb_volume.fmt_vol_num(vol.get('sell_30d'))}"
+            )
+        print(bz_line)
+    else:
+        dos = vol.get("days_of_supply")
+        dos_str = f"{dos:.1f}d" if dos is not None else "N/A"
+        act_str = str(active_listings) if active_listings is not None else "N/A"
+        print(f"Active BINs: {act_str} | Days of Supply: {dos_str}")
+
+    flags = list(vol.get("flags") or [])
+    warn_str = (" " + " ".join(flags)) if flags else ""
+    print(f"Demand Tier: {vol.get('demand_tier', 'UNKNOWN')}{warn_str}")
+    return 0
 
 
 def cmd_item(args):
@@ -1647,9 +1812,16 @@ def main(argv: list[str] | None = None) -> int:
     p_bz.add_argument("query", nargs="+")
     p_bz.add_argument("--limit", type=int, default=8)
 
-    p_ah = sub.add_parser("ah", help="Official Hypixel Live AH BIN price & active listing count by item ID")
+    p_ah = sub.add_parser("ah", help="Official Hypixel Live AH BIN price, active listing count, and real sales volume")
     p_ah.add_argument("query", nargs="+")
-    p_ah.add_argument("--refresh", action="store_true", help="Bypass 5-min live AH cache")
+    p_ah.add_argument("--limit", type=int, default=5, help="Max matched AH items to show (default 5)")
+    p_ah.add_argument("--refresh", action="store_true", help="Bypass 5-min live AH & 6h volume cache")
+    p_ah.add_argument("--no-network", action="store_true", help="Do not hit network; use cached prices/volume only")
+
+    p_vol = sub.add_parser("volume", help="Detailed 1d/7d/30d market sales volume, trend, and demand tier")
+    p_vol.add_argument("query", nargs="+")
+    p_vol.add_argument("--refresh", action="store_true", help="Bypass 6h volume cache")
+    p_vol.add_argument("--no-network", action="store_true", help="Do not hit network; use cached prices/volume only")
 
     p_it = sub.add_parser("item", help="Exact item stats, requirements, lore & recipe")
     p_it.add_argument("query", nargs="+")
@@ -1697,6 +1869,7 @@ def main(argv: list[str] | None = None) -> int:
         "mayor": cmd_mayor,
         "bazaar": cmd_bazaar,
         "ah": cmd_ah,
+        "volume": cmd_volume,
         "item": cmd_item,
         "pet": cmd_pet,
         "wiki": cmd_wiki,

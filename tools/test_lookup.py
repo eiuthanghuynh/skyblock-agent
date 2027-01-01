@@ -1121,6 +1121,119 @@ class TestLookup(unittest.TestCase):
                 )
             self.assertIn("Max Lvl (100)", buf_yeti.getvalue())
 
+    def test_cmd_volume_ah_and_bazaar_offline(self):
+        fake_prices = sb_prices.MarketPrices(
+            bazaar={
+                "ENCHANTED_DIAMOND": {
+                    "quick_status": {
+                        "buyPrice": 1300.0,
+                        "sellPrice": 1200.0,
+                        "buyMovingWeek": 70000.0,
+                        "sellMovingWeek": 35000.0,
+                    }
+                }
+            },
+            ah_live={
+                "HYPERION": {"lowest": 1_500_000_000.0, "second_lowest": 1_520_000_000.0, "count": 10},
+                "OVERSTOCKED_RELIC": {"lowest": 5_000_000.0, "second_lowest": 5_200_000.0, "count": 25},
+            },
+            ah_est={"HYPERION": 1_480_000_000.0},
+        )
+        vol_cache = self.cache / "market_volume.json"
+
+        def fake_cofl_fetch(url: str):
+            if "/api/item/price/HYPERION/history/month" in url:
+                return [
+                    {"volume": 20, "time": f"2026-12-{10 + i:02d}T00:00:00Z"}
+                    for i in range(15)
+                ]
+            if "/api/item/price/HYPERION/history/day" in url:
+                return [
+                    {"volume": 22, "time": (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+                ]
+            if "/api/item/price/OVERSTOCKED_RELIC/history/month" in url:
+                return [
+                    {"volume": 1, "time": f"2026-12-{10 + i:02d}T00:00:00Z"}
+                    for i in range(15)
+                ]
+            if "/api/bazaar/ENCHANTED_DIAMOND/history" in url:
+                return [
+                    {"buyMovingWeek": 70000.0, "sellMovingWeek": 35000.0, "time": f"2026-12-{10 + i:02d}T00:00:00Z"}
+                    for i in range(15)
+                ]
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("Real network forbidden!")), \
+             mock.patch.object(sb_lookup.sb_prices, "load_market_prices", return_value=fake_prices), \
+             mock.patch.object(sb_lookup.sb_volume, "VOLUME_CACHE_PATH", vol_cache):
+            # 1. `volume HYPERION` (AH)
+            buf_vol_ah = io.StringIO()
+            with mock.patch.object(sb_lookup.sb_volume, "_default_fetch_json", side_effect=fake_cofl_fetch):
+                with redirect_stdout(buf_vol_ah):
+                    rc = sb_lookup.main(["volume", "HYPERION"])
+            self.assertEqual(rc, 0)
+            out_vol_ah = buf_vol_ah.getvalue()
+            self.assertIn("HYPERION", out_vol_ah)
+            self.assertIn("1d=22", out_vol_ah)
+            self.assertIn("7d=140", out_vol_ah)
+            self.assertIn("30d=300", out_vol_ah)
+            self.assertIn("HIGH", out_vol_ah)
+
+            # 2. `volume ENCHANTED_DIAMOND` (Bazaar)
+            buf_vol_bz = io.StringIO()
+            with mock.patch.object(sb_lookup.sb_volume, "_default_fetch_json", side_effect=fake_cofl_fetch):
+                with redirect_stdout(buf_vol_bz):
+                    rc_bz = sb_lookup.main(["volume", "ENCHANTED_DIAMOND"])
+            self.assertEqual(rc_bz, 0)
+            out_vol_bz = buf_vol_bz.getvalue()
+            self.assertIn("ENCHANTED_DIAMOND", out_vol_bz)
+            self.assertIn("7d=105k", out_vol_bz)
+            self.assertIn("30d=450k", out_vol_bz)
+            self.assertIn("HIGH", out_vol_bz)
+
+            # 3. `ah OVERSTOCKED_RELIC` displays Sold(1d/7d/30d) + [HARD-TO-SELL] without [LOW-LIQ]
+            buf_ah = io.StringIO()
+            with mock.patch.object(sb_lookup.sb_volume, "_default_fetch_json", side_effect=fake_cofl_fetch):
+                with redirect_stdout(buf_ah):
+                    rc_ah = sb_lookup.main(["ah", "OVERSTOCKED_RELIC"])
+            self.assertEqual(rc_ah, 0)
+            out_ah = buf_ah.getvalue()
+            self.assertIn("ActiveBINs=25", out_ah)
+            self.assertIn("Sold(1d/7d/30d)=", out_ah)
+            self.assertIn("[HARD-TO-SELL]", out_ah)
+            self.assertNotIn("[LOW-LIQ]", out_ah)
+
+            # 4. `bazaar ENCHANTED_DIAMOND` uses zero extra network calls and shows Buy7d / Sell7d (~1d) + tier
+            buf_bz = io.StringIO()
+            with mock.patch.object(
+                sb_lookup,
+                "fetch_json",
+                return_value={"products": fake_prices.bazaar},
+            ), mock.patch.object(
+                sb_lookup.sb_volume,
+                "_default_fetch_json",
+                side_effect=AssertionError("bazaar cmd must not hit CoflNet"),
+            ):
+                with redirect_stdout(buf_bz):
+                    rc_b = sb_lookup.main(["bazaar", "ENCHANTED_DIAMOND"])
+            self.assertEqual(rc_b, 0)
+            out_bz = buf_bz.getvalue()
+            self.assertIn("Buy7d=70k", out_bz)
+            self.assertIn("Sell7d=35k", out_bz)
+            self.assertIn("[HIGH]", out_bz)
+
+            # 5. `--no-network` prevents CoflNet calls in both `volume` and `ah`
+            buf_nonet = io.StringIO()
+            with mock.patch.object(
+                sb_lookup.sb_volume,
+                "_default_fetch_json",
+                side_effect=AssertionError("--no-network must not hit CoflNet"),
+            ):
+                with redirect_stdout(buf_nonet):
+                    rc_nn = sb_lookup.main(["volume", "OVERSTOCKED_RELIC", "--no-network"])
+            self.assertEqual(rc_nn, 0)
+            self.assertIn("[NO-VOL-DATA]", buf_nonet.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
