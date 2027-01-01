@@ -531,6 +531,118 @@ class TestVolumeEngine(unittest.TestCase):
         self.assertEqual(merged["sales_7d"], 1400.0)
         self.assertEqual(merged["sales_1d"], 200.0)
 
+    def test_ah_sparse_utc_calendar_windows_and_hard_to_sell(self):
+        # Item with 1 sale 12 days ago and 1 sale 25 days ago, 0 sales in last 7 days
+        today = self.now_utc.date()
+        sparse_payload = [
+            {"volume": 1, "time": f"{(today - datetime.timedelta(days=25)).isoformat()}T12:00:00Z"},
+            {"volume": 1, "time": f"{(today - datetime.timedelta(days=12)).isoformat()}T12:00:00Z"},
+        ]
+        vol = sb_volume.get_item_volume(
+            "RARE_SPARSE_ITEM",
+            active_listings=8,
+            cache_path=None,
+            fetcher=lambda _u: sparse_payload,
+            now_utc=self.now_utc,
+        )
+        self.assertEqual(vol["sales_1d"], 0.0)
+        self.assertEqual(vol["sales_7d"], 0.0)
+        self.assertEqual(vol["sales_30d"], 2.0)
+        self.assertEqual(vol["days_counted"], 25)
+        self.assertEqual(vol["avg_per_day_7d"], 0.0)
+        self.assertAlmostEqual(vol["avg_per_day_30d"], 2.0 / 25.0, places=4)
+        self.assertEqual(vol["demand_tier"], "ILLIQUID")
+        self.assertTrue(vol["hard_to_sell"])
+        self.assertIn("[HARD-TO-SELL]", vol["flags"])
+
+        # History older than 30 days only -> sales_30d=0.0, days_counted=30
+        old_payload = [
+            {"volume": 5, "time": f"{(today - datetime.timedelta(days=35)).isoformat()}T00:00:00Z"},
+        ]
+        vol_old = sb_volume.get_item_volume(
+            "STALE_OLD_ITEM",
+            cache_path=None,
+            fetcher=lambda _u: old_payload,
+            now_utc=self.now_utc,
+        )
+        self.assertEqual(vol_old["sales_1d"], 0.0)
+        self.assertEqual(vol_old["sales_7d"], 0.0)
+        self.assertEqual(vol_old["sales_30d"], 0.0)
+        self.assertEqual(vol_old["days_counted"], 30)
+        self.assertEqual(vol_old["avg_per_day_30d"], 0.0)
+
+    def test_bz_30d_fallback_without_quick_status_and_zero_buyer_edge(self):
+        # 1. BZ fallback to /item/price/{tag}/history/month without Hypixel quick_status
+        def bz_month_only(url: str):
+            if "/api/bazaar/" in url:
+                raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+            if "/api/item/price/BZ_MONTH_ONLY/history/month" in url:
+                return _make_ah_month_buckets(self.now_utc, [700] * 30)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        vol = sb_volume.get_item_volume(
+            "BZ_MONTH_ONLY",
+            is_bazaar=True,
+            bz_quick_status=None,
+            cache_path=None,
+            fetcher=bz_month_only,
+            now_utc=self.now_utc,
+        )
+        self.assertEqual(vol["demand_tier"], "MEDIUM")
+        self.assertNotIn("[NO-VOL-DATA]", vol["flags"])
+
+        # 2. BZ zero-buyer edge: buy_7d == 0.0 and sell_7d > 0.0 -> ILLIQUID + [LOW-BUY-DEMAND]
+        vol_zero_buy = sb_volume.get_item_volume(
+            "DUMP_ONLY_BZ",
+            is_bazaar=True,
+            bz_quick_status={"buyMovingWeek": 0.0, "sellMovingWeek": 500.0},
+            allow_network=False,
+            cache_path=None,
+            now_utc=self.now_utc,
+        )
+        self.assertEqual(vol_zero_buy["demand_tier"], "ILLIQUID")
+        self.assertIn("[ILLIQUID]", vol_zero_buy["flags"])
+        self.assertIn("[LOW-BUY-DEMAND]", vol_zero_buy["flags"])
+
+        # 3. Public format_tier_tags export
+        self.assertEqual(sb_volume.format_tier_tags("HIGH", []), "[HIGH]")
+        self.assertEqual(
+            sb_volume.format_tier_tags("LOW", ["[LOW-DEMAND]", "[HARD-TO-SELL]"]),
+            "[LOW-DEMAND] [HARD-TO-SELL]",
+        )
+
+    def test_fetch_volumes_batch_duplicate_item_ids(self):
+        fetched_urls = []
+
+        def dup_fetch(url: str):
+            fetched_urls.append(url)
+            if "/api/bazaar/" in url:
+                return [
+                    {
+                        "buyMovingWeek": 700,
+                        "sellMovingWeek": 700,
+                        "time": (self.now_utc - datetime.timedelta(days=1)).strftime("%Y-%m-%dT00:00:00Z"),
+                    }
+                ]
+            return _make_ah_month_buckets(self.now_utc, [10] * 10)
+
+        items = [
+            ("DUP_AH", False, None, 4),
+            ("DUP_AH", False, None, 4),
+            ("DUP_BZ", True, {"buyMovingWeek": 700.0, "sellMovingWeek": 700.0}, None),
+            ("DUP_BZ", True, {"buyMovingWeek": 700.0, "sellMovingWeek": 700.0}, None),
+        ]
+        res = sb_volume.fetch_volumes_batch(
+            items,
+            bz_30d=True,
+            cache_path=None,
+            fetcher=dup_fetch,
+            now_utc=self.now_utc,
+        )
+        self.assertEqual(len(fetched_urls), 2)
+        self.assertEqual(res["DUP_AH"]["source"], "coflnet_ah")
+        self.assertEqual(res["DUP_BZ"]["source"], "hypixel_bz+coflnet_bz")
+
 
 if __name__ == "__main__":
     unittest.main()

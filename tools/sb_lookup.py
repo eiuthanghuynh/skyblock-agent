@@ -149,8 +149,12 @@ def cmd_mayor(_args):
 
 
 def cmd_bazaar(args):
-    q = " ".join(args.query).upper().replace(" ", "_")
-    q_words = [w for w in re.split(r"[^A-Z0-9]+", q) if w]
+    q_raw = " ".join(args.query).strip()
+    q = re.sub(r"[^A-Z0-9;:]+", "_", q_raw.upper()).strip("_")
+    q_words = [w for w in re.split(r"[^A-Z0-9;:]+", q_raw.upper()) if w]
+    if not q or not q_words:
+        print(f"No Bazaar product matched '{q_raw}'.")
+        return
     data = fetch_json("https://api.hypixel.net/v2/skyblock/bazaar", timeout=20)
     products = data.get("products") or {}
     matches = []
@@ -178,7 +182,7 @@ def cmd_bazaar(args):
         buy7 = sb_volume.fmt_vol_num(vol.get("buy_7d"))
         sell7 = sb_volume.fmt_vol_num(vol.get("sell_7d"))
         est1 = sb_volume.fmt_vol_num(vol.get("sales_1d"))
-        tier_tags = sb_volume._format_tier_tags(
+        tier_tags = sb_volume.format_tier_tags(
             str(vol.get("demand_tier") or "UNKNOWN"),
             list(vol.get("flags") or []),
         )
@@ -202,6 +206,9 @@ def cmd_ah(args):
     q_raw = " ".join(args.query).strip()
     q_upper = re.sub(r"[^A-Z0-9;:]+", "_", q_raw.upper()).strip("_")
     q_words = [w for w in re.split(r"[^A-Z0-9;:]+", q_raw.upper()) if w]
+    if not q_upper or not q_words:
+        print(f"No matching item for '{q_raw}'.")
+        return
     refresh = bool(getattr(args, "refresh", False))
     allow_network = not bool(getattr(args, "no_network", False))
     limit = max(1, int(getattr(args, "limit", 5) or 5))
@@ -305,13 +312,15 @@ def _resolve_volume_target(
     if ah_matches:
         _, iid, cnt = ah_matches[0]
         return iid, False, None, cnt
-    if q_upper in prices.ah_est:
-        return q_upper, False, None, 0 if prices.ah_live else None
     return q_upper, False, None, 0 if prices.ah_live else None
 
 
 def cmd_volume(args) -> int:
     q_raw = " ".join(args.query).strip()
+    q_upper = re.sub(r"[^A-Z0-9;:]+", "_", q_raw.upper()).strip("_")
+    if not q_upper:
+        print(f"No matching item for '{q_raw}'.")
+        return 0
     refresh = bool(getattr(args, "refresh", False))
     no_network = bool(getattr(args, "no_network", False))
 

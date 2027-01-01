@@ -1141,10 +1141,12 @@ class TestLookup(unittest.TestCase):
         )
         vol_cache = self.cache / "market_volume.json"
 
+        today_utc = datetime.datetime.now(datetime.timezone.utc).date()
+
         def fake_cofl_fetch(url: str):
             if "/api/item/price/HYPERION/history/month" in url:
                 return [
-                    {"volume": 20, "time": f"2026-12-{10 + i:02d}T00:00:00Z"}
+                    {"volume": 20, "time": f"{(today_utc - datetime.timedelta(days=15 - i)).isoformat()}T00:00:00Z"}
                     for i in range(15)
                 ]
             if "/api/item/price/HYPERION/history/day" in url:
@@ -1153,12 +1155,12 @@ class TestLookup(unittest.TestCase):
                 ]
             if "/api/item/price/OVERSTOCKED_RELIC/history/month" in url:
                 return [
-                    {"volume": 1, "time": f"2026-12-{10 + i:02d}T00:00:00Z"}
+                    {"volume": 1, "time": f"{(today_utc - datetime.timedelta(days=15 - i)).isoformat()}T00:00:00Z"}
                     for i in range(15)
                 ]
             if "/api/bazaar/ENCHANTED_DIAMOND/history" in url:
                 return [
-                    {"buyMovingWeek": 70000.0, "sellMovingWeek": 35000.0, "time": f"2026-12-{10 + i:02d}T00:00:00Z"}
+                    {"buyMovingWeek": 70000.0, "sellMovingWeek": 35000.0, "time": f"{(today_utc - datetime.timedelta(days=15 - i)).isoformat()}T00:00:00Z"}
                     for i in range(15)
                 ]
             raise AssertionError(f"Unexpected URL: {url}")
@@ -1233,6 +1235,41 @@ class TestLookup(unittest.TestCase):
                     rc_nn = sb_lookup.main(["volume", "OVERSTOCKED_RELIC", "--no-network"])
             self.assertEqual(rc_nn, 0)
             self.assertIn("[NO-VOL-DATA]", buf_nonet.getvalue())
+
+            # 6. `bazaar INK_SACK:3` matches colon-delimited product IDs
+            bz_colon = {
+                "INK_SACK:3": {
+                    "quick_status": {
+                        "buyPrice": 50.0,
+                        "sellPrice": 40.0,
+                        "buyMovingWeek": 7000.0,
+                        "sellMovingWeek": 7000.0,
+                    }
+                }
+            }
+            buf_bz_col = io.StringIO()
+            with mock.patch.object(sb_lookup, "fetch_json", return_value={"products": bz_colon}):
+                with redirect_stdout(buf_bz_col):
+                    rc_bc = sb_lookup.main(["bazaar", "INK_SACK:3"])
+            self.assertEqual(rc_bc, 0)
+            self.assertIn("INK_SACK:3:", buf_bz_col.getvalue())
+
+            # 7. Punctuation-only query "---" short-circuits cleanly without hitting network/CoflNet
+            for subcmd in ("ah", "bazaar", "volume"):
+                buf_empty = io.StringIO()
+                with mock.patch.object(
+                    sb_lookup,
+                    "fetch_json",
+                    side_effect=AssertionError(f"{subcmd} --- must not hit network"),
+                ), mock.patch.object(
+                    sb_lookup.sb_volume,
+                    "_default_fetch_json",
+                    side_effect=AssertionError(f"{subcmd} --- must not hit CoflNet"),
+                ):
+                    with redirect_stdout(buf_empty):
+                        rc_e = sb_lookup.main([subcmd, "--", "---"])
+                self.assertEqual(rc_e, 0)
+                self.assertIn("No ", buf_empty.getvalue())
 
 
 if __name__ == "__main__":

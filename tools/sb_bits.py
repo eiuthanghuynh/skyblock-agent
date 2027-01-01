@@ -1036,7 +1036,7 @@ def format_bits_roi(res: dict) -> str:
         lines.append("  (no Bits Shop items to display)")
     else:
         lines.append(
-            f"  {'Item':<28} {'Src':<4} {'Bits':>7} {'Net':>10} {'Coins/Bit':>9}  {'Sold(1d/7d/30d)':<24} {'Notes / Flags'}"
+            f"  {'Item':<28} {'Src':<4} {'Bits':>7} {'Net':>10} {'Coins/Bit':>9}  {'Sold(1d/7d/30d)':<32} {'Notes / Flags'}"
         )
         for row in rows:
             name = str(row["name"])
@@ -1065,7 +1065,7 @@ def format_bits_roi(res: dict) -> str:
             flag_str = " ".join(flags)
 
             lines.append(
-                f"  {name:<28} {src:<4} {bits_str:>7} {net_str:>10} {cpb_str:>9}  {vol_str:<24}"
+                f"  {name:<28} {src:<4} {bits_str:>7} {net_str:>10} {cpb_str:>9}  {vol_str:<32}"
                 + (f" {flag_str}" if flag_str else "")
             )
 

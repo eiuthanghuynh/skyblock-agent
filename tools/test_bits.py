@@ -447,6 +447,9 @@ class TestComputeBitsROI(unittest.TestCase):
         self.assertIn("[ILLIQUID]", rendered)
         self.assertIn("[HARD-TO-SELL]", rendered)
         self.assertIn("0/2/6", rendered)
+        header_line = next(ln for ln in rendered.splitlines() if "Sold(1d/7d/30d)" in ln)
+        trap_line = next(ln for ln in rendered.splitlines() if "0/2/6 [ILLIQUID] [HARD-TO-SELL]" in ln)
+        self.assertEqual(header_line.index("Notes / Flags"), trap_line.index("0/2/6 [ILLIQUID] [HARD-TO-SELL]") + 33)
 
         # Offline fallback (demand_tier == UNKNOWN) degrades cleanly without crashing
         with mock.patch("urllib.request.urlopen", side_effect=AssertionError("Network forbidden!")):

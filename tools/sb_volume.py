@@ -85,7 +85,7 @@ def fmt_vol_num(val: float | int | None) -> str:
     return f"{num:.1f}".rstrip("0").rstrip(".")
 
 
-def _format_tier_tags(demand_tier: str, flags: list[str]) -> str:
+def format_tier_tags(demand_tier: str, flags: list[str]) -> str:
     tags: list[str] = []
     if demand_tier in ("HIGH", "MEDIUM"):
         tags.append(f"[{demand_tier}]")
@@ -95,6 +95,9 @@ def _format_tier_tags(demand_tier: str, flags: list[str]) -> str:
     if not tags:
         tags.append(f"[{demand_tier}]")
     return " ".join(tags)
+
+
+_format_tier_tags = format_tier_tags
 
 
 def classify_demand(
@@ -139,7 +142,11 @@ def classify_demand(
         bottleneck_7d = _safe_nonneg_float(vol.get("bottleneck_7d"))
         if bottleneck_7d is None and buy_7d is not None and sell_7d is not None:
             bottleneck_7d = min(buy_7d, sell_7d)
-        rate = (bottleneck_7d / 7.0) if bottleneck_7d is not None else avg_7d
+        rate = (
+            (bottleneck_7d / 7.0)
+            if bottleneck_7d is not None
+            else (avg_7d if avg_7d is not None else avg_30d)
+        )
 
         if rate is None:
             demand_tier = "UNKNOWN"
@@ -155,13 +162,14 @@ def classify_demand(
             demand_tier = "ILLIQUID"
             flags.append("[ILLIQUID]")
 
-        if (
-            buy_7d is not None
-            and sell_7d is not None
-            and buy_7d > 0.0
-            and sell_7d > 0.0
-            and (sell_7d / buy_7d) >= 10.0
-            and (buy_7d / 7.0) < 50.0
+        if buy_7d is not None and sell_7d is not None and (
+            (buy_7d == 0.0 and sell_7d > 0.0)
+            or (
+                buy_7d > 0.0
+                and sell_7d > 0.0
+                and (sell_7d / buy_7d) >= 10.0
+                and (buy_7d / 7.0) < 50.0
+            )
         ):
             flags.append("[LOW-BUY-DEMAND]")
     else:
@@ -235,7 +243,7 @@ def format_volume_compact(vol: dict) -> str:
         return "N/A [NO-VOL-DATA]"
 
     counts = f"{fmt_vol_num(s1)}/{fmt_vol_num(s7)}/{fmt_vol_num(s30)}"
-    return f"{counts} {_format_tier_tags(str(demand_tier), list(flags))}"
+    return f"{counts} {format_tier_tags(str(demand_tier), list(flags))}"
 
 
 def _parse_ah_month_payload(
@@ -268,25 +276,37 @@ def _parse_ah_month_payload(
 
     today_utc = now_utc.date()
     sorted_days = sorted(by_day.items(), key=lambda x: x[0])
-    complete_vols = [vol for d, vol in sorted_days if d < today_utc]
-    partial_vols = [vol for d, vol in sorted_days if d == today_utc]
+    complete_pairs = [(d, vol) for d, vol in sorted_days if d < today_utc]
+    partial_pairs = [(d, vol) for d, vol in sorted_days if d == today_utc]
 
-    if complete_vols:
-        sales_1d: float | None = complete_vols[-1]
-        last_7 = complete_vols[-7:]
-        sales_7d: float | None = sum(last_7)
+    if complete_pairs:
+        yesterday_utc = today_utc - datetime.timedelta(days=1)
+        cutoff_7d = today_utc - datetime.timedelta(days=7)
+        cutoff_30d = today_utc - datetime.timedelta(days=30)
+
+        sales_1d: float | None = by_day.get(yesterday_utc, 0.0)
+        sales_7d: float | None = sum(
+            vol for d, vol in complete_pairs if cutoff_7d <= d < today_utc
+        )
         avg_per_day_7d: float | None = sales_7d / 7.0
-        last_30 = complete_vols[-30:]
-        days_counted = len(last_30)
-        sales_30d: float | None = sum(last_30)
+
+        in_30d = [(d, vol) for d, vol in complete_pairs if cutoff_30d <= d < today_utc]
+        sales_30d: float | None = sum(vol for _, vol in in_30d)
+        min_date = complete_pairs[0][0]
+        if min_date <= cutoff_30d:
+            days_counted = 30
+        elif in_30d:
+            days_counted = max(1, min(30, (today_utc - in_30d[0][0]).days))
+        else:
+            days_counted = 30
         avg_per_day_30d: float | None = sales_30d / days_counted
-    elif partial_vols:
+    elif partial_pairs:
         # Partial current UTC day only: never report it alone as sales_1d
         sales_1d = None
         sales_7d = None
         avg_per_day_7d = None
-        days_counted = len(partial_vols)
-        sales_30d = sum(partial_vols)
+        days_counted = len(partial_pairs)
+        sales_30d = sum(vol for _, vol in partial_pairs)
         avg_per_day_30d = sales_30d / days_counted
     else:
         return None
@@ -734,6 +754,8 @@ def fetch_volumes_batch(
     to_fetch: dict[str, tuple[bool, dict | None, int | None]] = {}
 
     for item_id, is_bz, bz_qs, active_listings in items:
+        if item_id in results or item_id in to_fetch:
+            continue
         cached = (
             None
             if refresh

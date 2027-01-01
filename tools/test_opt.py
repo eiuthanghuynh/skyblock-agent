@@ -2384,6 +2384,27 @@ class TestForgeProfit(unittest.TestCase):
         res2 = sb_opt.compute_forge_profit(detail, catalog, prices, min_listings=2)
         self.assertEqual({r["output_id"] for r in res2["recipes"]}, {"BZ_ITEM", "LIQUID_AH_ITEM"})
 
+        # Low-demand Bazaar Forge output displays 'bz!' and triggers legend
+        bz_low_vol_map = {
+            "BZ_ITEM": {
+                "market": "bazaar",
+                "source": "hypixel_bz",
+                "sales_1d": 1.0,
+                "sales_7d": 7.0,
+                "buy_7d": 3.5,
+                "sell_7d": 3.5,
+                "bottleneck_7d": 3.5,
+                "avg_per_day_7d": 1.0,
+            }
+        }
+        res_bz_low = sb_opt.compute_forge_profit(
+            detail, catalog, prices, volume_map=bz_low_vol_map, allow_volume_network=False
+        )
+        rendered_bz_low = sb_opt.format_forge_profit(res_bz_low)
+        self.assertIn("bz!", rendered_bz_low)
+        self.assertIn("Market ending with '!'", rendered_bz_low)
+        self.assertIn("AH only", rendered_bz_low)
+
     def test_forge_profit_real_volume_oversupply_and_offline_fallback(self):
         catalog = {
             "source": "neurepo",

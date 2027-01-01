@@ -2882,12 +2882,12 @@ def _compute_forge_ironman(
 
 def _format_forge_market(rec: dict) -> str:
     src = rec.get("sell_source") or ""
+    mark = "!" if rec.get("low_liquidity") else ""
     if src == "bazaar":
-        return "bz"
+        return f"bz{mark}"
     if src == "ah":
         cnt = rec.get("ah_count")
-        mark = "!" if rec.get("low_liquidity") else ""
-        return f"ah({cnt}){mark}" if cnt is not None else "ah"
+        return f"ah({cnt}){mark}" if cnt is not None else f"ah{mark}"
     return src or "-"
 
 
@@ -2994,7 +2994,7 @@ def format_forge_profit(result: dict, top: int = 15) -> str:
         lines.append(f"  ... ({len(recipes) - len(shown)} more; use --top {len(recipes)} to view all)")
     if any_low_liq:
         lines.append(
-            "[!] Market ending with '!' = [LOW-DEMAND] / [ILLIQUID] / [HARD-TO-SELL] (or [LOW-LIQ] fallback when volume unavailable); pass --min-listings 2 to hide single-listing AH outputs."
+            "[!] Market ending with '!' = [LOW-DEMAND] / [ILLIQUID] / [HARD-TO-SELL] (or [LOW-LIQ] fallback when volume unavailable); pass --min-listings 2 to hide single-listing AH outputs (AH only)."
         )
     no_ah = int(result.get("excluded_no_ah_count") or 0)
     low_excl = int(result.get("excluded_low_liq_count") or 0)
