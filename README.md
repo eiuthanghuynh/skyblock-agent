@@ -62,9 +62,9 @@ Keeping track of SkyBlock progression usually means juggling half a dozen browse
 | :--- | :--- |
 | **Profile Sync** | Pulls purse & bank, skills, Slayers, Catacombs, HOTM/HOTF trees, Forge slots, gear & wardrobes, Museum, Garden (Brass, Composter & Greenhouse), Glacite (Fossils & Corpses), Foraging & Safari, Fishing (Trophy Fish & Frogs), Rift, Crimson Isle (Dojo & Matriarch), Minions, and Collections from Official Hypixel API v2. |
 | **Daily & Mod Tracking** | Watches your Minecraft chat logs (read-only) to track ET-midnight dailies (HOTM Commissions, Fetchur), 24-hour cooldowns (Experiments, Puzzler), Starlyn Contests, Rift infusions, and unclaimed Croesus Dungeon & Kuudra chests (`<72h`). |
-| **Upgrade Optimizers** | Ranks your cheapest **Accessory Power (MP)** upgrades (with a 4-layer Accessory Family Guard, offline built-in fallback, Abicase contacts, and Museum free-withdraw check), cheapest **Minion** tiers toward your next slot, **Museum** donations sitting in storage, best **Forge** coins/hr flips, **Bits Shop** ROI, **Garden & Greenhouse** ROI, **5×5 Garden Plot Grid** planner & visual PNG/SVG renderer, **HOTM 10 / Mining Gear**, **HOTF 8 & Whispers**, **Trophy Fishing & Lotus Frogs**, **Dungeon & Slayer RNG Meter EV**, **Bestiary** tier-ups, **Pet Score** / Taming 51-60 sacrifices, **Essence** shops & gear starring, **Hunting Attribute Shards**, and cross-system **cheapest SkyBlock XP** (with `--mode auto\|normal\|ironman` and `--format text\|json\|md`). |
+| **Upgrade Optimizers** | Ranks your cheapest **Accessory Power (MP)** upgrades (with a 4-layer Accessory Family Guard, offline built-in fallback, Abicase contacts, and Museum free-withdraw check), cheapest **Minion** tiers toward your next slot, **Museum** donations sitting in storage, best **Forge** coins/hr flips & **Bits Shop** ROI (with real `1d/7d/30d` sales-demand liquidity), **Garden & Greenhouse** ROI, **5×5 Garden Plot Grid** planner & visual PNG/SVG renderer, **HOTM 10 / Mining Gear**, **HOTF 8 & Whispers**, **Trophy Fishing & Lotus Frogs**, **Dungeon & Slayer RNG Meter EV**, **Bestiary** tier-ups, **Pet Score** / Taming 51-60 sacrifices, **Essence** shops & gear starring, **Hunting Attribute Shards**, and cross-system **cheapest SkyBlock XP** (with `--mode auto\|normal\|ironman` and `--format text\|json\|md`). |
 | **Rift Progress Helper** | Tracks secured Timecharms, Montezuma cats, Enigma Cloak, `/riftguide` objectives, and missing Enigma Souls with Official Wiki obtain guides and copy-ready coordinates. |
-| **Live Market & Wiki Lookup** | Queries live Bazaar & Auction House BIN prices (with active listing counts), current Mayor perks, item recipes, pet stats, Official SkyBlock Wiki pages, and recent patch history. |
+| **Live Market & Wiki Lookup** | Queries live Bazaar & Auction House BIN prices (with active listing counts and `1d/7d/30d` completed sales demand), current Mayor perks, item recipes, pet stats, Official SkyBlock Wiki pages, and recent patch history. |
 | **Freshness Guard** | Checks cached wiki pages (3-day TTL), flags aging tips (60-day soft-guard), and verifies core game constants against the Official Wiki with one command. |
 
 ---
@@ -182,10 +182,10 @@ python tools/sb_opt.py donatable-museum
 # Cheapest minion tiers to craft toward your next Minion Slot (compact chains by default, or --flat)
 python tools/sb_opt.py cheapest-minions --top 15
 
-# Best Bits Shop coins-per-bit ROI (Fame Rank & Booster Cookie cost aware)
+# Best Bits Shop coins-per-bit ROI (Fame Rank, Booster Cookie & 1d/7d/30d demand aware)
 python tools/sb_opt.py bits-roi --top 15
 
-# Most profitable Forge recipes (coins/hour after tax & Quick Forge)
+# Most profitable Forge recipes (coins/hour after tax, Quick Forge & 1d/7d/30d demand)
 python tools/sb_opt.py forge-profit --max-hours 24
 
 # Cheapest Hunting Attribute Shard upgrades per +1 SkyBlock XP
@@ -222,9 +222,10 @@ python tools/sb_opt.py rift-checklist --area "Wyld" --guides
 python tools/sb_lookup.py mayor
 python tools/sb_lookup.py calendar --hours 24
 
-# Live Bazaar and Auction House BIN prices
+# Live Bazaar, Auction House BIN prices, and 1d/7d/30d completed sales volume
 python tools/sb_lookup.py bazaar "refined mithril"
 python tools/sb_lookup.py ah HYPERION
+python tools/sb_lookup.py volume "GOD_POTION_2"
 
 # Verified item recipes and pet stats (with optional live AH prices)
 python tools/sb_lookup.py item "AOTD"
@@ -301,7 +302,8 @@ Global/shared flags (accepted before or after the subcommand): `--mode auto|norm
 | `mayor` | No flags — prints current Mayor, Minister, and election candidates. |
 | `calendar` | `--hours <N>` (default `24`), `--all-yearly` — live SkyBlock epoch time, upcoming events & Mayor/Minister modifiers. |
 | `bazaar <query>` | `--limit <N>` |
-| `ah <query>` | `--refresh` (bypasses 5-minute live AH cache) |
+| `ah <query>` | `--refresh` (bypasses 5-minute live AH cache; includes `Sold(1d/7d/30d)` demand) |
+| `volume <item>` | `--refresh`, `--no-network` — `1d/7d/30d` completed sales, daily avg, trend & demand tier (`[HIGH]`/`[MEDIUM]`/`[LOW-DEMAND]`/`[ILLIQUID]`/`[HARD-TO-SELL]`) |
 | `item <query>` | Official Hypixel Items API + local NEU/Skyblocker repo (falls back to GitHub). |
 | `pet <query>` | `--rarity COMMON..MYTHIC`, `--level <N>`, `--price`, `--refresh` |
 | `wiki <query>` | `--section "<name>"`, `--full`, `--include-dialogue`, `--chars <N>`, `--refresh` |
@@ -409,6 +411,7 @@ skyblock-agent/
 │   ├── sb_delta.py                   # Manual in-session progress notes
 │   ├── sb_constants.py               # Verified SkyBlock tables, taxes & wiki anchors
 │   ├── sb_prices.py                  # Live Bazaar/AH pricing & recipe catalog compiler
+│   ├── sb_volume.py                  # Real 1d/7d/30d market sales-volume & demand-tier engine (SkyCoflNet + BZ)
 │   ├── sb_bestiary.py                # Bestiary family tier-up & milestone planner
 │   ├── sb_bits.py                    # Bits Shop ROI & Fame Rank multiplier engine
 │   ├── sb_calendar.py                # SkyBlock epoch calendar & event lookahead
@@ -428,7 +431,7 @@ skyblock-agent/
 │   ├── mc_local.py                   # Read-only log parser, modpack repo & mod config reader
 │   ├── nbt_parser.py                 # Pure-Python Minecraft NBT inventory decoder
 │   ├── tips_catalog.json             # Curated SkyBlock tips catalog
-│   └── test_*.py                     # Unit test suite (22 test modules)
+│   └── test_*.py                     # Unit test suite (23 test modules)
 ├── LICENSE                           # MIT License
 └── .gitignore                        # Ignores .env, data/, caches, and logs
 ```

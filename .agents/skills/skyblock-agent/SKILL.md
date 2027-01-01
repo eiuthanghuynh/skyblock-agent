@@ -40,8 +40,8 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
   `python tools/sb_lookup.py pet "<name>" [--rarity LEGENDARY] [--level 100] [--price] [--refresh]`
 - Patch Rework/Nerf Check:
   `python tools/sb_lookup.py history "<topic>" [--limit 8]` (MANDATORY before recommending meta-sensitive pets/weapons/armor to catch 2025–2026 reworks!)
-- Bazaar / Live AH / Items / Wiki / Rift Guide / Freshness Audit:
-  - `python tools/sb_lookup.py bazaar|ah|item <query>` (pass `--refresh` on `ah` to rescan Official Hypixel Live AH API v2; never recommend buying AH items with `ActiveBINs=0`)
+- Bazaar / Live AH / Sales Volume / Items / Wiki / Rift Guide / Freshness Audit:
+  - `python tools/sb_lookup.py bazaar|ah|volume|item <query>` (pass `--refresh` on `ah`/`volume` to rescan Official Hypixel Live AH API v2 / SkyCoflNet `1d/7d/30d` sales volume; never recommend buying AH items with `ActiveBINs=0`)
   - `python tools/sb_lookup.py wiki "<query>" [--section "<name>"] [--full] [--include-dialogue] [--chars N] [--refresh]` (3-day cache; `--full` reads all content sections + prints `Linked pages` for follow-up reads)
   - `python tools/sb_lookup.py rift-guide [--zone <zone>] [--query <text>] [--refresh]` (NEU Rift Guide objectives across all 9 Rift zones)
   - `python tools/sb_lookup.py audit-freshness [--offline] [--refresh]` (verifies 13 `tools/sb_constants.py` wiki anchors & flags >60-day tips)
@@ -52,9 +52,9 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
     `python tools/sb_opt.py donatable-museum [--max-value 2M] [--show-partial] [--include-equipped]`
   - Next minion slot crafts (compact grouped chains with net buy cost after deducting shared owned mats, Collection/Slayer unlock status, & owned/placed `[x, y, z]` location; pass `--flat` for per-tier table; excludes legacy Fishing Minion):
     `python tools/sb_opt.py cheapest-minions [--top 15] [--buy-mode instant|order] [--flat]`
-  - Forge coins/hr (Quick Forge, tiered AH/BZ tax, & live AH liquidity-aware):
+  - Forge coins/hr (Quick Forge, tiered AH/BZ tax, & real `1d/7d/30d` sales-demand aware):
     `python tools/sb_opt.py forge-profit [--sell-mode offer|instant] [--max-hours 0] [--all-tiers] [--min-listings 1]`
-  - Bits Shop coins-per-bit ROI (Fame Rank multiplier + Booster Cookie break-even):
+  - Bits Shop coins-per-bit ROI (Fame Rank multiplier, Booster Cookie break-even, & real `1d/7d/30d` sales-demand aware):
     `python tools/sb_opt.py bits-roi [--top 15] [--fame-rank <RANK>] [--buy-mode instant|order] [--sell-mode offer|instant] [--include-all]`
   - Rift Timecharms, deterministic `[x]`/`[~]`/`[ ]`/`[?]` `/riftguide` progress, live-cached Official Wiki 52 Enigma Soul obtain guides, `Unresolved API souls` delta, & SkyHanni `/shnav` copy-ready blocks:
     `python tools/sb_opt.py rift-checklist [--area <name>] [--guides] [--show-found]`
@@ -93,6 +93,9 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
   2. Grade the player's current owned gear honestly against that standard (**Keep for now / Upgrade / Replace**) based on real performance, budget, and unlock requirements — never rationalize keeping weak gear just because it is owned.
   3. Check `Auto Gap Flags` (including Croesus `<72h` chests), `sb_opt.py` outputs, and Museum/HOTM/HOTF status before recommending donations, MP purchases, minion crafts, Forge flips, or upgrades (never suggest donating an item already listed in `sb_inspect.py museum`).
 - Separate **[Verified]** facts from **[Strategy — X -> Y -> Z]** recommendations.
+- **Real Sales-Volume Investment Gate:**
+  - For ANY profit/investment recommendation (`bits-roi`, `forge-profit`, flips, crafting to sell, RNG drop selling), NEVER judge liquidity from active listing count (`ActiveBINs` / order-book size) alone!
+  - Always inspect real `1d / 7d / 30d` completed sales volume (`python tools/sb_lookup.py volume <item>`, `bits-roi`, `forge-profit`), explicitly flag `[LOW-DEMAND]`, `[ILLIQUID]`, or `[HARD-TO-SELL]` (high active listings vs low daily sales), and warn players before recommending slow-moving items.
 - **Accessory Family Upgrade Gate (MANDATORY):**
   - NEVER recommend buying an accessory from memory, Wiki, or a topical guide (e.g. Garden/Pests `Pesthunter Badge`, Slayer, Dungeon) without first running `python tools/sb_opt.py missing-mp` (or checking `python tools/sb_inspect.py accessories`) to confirm the player does NOT already own a higher tier in the same family (e.g. `Pesthunter Ring` > `Pesthunter Badge`) or have it stored in Museum (`Accessories Stored in Museum` — withdraw free for MP!).
   - If `python tools/sb_inspect.py accessories` flags `[LOWER-TIER OF ...]` or `DUP`, tell the player to remove, sell, or upgrade the redundant accessory.

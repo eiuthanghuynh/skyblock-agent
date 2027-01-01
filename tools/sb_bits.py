@@ -15,6 +15,7 @@ if str(TOOLS_DIR) not in sys.path:
 from sb_constants import BAZAAR_BASE_TAX, ah_bin_fees  # noqa: E402
 import sb_ironman  # noqa: E402
 import sb_prices  # noqa: E402
+import sb_volume  # noqa: E402
 
 BASE_BITS_PER_COOKIE: int = 4800
 BZ_TAX_RATE: float = BAZAAR_BASE_TAX
@@ -522,6 +523,10 @@ def compute_bits_roi(
     include_all: bool = False,
     top: int = 15,
     ironman: bool = False,
+    volume_map: dict[str, dict] | None = None,
+    allow_volume_network: bool = False,
+    refresh_volume: bool = False,
+    volume_cache_path: Path | None = None,
 ) -> dict:
     """Rank Bits Shop items by after-tax coins/Bit (or Ironman utility priority) and Booster Cookie ROI."""
     if buy_mode not in ("instant", "order"):
@@ -681,10 +686,66 @@ def compute_bits_roi(
     actionable_rows = [r for r in all_rows if not _is_hidden(r)]
     hidden_count = len(all_rows) - len(actionable_rows)
 
+    eff_vol_map = volume_map
+    if isinstance(volume_map, dict):
+        eff_vol_map = dict(volume_map)
+        for row in all_rows:
+            if row["market_id"] not in eff_vol_map and row["item_id"] in eff_vol_map:
+                eff_vol_map[row["market_id"]] = eff_vol_map[row["item_id"]]
+
+    vol_items = [
+        (
+            row["market_id"],
+            row["source"] == "bazaar",
+            (prices.bazaar.get(row["market_id"]) or {}).get("quick_status")
+            if row["source"] == "bazaar"
+            else None,
+            row["ah_count"] if row["source"] == "ah" else None,
+        )
+        for row in actionable_rows
+    ]
+    resolved_vols = sb_volume.resolve_items_volume_map(
+        vol_items,
+        volume_map=eff_vol_map,
+        allow_network=allow_volume_network,
+        refresh=refresh_volume,
+        max_network_items=25,
+        cache_path=volume_cache_path,
+    )
+
+    for row in all_rows:
+        vol = resolved_vols.get(row["market_id"])
+        if vol is None:
+            vol = sb_volume.normalize_volume_entry(
+                eff_vol_map.get(row["market_id"]) if isinstance(eff_vol_map, dict) else None,
+                item_id=row["market_id"],
+                is_bazaar=(row["source"] == "bazaar"),
+                bz_quick_status=(prices.bazaar.get(row["market_id"]) or {}).get("quick_status")
+                if row["source"] == "bazaar"
+                else None,
+                active_listings=row["ah_count"] if row["source"] == "ah" else None,
+            )
+        tier = str(vol.get("demand_tier") or "UNKNOWN")
+        hts = bool(vol.get("hard_to_sell"))
+        row["volume"] = vol
+        row["demand_tier"] = tier
+        row["hard_to_sell"] = hts
+        row["days_of_supply"] = vol.get("days_of_supply")
+        if tier == "UNKNOWN":
+            row["low_liq"] = (
+                row["source"] == "ah"
+                and row["ah_count"] is not None
+                and int(row["ah_count"]) <= 2
+            )
+        else:
+            row["low_liq"] = (tier in ("LOW", "ILLIQUID")) or hts
+
     rows_pool = all_rows if include_all else actionable_rows
     displayed_rows = rows_pool[:top] if top and top > 0 else rows_pool
 
-    liquid_candidates = [r for r in actionable_rows if not r["low_liq"]]
+    liquid_candidates = [
+        r for r in actionable_rows if not r["low_liq"] and not r["hard_to_sell"]
+    ]
     if liquid_candidates:
         best_liquid = liquid_candidates[0]
         best_liquid_fallback = False
@@ -975,12 +1036,12 @@ def format_bits_roi(res: dict) -> str:
         lines.append("  (no Bits Shop items to display)")
     else:
         lines.append(
-            f"  {'Item':<30} {'Src':<4} {'Bits':>8} {'Net Coins':>11} {'Coins/Bit':>10}  {'Notes / Flags'}"
+            f"  {'Item':<28} {'Src':<4} {'Bits':>7} {'Net':>10} {'Coins/Bit':>9}  {'Sold(1d/7d/30d)':<24} {'Notes / Flags'}"
         )
         for row in rows:
             name = str(row["name"])
-            if len(name) > 30:
-                name = name[:27] + "..."
+            if len(name) > 28:
+                name = name[:25] + "..."
             src = {"bazaar": "BZ", "ah": "AH", "untradeable": "SB", "missing": "-"}.get(
                 row["source"], row["source"][:3].upper()
             )
@@ -988,8 +1049,12 @@ def format_bits_roi(res: dict) -> str:
             net_str = sb_prices.fmt_coins(row["net_coin_gain"])
             cpb_str = sb_prices.fmt_coins(row["coins_per_bit"])
 
+            vol = row.get("volume") or {}
+            tier = str(row.get("demand_tier") or vol.get("demand_tier") or "UNKNOWN")
+            vol_str = "-" if row["untradeable"] else sb_volume.format_volume_compact(vol)
+
             flags: list[str] = []
-            if row["low_liq"]:
+            if tier == "UNKNOWN" and row["low_liq"]:
                 flags.append(f"[LOW-LIQ] (ah={row['ah_count']})")
             if row["untradeable"]:
                 flags.append("[UNTRADEABLE]")
@@ -1000,8 +1065,8 @@ def format_bits_roi(res: dict) -> str:
             flag_str = " ".join(flags)
 
             lines.append(
-                f"  {name:<30} {src:<4} {bits_str:>8} {net_str:>11} {cpb_str:>10}"
-                + (f"  {flag_str}" if flag_str else "")
+                f"  {name:<28} {src:<4} {bits_str:>7} {net_str:>10} {cpb_str:>9}  {vol_str:<24}"
+                + (f" {flag_str}" if flag_str else "")
             )
 
     if not res.get("include_all") and res.get("hidden_count"):

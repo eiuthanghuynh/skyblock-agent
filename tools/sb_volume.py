@@ -189,11 +189,8 @@ def classify_demand(
                 if active_listings is not None
                 else vol.get("active_listings")
             )
-            eff_listings = (
-                int(raw_listings)
-                if raw_listings is not None and not isinstance(raw_listings, bool)
-                else None
-            )
+            listings_num = _safe_nonneg_float(raw_listings)
+            eff_listings = int(listings_num) if listings_num is not None else None
             if eff_listings is not None and eff_listings >= 0 and eff_rate is not None:
                 raw_dos = eff_listings / max(eff_rate, 0.05)
                 days_of_supply = round(raw_dos, 1)
@@ -635,9 +632,13 @@ def _merge_bz_with_30d(
         out["sell_30d"] = hist_30d.get("sell_30d")
         out["sales_30d"] = hist_30d.get("sales_30d")
         out["avg_per_day_30d"] = hist_30d.get("avg_per_day_30d")
-        if out.get("buy_7d") is None and hist_30d.get("latest_buy_week") is not None:
-            b7 = hist_30d["latest_buy_week"]
-            s7 = hist_30d["latest_sell_week"]
+        b7 = hist_30d.get("latest_buy_week")
+        if b7 is None:
+            b7 = hist_30d.get("buy_7d")
+        s7 = hist_30d.get("latest_sell_week")
+        if s7 is None:
+            s7 = hist_30d.get("sell_7d")
+        if out.get("buy_7d") is None and b7 is not None and s7 is not None:
             out["buy_7d"] = b7
             out["sell_7d"] = s7
             out["sales_7d"] = b7 + s7
@@ -820,3 +821,93 @@ def fetch_volumes_batch(
             _save_volume_cache(cache_path, cache_data)
 
     return results
+
+
+def normalize_volume_entry(
+    raw_vol: dict | None,
+    *,
+    item_id: str,
+    is_bazaar: bool = False,
+    bz_quick_status: dict | None = None,
+    active_listings: int | None = None,
+) -> dict:
+    """Normalize a caller-supplied or fallback volume dict with demand_tier/flags/summary."""
+    if raw_vol is None:
+        if is_bazaar:
+            baseline = _build_bazaar_baseline(item_id, bz_quick_status)
+            if baseline is not None:
+                return _finalize_volume(baseline, active_listings=active_listings, cached=False)
+        return _unavailable_result(item_id, is_bazaar=is_bazaar, active_listings=active_listings)
+
+    if not isinstance(raw_vol, dict) or raw_vol.get("source") == "unavailable":
+        return _unavailable_result(item_id, is_bazaar=is_bazaar, active_listings=active_listings)
+
+    out = dict(raw_vol)
+    out.setdefault("item_id", item_id)
+    out.setdefault("market", "bazaar" if is_bazaar else "ah")
+    out.setdefault("source", "custom")
+    if active_listings is not None and out.get("active_listings") is None:
+        out["active_listings"] = active_listings
+
+    if out.get("avg_per_day_7d") is None:
+        s7 = _safe_nonneg_float(out.get("sales_7d"))
+        if s7 is not None:
+            out["avg_per_day_7d"] = s7 / 7.0
+    if out.get("avg_per_day_30d") is None:
+        s30 = _safe_nonneg_float(out.get("sales_30d"))
+        if s30 is not None:
+            d_val = _safe_nonneg_float(out.get("days_counted"))
+            denom = d_val if d_val and d_val > 0 else 30.0
+            out["avg_per_day_30d"] = s30 / denom
+
+    cls = classify_demand(out, active_listings=active_listings)
+    if not out.get("demand_tier"):
+        out.update(cls)
+    else:
+        out.setdefault("hard_to_sell", cls["hard_to_sell"])
+        out.setdefault("days_of_supply", cls["days_of_supply"])
+        out.setdefault("trend_pct", cls["trend_pct"])
+        if "flags" not in out:
+            flags = list(cls["flags"])
+            tier = str(out["demand_tier"])
+            if tier == "LOW" and "[LOW-DEMAND]" not in flags:
+                flags.insert(0, "[LOW-DEMAND]")
+            elif tier == "ILLIQUID" and "[ILLIQUID]" not in flags:
+                flags.insert(0, "[ILLIQUID]")
+            if out["hard_to_sell"] and "[HARD-TO-SELL]" not in flags:
+                flags.append("[HARD-TO-SELL]")
+            out["flags"] = flags
+        out.setdefault("summary", format_volume_compact(out))
+    return out
+
+
+def resolve_items_volume_map(
+    items: list[tuple[str, bool, dict | None, int | None]],
+    *,
+    volume_map: dict[str, dict] | None = None,
+    allow_network: bool = False,
+    refresh: bool = False,
+    max_network_items: int = 30,
+    cache_path: Path | None = None,
+) -> dict[str, dict]:
+    """Resolve volumes from caller-supplied volume_map or cache/network batch fetch."""
+    if volume_map is not None:
+        out: dict[str, dict] = {}
+        for item_id, is_bz, bz_qs, active_listings in items:
+            out[item_id] = normalize_volume_entry(
+                volume_map.get(item_id),
+                item_id=item_id,
+                is_bazaar=is_bz,
+                bz_quick_status=bz_qs,
+                active_listings=active_listings,
+            )
+        return out
+
+    return fetch_volumes_batch(
+        items,
+        refresh=refresh,
+        allow_network=allow_network,
+        max_network_items=max_network_items,
+        bz_only_7d=True,
+        cache_path=cache_path,
+    )

@@ -25,6 +25,7 @@ import sb_lookup  # noqa: E402
 import sb_opt  # noqa: E402
 import sb_prices  # noqa: E402
 import sb_rift_state  # noqa: E402
+import sb_volume  # noqa: E402
 
 
 class TestPricesAndCatalog(unittest.TestCase):
@@ -1826,6 +1827,7 @@ class TestCheapestMinions(unittest.TestCase):
                  mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path), \
                  mock.patch.object(sb_opt.sb_prices, "load_market_prices", return_value=prices), \
                  mock.patch.object(sb_opt.sb_prices, "load_recipe_catalog", return_value=catalog), \
+                 mock.patch.object(sb_volume, "fetch_volumes_batch", return_value={}), \
                  mock.patch("sys.stdout"):
                 self.assertEqual(sb_opt.main(["cheapest-minions", "--top", "5"]), 0)
 
@@ -2288,6 +2290,7 @@ class TestForgeProfit(unittest.TestCase):
                  mock.patch.object(sb_opt.sb_sync, "CONFIG_PATH", cfg_path), \
                  mock.patch.object(sb_opt.sb_prices, "load_market_prices", return_value=prices), \
                  mock.patch.object(sb_opt.sb_prices, "load_recipe_catalog", return_value=catalog), \
+                 mock.patch.object(sb_volume, "fetch_volumes_batch", return_value={}), \
                  mock.patch("sys.stdout"):
                 self.assertEqual(
                     sb_opt.main(
@@ -2381,6 +2384,69 @@ class TestForgeProfit(unittest.TestCase):
         res2 = sb_opt.compute_forge_profit(detail, catalog, prices, min_listings=2)
         self.assertEqual({r["output_id"] for r in res2["recipes"]}, {"BZ_ITEM", "LIQUID_AH_ITEM"})
 
+    def test_forge_profit_real_volume_oversupply_and_offline_fallback(self):
+        catalog = {
+            "source": "neurepo",
+            "minions": {},
+            "forge": [
+                {
+                    "output_id": "TRAP_DRILL",
+                    "name": "Trap Drill",
+                    "count": 1,
+                    "duration": 3600,
+                    "inputs": [("COAL", 10)],
+                    "hotm_req": 2,
+                },
+            ],
+        }
+        prices = sb_prices.MarketPrices(
+            bazaar={"COAL": {"quick_status": {"buyPrice": 10.0, "sellPrice": 8.0}}},
+            ah_live={
+                # ah_count=15 looked liquid under listing-only, but sells 0.5/day -> 30d supply!
+                "TRAP_DRILL": {"lowest": 1_000_000.0, "second_lowest": 1_050_000.0, "count": 15},
+            },
+        )
+        detail = {"hotm": {"tier": 4, "nodes": {}}}
+        volume_map = {
+            "TRAP_DRILL": {
+                "market": "ah",
+                "source": "coflnet_ah",
+                "sales_1d": 0.5,
+                "sales_7d": 3.5,
+                "sales_30d": 15.0,
+                "avg_per_day_7d": 0.5,
+                "avg_per_day_30d": 0.5,
+            }
+        }
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("Network forbidden!")):
+            res = sb_opt.compute_forge_profit(
+                detail, catalog, prices, volume_map=volume_map, allow_volume_network=False
+            )
+        rec = res["recipes"][0]
+        self.assertTrue(rec["low_liquidity"])
+        self.assertTrue(rec["hard_to_sell"])
+        self.assertEqual(rec["demand_tier"], "LOW")
+        self.assertAlmostEqual(rec["days_of_supply"], 30.0, places=1)
+        self.assertIn("volume", rec)
+
+        rendered = sb_opt.format_forge_profit(res)
+        self.assertIn("Sold(1d/7d/30d)", rendered)
+        self.assertIn("[HARD-TO-SELL]", rendered)
+        self.assertIn("ah(15)!", rendered)
+
+        # Offline fallback when volume data is unavailable
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("Network forbidden!")):
+            res_off = sb_opt.compute_forge_profit(detail, catalog, prices, allow_volume_network=False)
+        rec_off = res_off["recipes"][0]
+        self.assertEqual(rec_off["demand_tier"], "UNKNOWN")
+        self.assertFalse(rec_off["low_liquidity"])
+        self.assertIn("[NO-VOL-DATA]", sb_opt.format_forge_profit(res_off))
+
+        # Ironman skips volume fetches cleanly
+        with mock.patch.object(sb_volume, "fetch_volumes_batch", side_effect=AssertionError("Ironman must skip volume!")):
+            res_iron = sb_opt.compute_forge_profit(detail, catalog, prices, ironman=True)
+        self.assertTrue(res_iron["ironman"])
+
 
 class TestLookupAh(unittest.TestCase):
     def test_sb_lookup_ah_live_count_low_liq_and_zero_supply(self):
@@ -2391,6 +2457,7 @@ class TestLookupAh(unittest.TestCase):
             ah_live={
                 "LUSH_RING": {"lowest": 333_000.0, "second_lowest": 400_000.0, "count": 9},
                 "SINGLE_ITEM": {"lowest": 250_000.0, "second_lowest": None, "count": 1},
+                "INK_SACK:3": {"lowest": 50_000.0, "second_lowest": 55_000.0, "count": 12},
             },
             ah_est={
                 "LUSH_RING": 350_000.0,
@@ -2398,10 +2465,53 @@ class TestLookupAh(unittest.TestCase):
             },
         )
 
+        fake_vols = {
+            "LUSH_RING": {
+                "market": "ah",
+                "source": "coflnet_ah",
+                "sales_1d": 100.0,
+                "sales_7d": 700.0,
+                "sales_30d": 3000.0,
+                "demand_tier": "HIGH",
+                "flags": [],
+            },
+            "SINGLE_ITEM": {
+                "market": "ah",
+                "source": "coflnet_ah",
+                "sales_1d": 0.0,
+                "sales_7d": 1.0,
+                "sales_30d": 2.0,
+                "demand_tier": "ILLIQUID",
+                "flags": ["[ILLIQUID]"],
+            },
+            "INK_SACK:3": {
+                "market": "ah",
+                "source": "coflnet_ah",
+                "sales_1d": 20.0,
+                "sales_7d": 140.0,
+                "sales_30d": 600.0,
+                "demand_tier": "HIGH",
+                "flags": [],
+            },
+            "RUNEBLADE_TALISMAN": {
+                "market": "ah",
+                "source": "unavailable",
+                "sales_1d": None,
+                "sales_7d": None,
+                "sales_30d": None,
+                "demand_tier": "UNKNOWN",
+                "flags": ["[NO-VOL-DATA]"],
+            },
+        }
+
+        def _fake_batch(items, **_kwargs):
+            return {iid: fake_vols.get(iid, fake_vols["RUNEBLADE_TALISMAN"]) for iid, *_ in items}
+
         def _run_ah(query: list[str]) -> str:
             buf = io.StringIO()
             args = argparse.Namespace(query=query, refresh=False)
             with mock.patch.object(sb_prices, "load_market_prices", return_value=prices), \
+                 mock.patch.object(sb_volume, "fetch_volumes_batch", side_effect=_fake_batch), \
                  contextlib.redirect_stdout(buf):
                 sb_lookup.cmd_ah(args)
             return buf.getvalue()
@@ -2411,15 +2521,20 @@ class TestLookupAh(unittest.TestCase):
         self.assertIn("LBIN=333.0k", out_liq)
         self.assertIn("2ndLBIN=400.0k", out_liq)
         self.assertIn("ActiveBINs=9", out_liq)
-        self.assertNotIn("LOW-LIQ", out_liq)
+        self.assertIn("Sold(1d/7d/30d)=100/700/3k [HIGH]", out_liq)
 
         out_single = _run_ah(["SINGLE_ITEM"])
         self.assertIn("ActiveBINs=1", out_single)
-        self.assertIn("LOW-LIQ", out_single)
+        self.assertIn("Sold(1d/7d/30d)=0/1/2 [ILLIQUID]", out_single)
+
+        out_colon = _run_ah(["INK_SACK:3"])
+        self.assertIn("INK_SACK:3:", out_colon)
+        self.assertIn("Sold(1d/7d/30d)=20/140/600 [HIGH]", out_colon)
 
         out_zero = _run_ah(["RUNEBLADE_TALISMAN"])
         self.assertIn("ActiveBINs=0 (NONE ON AH)", out_zero)
         self.assertIn("HistRef=124.0", out_zero)
+        self.assertIn("Sold(1d/7d/30d)=N/A [NO-VOL-DATA]", out_zero)
         self.assertNotIn("LBIN=124", out_zero)
 
         # Cold-start live AH failure (no cache, ah_live empty, stale_sources=["ah"])

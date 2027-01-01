@@ -45,6 +45,7 @@ import sb_rift_state  # noqa: E402
 import sb_sbxp  # noqa: E402
 import sb_shards  # noqa: E402
 import sb_sync  # noqa: E402
+import sb_volume  # noqa: E402
 
 DB_PATH = sb_ledger.DEFAULT_DB_PATH
 
@@ -2604,6 +2605,10 @@ def compute_forge_profit(
     min_listings: int = 1,
     ironman: bool = False,
     island_chests: list[dict] | None = None,
+    volume_map: dict[str, dict] | None = None,
+    allow_volume_network: bool = False,
+    refresh_volume: bool = False,
+    volume_cache_path: Path | None = None,
 ) -> dict:
     """Rank Forge recipes by after-tax coins/hour (or Ironman raw materials) adjusted for Quick Forge."""
     hotm = detail.get("hotm") or {}
@@ -2703,6 +2708,41 @@ def compute_forge_profit(
         )
 
     recipes.sort(key=lambda r: (-r["profit_per_hour"], -r["net_profit"], r["output_id"]))
+
+    vol_items = [
+        (
+            r["output_id"],
+            r["sell_source"] == "bazaar",
+            (prices.bazaar.get(r["output_id"]) or {}).get("quick_status")
+            if r["sell_source"] == "bazaar"
+            else None,
+            r["ah_count"] if r["sell_source"] == "ah" else None,
+        )
+        for r in recipes
+    ]
+    resolved_vols = sb_volume.resolve_items_volume_map(
+        vol_items,
+        volume_map=volume_map,
+        allow_network=allow_volume_network,
+        refresh=refresh_volume,
+        max_network_items=30,
+        cache_path=volume_cache_path,
+    )
+    for rec in recipes:
+        vol = resolved_vols.get(rec["output_id"]) or sb_volume.normalize_volume_entry(
+            None,
+            item_id=rec["output_id"],
+            is_bazaar=(rec["sell_source"] == "bazaar"),
+            active_listings=rec["ah_count"] if rec["sell_source"] == "ah" else None,
+        )
+        tier = str(vol.get("demand_tier") or "UNKNOWN")
+        hts = bool(vol.get("hard_to_sell"))
+        rec["volume"] = vol
+        rec["demand_tier"] = tier
+        rec["hard_to_sell"] = hts
+        rec["days_of_supply"] = vol.get("days_of_supply")
+        if tier != "UNKNOWN":
+            rec["low_liquidity"] = (tier in ("LOW", "ILLIQUID")) or hts
 
     catalog_empty = not bool(forge_catalog)
     diagnostic: str | None = None
@@ -2930,7 +2970,7 @@ def format_forge_profit(result: dict, top: int = 15) -> str:
     shown = recipes[:top] if top and top > 0 else recipes
     lines.append(f"Profitable Recipes ({len(shown)} shown of {len(recipes)}):")
     lines.append(
-        f"  {'Item':<26} {'HOTM':>4} {'Time':>7} {'Cost':>10} {'Net':>10} {'Profit/hr':>10} {'All-Slots/hr':>12} {'Market':>9}"
+        f"  {'Item':<26} {'HOTM':>4} {'Time':>7} {'Cost':>10} {'Net':>10} {'Profit/hr':>10} {'All-Slots/hr':>12} {'Market':>9}  {'Sold(1d/7d/30d)'}"
     )
     any_low_liq = False
     for rec in shown:
@@ -2939,6 +2979,7 @@ def format_forge_profit(result: dict, top: int = 15) -> str:
             name = name[:23] + "..."
         req_str = f"T{rec['hotm_req']}" if rec.get("hotm_req") is not None else "-"
         mkt_str = _format_forge_market(rec)
+        vol_str = sb_volume.format_volume_compact(rec.get("volume") or {})
         if rec.get("low_liquidity"):
             any_low_liq = True
         lines.append(
@@ -2947,13 +2988,13 @@ def format_forge_profit(result: dict, top: int = 15) -> str:
             f"{sb_prices.fmt_coins(rec['net_profit']):>10} "
             f"{sb_prices.fmt_coins(rec['profit_per_hour']):>10} "
             f"{sb_prices.fmt_coins(rec['all_slots_profit_per_hour']):>12} "
-            f"{mkt_str:>9}"
+            f"{mkt_str:>9}  {vol_str}"
         )
     if len(recipes) > len(shown):
         lines.append(f"  ... ({len(recipes) - len(shown)} more; use --top {len(recipes)} to view all)")
     if any_low_liq:
         lines.append(
-            "[!] Market ending with '!' = [LOW-LIQ] (1 active BIN or >=2x spread); pass --min-listings 2 to hide single-listing AH outputs."
+            "[!] Market ending with '!' = [LOW-DEMAND] / [ILLIQUID] / [HARD-TO-SELL] (or [LOW-LIQ] fallback when volume unavailable); pass --min-listings 2 to hide single-listing AH outputs."
         )
     no_ah = int(result.get("excluded_no_ah_count") or 0)
     low_excl = int(result.get("excluded_low_liq_count") or 0)
@@ -5311,6 +5352,9 @@ def main(argv: list[str] | None = None) -> int:
             min_listings=args.min_listings,
             ironman=is_ironman,
             island_chests=island_chests,
+            allow_volume_network=not is_ironman,
+            refresh_volume=refresh,
+            volume_cache_path=sb_volume.VOLUME_CACHE_PATH,
         )
         if mode_warning:
             res["mode_warning"] = mode_warning
@@ -5352,6 +5396,9 @@ def main(argv: list[str] | None = None) -> int:
                 include_all=args.include_all,
                 top=args.top,
                 ironman=is_ironman,
+                allow_volume_network=not is_ironman,
+                refresh_volume=refresh,
+                volume_cache_path=sb_volume.VOLUME_CACHE_PATH,
             )
         except ValueError as exc:
             print(str(exc), file=sys.stderr)

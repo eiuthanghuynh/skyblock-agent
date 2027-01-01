@@ -489,6 +489,48 @@ class TestVolumeEngine(unittest.TestCase):
         unavail_count = sum(1 for v in res.values() if v["source"] == "unavailable")
         self.assertEqual(unavail_count, 3)
 
+    def test_colon_url_encoding_nonnumeric_listings_and_cached_bz_merge(self):
+        # 1. Colon-delimited IDs like INK_SACK:3 must URL-encode ':' as %3A
+        seen_urls = []
+
+        def colon_fetch(url: str):
+            seen_urls.append(url)
+            return _make_ah_month_buckets(self.now_utc, [12] * 10)
+
+        sb_volume.get_item_volume(
+            "INK_SACK:3",
+            cache_path=None,
+            fetcher=colon_fetch,
+            now_utc=self.now_utc,
+        )
+        self.assertTrue(any("INK_SACK%3A3" in u for u in seen_urls))
+
+        # 2. Non-numeric / NaN active_listings must not raise ValueError/TypeError
+        cls_bad = sb_volume.classify_demand(
+            {"market": "ah", "sales_7d": 70.0, "sales_30d": 300.0, "avg_per_day_7d": 10.0},
+            active_listings="not-a-number",
+        )
+        self.assertEqual(cls_bad["demand_tier"], "MEDIUM")
+        self.assertIsNone(cls_bad["days_of_supply"])
+
+        cls_nan = sb_volume.classify_demand(
+            {"market": "ah", "sales_7d": 70.0, "sales_30d": 300.0, "avg_per_day_7d": 10.0, "active_listings": float("nan")},
+        )
+        self.assertEqual(cls_nan["demand_tier"], "MEDIUM")
+        self.assertIsNone(cls_nan["days_of_supply"])
+
+        # 3. _merge_bz_with_30d falls back to cached buy_7d/sell_7d when latest_buy_week is absent
+        merged = sb_volume._merge_bz_with_30d(
+            "ENCHANTED_GOLD",
+            None,
+            {"buy_7d": 700.0, "sell_7d": 700.0, "buy_30d": 3000.0, "sell_30d": 3000.0, "sales_30d": 6000.0, "avg_per_day_30d": 200.0},
+            self.now_utc.timestamp(),
+        )
+        self.assertEqual(merged["buy_7d"], 700.0)
+        self.assertEqual(merged["sell_7d"], 700.0)
+        self.assertEqual(merged["sales_7d"], 1400.0)
+        self.assertEqual(merged["sales_1d"], 200.0)
+
 
 if __name__ == "__main__":
     unittest.main()

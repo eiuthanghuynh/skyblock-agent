@@ -200,8 +200,8 @@ def _load_prices_with_network_flag(refresh: bool, no_network: bool) -> sb_prices
 
 def cmd_ah(args):
     q_raw = " ".join(args.query).strip()
-    q_upper = re.sub(r"[^A-Z0-9;]+", "_", q_raw.upper()).strip("_")
-    q_words = [w for w in re.split(r"[^A-Z0-9;]+", q_raw.upper()) if w]
+    q_upper = re.sub(r"[^A-Z0-9;:]+", "_", q_raw.upper()).strip("_")
+    q_words = [w for w in re.split(r"[^A-Z0-9;:]+", q_raw.upper()) if w]
     refresh = bool(getattr(args, "refresh", False))
     allow_network = not bool(getattr(args, "no_network", False))
     limit = max(1, int(getattr(args, "limit", 5) or 5))
@@ -276,8 +276,8 @@ def _resolve_volume_target(
     q_raw: str,
     prices: sb_prices.MarketPrices,
 ) -> tuple[str, bool, dict | None, int | None]:
-    q_upper = re.sub(r"[^A-Z0-9;]+", "_", q_raw.upper()).strip("_")
-    q_words = [w for w in re.split(r"[^A-Z0-9;]+", q_raw.upper()) if w]
+    q_upper = re.sub(r"[^A-Z0-9;:]+", "_", q_raw.upper()).strip("_")
+    q_words = [w for w in re.split(r"[^A-Z0-9;:]+", q_raw.upper()) if w]
 
     if q_upper in prices.bazaar:
         return q_upper, True, prices.bazaar[q_upper].get("quick_status"), None

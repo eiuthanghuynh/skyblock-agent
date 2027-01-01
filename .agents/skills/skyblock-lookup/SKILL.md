@@ -13,7 +13,8 @@ Always verify facts in this priority order to stay accurate and token-efficient:
    - Current Mayor, Minister & election: `python tools/sb_lookup.py mayor`
    - Live SkyBlock epoch calendar & upcoming events: `python tools/sb_lookup.py calendar [--hours 24] [--all-yearly]`
    - Live Bazaar prices: `python tools/sb_lookup.py bazaar <keyword> [--limit N]`
-   - Official Live AH BIN supply & prices (5-min cached `ah_live.json`): `python tools/sb_lookup.py ah <item_id> [--refresh]`
+   - Official Live AH BIN supply & prices (5-min cached `ah_live.json`) + `1d/7d/30d` sales demand: `python tools/sb_lookup.py ah <item_id> [--refresh]`
+   - Real `1d/7d/30d` completed sales volume & demand tiers (SkyCoflNet AH/BZ 6h cache + Hypixel Bazaar `movingWeek`): `python tools/sb_lookup.py volume <item> [--refresh] [--no-network]`
 
 2. **Pet Stats/Perks & Item Stats/Lore/Recipes (Local NEU/Skyblocker Repo + Hypixel Items API):**
    - Pets (NEU `petnums.json` + Patch `0.28` verified overrides/aliases + Official Wiki fallback for brand-new pets; add `--price` for Official Live AH Lvl 1 / Max Lvl BINs):
@@ -47,6 +48,6 @@ Always verify facts in this priority order to stay accurate and token-efficient:
 ## Anti-Hallucination Checklist
 - Never invent a stat, pet perk, recipe, slayer/cata/HOTM requirement, or coin price, and never rely on pre-2026 memory for reworked pets/items.
 - Always run `sb_lookup.py pet` (or `item`) + `sb_lookup.py history` before recommending any meta-sensitive pet or gear piece.
-- Never recommend buying an item/pet on AH when `ActiveBINs=0 (NONE ON AH)` — check live BIN count (`sb_lookup.py ah` / `pet --price`) and warn on `[LOW-LIQ]` single-listing/wide-spread AH items.
+- Never recommend buying an item/pet on AH when `ActiveBINs=0 (NONE ON AH)` — check live BIN count AND real `1d/7d/30d` sales demand (`sb_lookup.py ah` / `sb_lookup.py volume` / `pet --price`), and warn on `[LOW-DEMAND]`, `[ILLIQUID]`, `[HARD-TO-SELL]`, or `[LOW-LIQ]` items.
 - If `sb_lookup.py` returns no match or conflicting info, report that explicitly instead of guessing.
 - Treat any optional local `notes/` files as supplementary reference only — always verify claims against live API/Wiki data.

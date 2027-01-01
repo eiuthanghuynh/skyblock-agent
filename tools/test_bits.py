@@ -19,6 +19,7 @@ import sb_bits  # noqa: E402
 import sb_opt  # noqa: E402
 import sb_prices  # noqa: E402
 import sb_sync  # noqa: E402
+import sb_volume  # noqa: E402
 
 
 def _make_44_elizabeth_json() -> dict:
@@ -388,6 +389,79 @@ class TestComputeBitsROI(unittest.TestCase):
         self.assertIn("[LOW-LIQ]", rendered)
         self.assertIn("10,000", rendered)
 
+    def test_bits_roi_real_volume_oversupply_skips_best_liquid_and_ironman_skips_volume(self):
+        catalog = [
+            {"result_id": "OVERSUPPLIED_RELIC", "result_qty": 1, "bits_cost": 1000, "extra_costs": []},
+            {"result_id": "KISMET_FEATHER", "result_qty": 1, "bits_cost": 1350, "extra_costs": []},
+        ]
+        prices = sb_prices.MarketPrices(
+            bazaar={
+                "BOOSTER_COOKIE": _bz_product(10_000_000.0, 9_500_000.0),
+                "KISMET_FEATHER": {
+                    "quick_status": {
+                        "buyPrice": 1_500_000.0,
+                        "sellPrice": 1_400_000.0,
+                        "buyMovingWeek": 2500.0,
+                        "sellMovingWeek": 2500.0,
+                    }
+                },
+            },
+            ah_live={
+                # ah_count=20 would have looked "liquid" under listing-only rules!
+                "OVERSUPPLIED_RELIC": {"lowest": 5_000_000.0, "second_lowest": 5_100_000.0, "count": 20},
+            },
+        )
+        volume_map = {
+            "OVERSUPPLIED_RELIC": {
+                "market": "ah",
+                "source": "coflnet_ah",
+                "sales_1d": 0.0,
+                "sales_7d": 2.0,
+                "sales_30d": 6.0,
+                "avg_per_day_7d": 2.0 / 7.0,
+                "avg_per_day_30d": 6.0 / 30.0,
+            },
+        }
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("Network forbidden!")):
+            res = sb_bits.compute_bits_roi(
+                prices,
+                catalog,
+                volume_map=volume_map,
+                allow_volume_network=False,
+            )
+
+        by_id = {r["item_id"]: r for r in res["rows"]}
+        trap = by_id["OVERSUPPLIED_RELIC"]
+        self.assertTrue(trap["low_liq"])
+        self.assertTrue(trap["hard_to_sell"])
+        self.assertEqual(trap["demand_tier"], "ILLIQUID")
+        self.assertIsNotNone(trap["days_of_supply"])
+        self.assertIn("volume", trap)
+
+        # best_liquid must skip the oversupplied trap and pick KISMET_FEATHER (sales_7d=5000)
+        self.assertEqual(res["best_liquid"]["item_id"], "KISMET_FEATHER")
+        self.assertFalse(res["best_liquid_fallback"])
+        self.assertEqual(by_id["KISMET_FEATHER"]["demand_tier"], "MEDIUM")
+
+        rendered = sb_bits.format_bits_roi(res)
+        self.assertIn("[ILLIQUID]", rendered)
+        self.assertIn("[HARD-TO-SELL]", rendered)
+        self.assertIn("0/2/6", rendered)
+
+        # Offline fallback (demand_tier == UNKNOWN) degrades cleanly without crashing
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("Network forbidden!")):
+            res_offline = sb_bits.compute_bits_roi(prices, catalog, allow_volume_network=False)
+        by_id_off = {r["item_id"]: r for r in res_offline["rows"]}
+        self.assertEqual(by_id_off["OVERSUPPLIED_RELIC"]["demand_tier"], "UNKNOWN")
+        self.assertFalse(by_id_off["OVERSUPPLIED_RELIC"]["low_liq"])  # ah_count=20 > 2 fallback
+        rendered_off = sb_bits.format_bits_roi(res_offline)
+        self.assertIn("[NO-VOL-DATA]", rendered_off)
+
+        # Ironman skips all volume / CoflNet fetches cleanly
+        with mock.patch.object(sb_volume, "fetch_volumes_batch", side_effect=AssertionError("Ironman must skip volume!")):
+            res_iron = sb_bits.compute_bits_roi(prices, catalog, ironman=True)
+        self.assertTrue(res_iron["ironman"])
+
 
 class TestBitsRoiCLI(unittest.TestCase):
     def test_negative_top_returns_exit_code_2_before_loading_prices(self):
@@ -451,6 +525,7 @@ class TestBitsRoiCLI(unittest.TestCase):
                 mock.patch.object(sb_bits, "load_bits_shop_catalog", return_value=(catalog, False)),
                 mock.patch.object(sb_prices, "load_attribute_shards", return_value={}),
                 mock.patch.object(sb_prices, "load_hypixel_items", return_value={}),
+                mock.patch.object(sb_volume, "fetch_volumes_batch", return_value={}),
             ):
                 with mock.patch("sys.stdout", out_buf):
                     rc = sb_opt.main(["bits-roi", "--fame-rank", "CUSTOM_LOCAL"])
