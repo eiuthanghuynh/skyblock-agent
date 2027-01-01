@@ -3041,7 +3041,7 @@ class TestSyncDiff(unittest.TestCase):
         self.assertEqual(parsed_merge["analyzed_greenhouse_crops"], ["shadevine"])
 
         # Invalid last_growth_stage_time & disabled garden
-        for bad_ts in (0, -5, True, "1798796560397", float("nan")):
+        for bad_ts in (0, 0.5, -5, True, "1798796560397", float("nan")):
             res_bad_ts = sb_sync.parse_garden(
                 {"garden": {"garden_experience": 100, "last_growth_stage_time": bad_ts}},
                 {},

@@ -1015,6 +1015,7 @@ class TestGarden(unittest.TestCase):
         merge_detail["garden"]["garden_upgrades"] = {"GROWTH_SPEED": 7, "YIELD": 0, "PLOT_LIMIT": 2}
         insp_merge = sb_garden.build_garden_inspect(merge_detail)
         self.assertEqual(insp_merge["greenhouse"]["upgrades"], {"growth_speed": 7, "yield": 4, "plot_limit": 2})
+        self.assertIsNone(sb_garden._normalize_positive_ms(0.5))
 
 
 if __name__ == "__main__":

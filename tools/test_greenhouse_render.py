@@ -126,6 +126,20 @@ class TestGreenhouseRender(unittest.TestCase):
         self.assertEqual(saved_png, out_png)
         self.assertTrue(out_png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
+        # Long custom titles are clamped <= 26 chars so they never overlap the goal badge
+        long_title = "Very Long Custom Greenhouse Layout Title Exceeding Header"
+        svg_long = sb_greenhouse_render.render_greenhouse_svg(self.discover_plan, title=long_title)
+        ET.fromstring(svg_long)
+        self.assertNotIn(long_title, svg_long)
+        self.assertIn("Very Long Custom Greenhou…", svg_long)
+
+        # Non-.png/.svg suffix (e.g. .jpg) is rewritten to .png (or .svg when PIL absent)
+        out_jpg = self.root / "nested" / "layout.jpg"
+        saved_from_jpg = sb_greenhouse_render.render_greenhouse_image(self.discover_plan, out_jpg)
+        self.assertEqual(saved_from_jpg, out_jpg.with_suffix(".png"))
+        self.assertFalse(out_jpg.exists())
+        self.assertTrue(saved_from_jpg.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
         # Mock PIL ImportError -> must gracefully fall back to .svg sibling without raising
         real_import = builtins.__import__
 

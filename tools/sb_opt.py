@@ -5103,6 +5103,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.expand is not None and args.expand < 0:
             print("--expand must be >= 0.", file=sys.stderr)
             return 2
+        if getattr(args, "target", None) is not None and args.goal in ("sb-xp", "profit"):
+            print(
+                f"--target cannot be combined with --goal {args.goal}; omit --goal or use --goal target.",
+                file=sys.stderr,
+            )
+            return 2
 
     detail, cfg, prices, island_chests, instance_dir = _load_runtime_context(
         refresh=refresh,

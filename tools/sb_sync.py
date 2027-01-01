@@ -497,7 +497,8 @@ def _normalize_positive_ms(val: object) -> int | None:
     if isinstance(val, bool) or val is None:
         return None
     if isinstance(val, (int, float)) and math.isfinite(val) and val > 0:
-        return int(val)
+        iv = int(val)
+        return iv if iv > 0 else None
     return None
 
 

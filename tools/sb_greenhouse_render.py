@@ -279,7 +279,7 @@ def _normalize_cell_set(raw: Any) -> set[tuple[int, int]]:
 def _build_view_model(plan: dict[str, Any], *, title: str | None = None) -> dict[str, Any]:
     p = plan if isinstance(plan, dict) else {}
     header_title = _clean_text(title) if title is not None else "Greenhouse 10×10 Layout"
-    header_title = _truncate(header_title or "Greenhouse 10×10 Layout", 36)
+    header_title = _truncate(header_title or "Greenhouse 10×10 Layout", 26)
 
     eff_goal = str(p.get("effective_goal") or p.get("goal") or "discover").strip().lower()
     raw_goal = str(p.get("goal") or eff_goal).strip().lower()
@@ -494,7 +494,7 @@ def render_greenhouse_svg(plan: dict[str, Any], *, title: str | None = None) -> 
     ]
 
     badge_w = max(92, len(vm["badge_label"]) * 9 + 26)
-    badge_x = _MARGIN_X + 332
+    badge_x = max(_MARGIN_X + 332, _MARGIN_X + 20 + len(vm["title"]) * 12 + 16)
     parts.extend(
         [
             f'<rect x="{badge_x}" y="{_HEADER_Y + 13}" width="{badge_w}" height="30" rx="7" '
@@ -804,9 +804,10 @@ def _render_greenhouse_png(plan: dict[str, Any], out_path: Path, *, title: str |
     )
     draw.text((_MARGIN_X + 20, _HEADER_Y + 15), vm["title"], font=f_title, fill=TEXT_PRIMARY)
 
+    t_bbox = draw.textbbox((0, 0), vm["title"], font=f_title)
     b_bbox = draw.textbbox((0, 0), vm["badge_label"], font=f_mono)
     badge_w = max(92, (b_bbox[2] - b_bbox[0]) + 26)
-    badge_x = _MARGIN_X + 332
+    badge_x = max(_MARGIN_X + 332, _MARGIN_X + 20 + (t_bbox[2] - t_bbox[0]) + 16)
     draw.rounded_rectangle(
         [badge_x, _HEADER_Y + 13, badge_x + badge_w, _HEADER_Y + 43],
         radius=7,
@@ -961,7 +962,7 @@ def render_greenhouse_image(
 ) -> Path:
     """Render 10x10 Greenhouse plan to SVG or PNG (auto-falls back to .svg if Pillow is absent)."""
     target = Path(out_path)
-    if not target.suffix:
+    if target.suffix.lower() not in (".png", ".svg"):
         target = target.with_suffix(".png")
     target.parent.mkdir(parents=True, exist_ok=True)
 

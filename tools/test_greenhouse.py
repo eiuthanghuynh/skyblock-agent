@@ -103,6 +103,14 @@ class TestSkyShardsCodec(unittest.TestCase):
             sb_greenhouse.extract_layout_code("?foo=1&layout=paramCode"),
             ("unknown", "paramCode"),
         )
+        self.assertEqual(
+            sb_greenhouse.extract_layout_code("evil.com/?ref=skyshards.com&layout=ABC"),
+            ("unknown", "ABC"),
+        )
+        self.assertEqual(
+            sb_greenhouse.extract_layout_code("greenhouse.skyshards.com/designer?layout=ok123"),
+            ("skyshards", "ok123"),
+        )
 
     def test_round_trip_1x1_and_url(self):
         inputs = [
@@ -515,21 +523,36 @@ class TestGreenhouseLayoutPlanner(unittest.TestCase):
         summary_by_id = {s["crop_id"]: s for s in res["target_summary"]}
         self.assertEqual(summary_by_id["gloomgourd"]["demand_tier"], "HIGH")
 
-        # Ironman must NEVER touch Bazaar/CoflNet volume or price network loaders.
-        ironman_profile = {"mode": "ironman", "garden": {"level": 12}}
-        with (
-            mock.patch.object(sb_prices, "load_market_prices", side_effect=AssertionError("no network")),
-            mock.patch.object(sb_volume, "resolve_items_volume_map", side_effect=AssertionError("no volume")),
-        ):
-            res_im = sb_greenhouse.compute_greenhouse_layout(
-                ironman_profile,
-                goal="profit",
-                allow_volume_network=True,
-            )
-        self.assertEqual(res_im["goal"], "profit")
-        self.assertEqual(res_im["effective_goal"], "discover")
-        self.assertTrue(res_im["validation"]["valid"])
-        self.assertTrue(any("ironman" in w.lower() for w in res_im["warnings"]))
+        # Ironman and Stranded ("island") must NEVER touch Bazaar/CoflNet volume or price network loaders.
+        for im_mode in ("ironman", "island"):
+            ironman_profile = {"mode": im_mode, "garden": {"level": 12}}
+            with (
+                mock.patch.object(sb_prices, "load_market_prices", side_effect=AssertionError("no network")),
+                mock.patch.object(sb_volume, "resolve_items_volume_map", side_effect=AssertionError("no volume")),
+            ):
+                res_im = sb_greenhouse.compute_greenhouse_layout(
+                    ironman_profile,
+                    goal="profit",
+                    allow_volume_network=True,
+                )
+            self.assertEqual(res_im["goal"], "profit")
+            self.assertEqual(res_im["effective_goal"], "discover")
+            self.assertTrue(res_im["validation"]["valid"])
+            self.assertTrue(any("ironman" in w.lower() for w in res_im["warnings"]))
+
+        # Offline profit with prices=None falls back cleanly and emits a clear note.
+        res_offline_profit = sb_greenhouse.compute_greenhouse_layout(
+            {"mode": "normal", "garden": {"level": 12}},
+            goal="profit",
+            prices=None,
+            allow_volume_network=False,
+        )
+        self.assertEqual(res_offline_profit["effective_goal"], "profit")
+        self.assertTrue(res_offline_profit["validation"]["valid"])
+        self.assertTrue(
+            any("price snapshot unavailable" in n.lower() for n in res_offline_profit["notes"]),
+            f"Expected offline profit price note, got: {res_offline_profit['notes']}",
+        )
 
     def test_target_gloomgourd_lonelily_non_passive_and_godseed(self):
         profile_lv9 = {"mode": "normal", "garden": {"level": 9}}
@@ -667,6 +690,18 @@ class TestGreenhouseLayoutPlanner(unittest.TestCase):
         )
         self.assertTrue(res_thund["validation"]["valid"], res_thund["validation"]["errors"])
         self.assertGreaterEqual(len(res_thund["targets"]), 1)
+
+        # Disconnected isolated tile (0, 0) alongside a cluster must not crash _plan_missing_inputs
+        # with empty perim when placing targets requiring multi-tile inputs (thunderling / puffercloud).
+        isolated_slots = [{"x": 0, "z": 0}] + [
+            {"x": c, "z": r} for r in range(3, 8) for c in range(3, 8)
+        ]
+        isolated_profile = {"mode": "normal", "garden": {"level": 12, "greenhouse_slots": isolated_slots}}
+        res_iso = sb_greenhouse.compute_greenhouse_layout(
+            isolated_profile, goal="target", targets=["thunderling"]
+        )
+        self.assertTrue(res_iso["validation"]["valid"], res_iso["validation"]["errors"])
+        self.assertGreaterEqual(len(res_iso["targets"]), 1)
 
     def test_ironman_parent_filtering_and_goal_normalization(self):
         # All common passive mutations discovered, none of uncommon parents discovered except nothing ->

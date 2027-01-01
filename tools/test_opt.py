@@ -4915,6 +4915,16 @@ class TestGreenhouseLayoutCLI(unittest.TestCase):
             self.assertEqual(rc_no_t, 2)
             self.assertIn("target", err_no_t.getvalue().lower())
 
+            for bad_goal in ("sb-xp", "profit"):
+                err_combo = io.StringIO()
+                with contextlib.redirect_stderr(err_combo):
+                    rc_combo = sb_opt.main(
+                        ["greenhouse-layout", "--goal", bad_goal, "--target", "gloomgourd"]
+                    )
+                self.assertEqual(rc_combo, 2)
+                self.assertIn("--target", err_combo.getvalue().lower())
+                self.assertIn(bad_goal, err_combo.getvalue().lower())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

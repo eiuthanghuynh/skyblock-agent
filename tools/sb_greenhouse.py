@@ -1062,11 +1062,11 @@ def extract_layout_code(text: str) -> tuple[str, str]:
             return site, m.group(1).strip()
         return site, ""
 
+    head = re.split(r"[/?#\s]", raw, maxsplit=1)[0]
     site = "unknown"
-    if "skyshards.com" in raw.lower():
-        site = "skyshards"
-    elif "skymutations.eu" in raw.lower():
-        site = "skymutations"
+    if "." in head and "://" not in raw:
+        schemeless = urllib.parse.urlparse("https://" + raw)
+        site = _classify_host(schemeless.hostname or "")
 
     if m := _LAYOUT_PARAM_RE.search(raw):
         return site, m.group(1).strip()
@@ -1610,7 +1610,7 @@ def audit_greenhouse_presets(
 
 
 _VALID_GOALS: tuple[str, ...] = ("discover", "sb-xp", "profit", "target")
-_IRONMAN_MODES: frozenset[str] = frozenset({"ironman", "stranded", "bingo"})
+_IRONMAN_MODES: frozenset[str] = frozenset({"ironman", "stranded", "island", "bingo"})
 _RARITY_RANK: dict[str, int] = {
     "common": 0,
     "uncommon": 1,
@@ -1995,6 +1995,8 @@ class _GreenhousePlacer:
         fp_set: set[tuple[int, int]],
         perim: set[tuple[int, int]],
     ) -> list[tuple[str, int, int]] | None:
+        if missing and not perim:
+            return None
         multi_items: list[str] = []
         single_items: list[str] = []
         for req_cid, need in missing:
@@ -2163,6 +2165,11 @@ def _score_profit_candidates(
             eff_prices = sb_prices.load_market_prices()
         except Exception:
             eff_prices = None
+
+    if eff_prices is None:
+        notes.append(
+            "Bazaar price snapshot unavailable; profit ranking fell back to spawn-weight order."
+        )
 
     vol_items: list[tuple[str, bool, dict | None, int | None]] = []
     seen_bz: set[str] = set()
