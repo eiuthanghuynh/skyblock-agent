@@ -391,5 +391,313 @@ class TestAuditPresets(unittest.TestCase):
         self.assertFalse(by_name["Broken"]["valid"])
 
 
+class TestGreenhouseLayoutPlanner(unittest.TestCase):
+    def test_discover_12_tile_starter_cross(self):
+        profile = {
+            "mode": "normal",
+            "garden": {
+                "level": 9,
+                "discovered_greenhouse_crops": ["LONELILY", "DUSTGRAIN"],
+            },
+        }
+        res = sb_greenhouse.compute_greenhouse_layout(profile, goal="discover")
+        self.assertEqual(res["goal"], "discover")
+        self.assertEqual(res["effective_goal"], "discover")
+        self.assertEqual(res["unlocked_count"], 12)
+        self.assertEqual(res["expand_count"], 0)
+        self.assertTrue(res["validation"]["valid"], res["validation"]["errors"])
+        self.assertGreaterEqual(len(res["targets"]), 2)
+        self.assertGreaterEqual(len(res["validation"]["satisfied_targets"]), 2)
+
+        placed_target_ids = {t["crop_id"] for t in res["targets"]}
+        self.assertNotIn("lonelily", placed_target_ids)
+        self.assertNotIn("dustgrain", placed_target_ids)
+        self.assertNotIn("shellfruit", placed_target_ids)
+        self.assertNotIn("jerryflower", placed_target_ids)
+
+        placed_input_ids = {i["crop_id"] for i in res["inputs"]}
+        self.assertNotIn("sunflower", placed_input_ids)
+        self.assertNotIn("moonflower", placed_input_ids)
+        self.assertNotIn("wild_rose", placed_input_ids)
+
+        for item in res["inputs"] + res["targets"]:
+            self.assertIn((item["row"], item["col"]), sb_greenhouse.DEFAULT_UNLOCKED_CELLS)
+
+        self.assertTrue(res["skyshards_code"])
+        decoded = sb_greenhouse.decode_skyshards_layout(res["skyshards_url"])
+        self.assertEqual(decoded["inputs"], res["inputs"])
+        self.assertEqual(decoded["targets"], res["targets"])
+
+    def test_garden_locked_under_level_7_warns_cleanly(self):
+        profile = {"mode": "normal", "garden": {"level": 5}}
+        res = sb_greenhouse.compute_greenhouse_layout(profile, goal="discover")
+        self.assertTrue(res["validation"]["valid"])
+        self.assertTrue(any("level 7" in w.lower() for w in res["warnings"]))
+
+    def test_sb_xp_prioritizes_unanalyzed_mutations(self):
+        profile = {
+            "mode": "normal",
+            "garden": {
+                "level": 12,
+                "discovered_greenhouse_crops": ["GLOOMGOURD", "SCOURROOT", "DUSTGRAIN"],
+                "analyzed_greenhouse_crops": ["DUSTGRAIN", "SCOURROOT"],
+            },
+        }
+        res = sb_greenhouse.compute_greenhouse_layout(profile, goal="sb-xp")
+        self.assertEqual(res["effective_goal"], "sb-xp")
+        self.assertTrue(res["validation"]["valid"], res["validation"]["errors"])
+        target_ids = [t["crop_id"] for t in res["targets"]]
+        self.assertIn("gloomgourd", target_ids)
+        self.assertNotIn("dustgrain", target_ids)
+        self.assertNotIn("scourroot", target_ids)
+
+    def test_profit_normal_ranks_liquid_above_illiquid_and_ironman_isolation(self):
+        import sb_prices
+        import sb_volume
+        from unittest import mock
+
+        bz = {
+            "CHOCONUT": {"quick_status": {"buyPrice": 500000.0, "sellPrice": 490000.0}},
+            "GLOOMGOURD": {"quick_status": {"buyPrice": 80000.0, "sellPrice": 78000.0}},
+        }
+        for mid in sb_greenhouse.MUTATION_IDS:
+            bz.setdefault(mid.upper(), {"quick_status": {"buyPrice": 100.0, "sellPrice": 90.0}})
+        prices = sb_prices.MarketPrices(bazaar=bz)
+
+        volume_map = {
+            "CHOCONUT": {
+                "market": "bazaar",
+                "sales_1d": 0,
+                "sales_7d": 1,
+                "sales_30d": 2,
+                "buy_7d": 0,
+                "sell_7d": 500,
+                "demand_tier": "ILLIQUID",
+                "hard_to_sell": True,
+            },
+            "GLOOMGOURD": {
+                "market": "bazaar",
+                "sales_1d": 1800,
+                "sales_7d": 12000,
+                "sales_30d": 48000,
+                "buy_7d": 12000,
+                "sell_7d": 14000,
+                "demand_tier": "HIGH",
+                "hard_to_sell": False,
+            },
+        }
+        for mid in sb_greenhouse.MUTATION_IDS:
+            volume_map.setdefault(
+                mid.upper(),
+                {
+                    "market": "bazaar",
+                    "sales_1d": 600,
+                    "sales_7d": 4200,
+                    "sales_30d": 18000,
+                    "buy_7d": 4200,
+                    "sell_7d": 4200,
+                    "demand_tier": "HIGH",
+                    "hard_to_sell": False,
+                },
+            )
+
+        res = sb_greenhouse.compute_greenhouse_layout(
+            {"mode": "normal", "garden": {"level": 12}},
+            goal="profit",
+            prices=prices,
+            volume_map=volume_map,
+        )
+        self.assertEqual(res["effective_goal"], "profit")
+        self.assertTrue(res["validation"]["valid"], res["validation"]["errors"])
+        placed_ids = [t["crop_id"] for t in res["targets"]]
+        self.assertIn("gloomgourd", placed_ids)
+        self.assertNotIn("choconut", placed_ids)
+        summary_by_id = {s["crop_id"]: s for s in res["target_summary"]}
+        self.assertEqual(summary_by_id["gloomgourd"]["demand_tier"], "HIGH")
+
+        # Ironman must NEVER touch Bazaar/CoflNet volume or price network loaders.
+        ironman_profile = {"mode": "ironman", "garden": {"level": 12}}
+        with (
+            mock.patch.object(sb_prices, "load_market_prices", side_effect=AssertionError("no network")),
+            mock.patch.object(sb_volume, "resolve_items_volume_map", side_effect=AssertionError("no volume")),
+        ):
+            res_im = sb_greenhouse.compute_greenhouse_layout(
+                ironman_profile,
+                goal="profit",
+                allow_volume_network=True,
+            )
+        self.assertEqual(res_im["goal"], "profit")
+        self.assertEqual(res_im["effective_goal"], "discover")
+        self.assertTrue(res_im["validation"]["valid"])
+        self.assertTrue(any("ironman" in w.lower() for w in res_im["warnings"]))
+
+    def test_target_gloomgourd_lonelily_non_passive_and_godseed(self):
+        profile_lv9 = {"mode": "normal", "garden": {"level": 9}}
+        res_gloom = sb_greenhouse.compute_greenhouse_layout(
+            profile_lv9, goal="target", targets=["Gloomgourd"]
+        )
+        self.assertTrue(res_gloom["validation"]["valid"], res_gloom["validation"]["errors"])
+        self.assertGreaterEqual(len(res_gloom["targets"]), 4)
+        self.assertTrue(all(t["crop_id"] == "gloomgourd" for t in res_gloom["targets"]))
+
+        res_lone = sb_greenhouse.compute_greenhouse_layout(
+            profile_lv9, goal="target", targets=["lonelily"]
+        )
+        self.assertTrue(res_lone["validation"]["valid"])
+        self.assertEqual(res_lone["inputs"], [])
+        self.assertGreaterEqual(len(res_lone["targets"]), 1)
+
+        for special_id in ("shellfruit", "jerryflower"):
+            res_sp = sb_greenhouse.compute_greenhouse_layout(
+                profile_lv9, goal="target", targets=[special_id]
+            )
+            self.assertTrue(res_sp["validation"]["valid"])
+            self.assertEqual(res_sp["targets"], [])
+            self.assertEqual(res_sp["skyshards_code"], "")
+            self.assertTrue(
+                any("non-passive" in msg.lower() for msg in res_sp["notes"] + res_sp["warnings"])
+            )
+
+        profile_lv12 = {"mode": "normal", "garden": {"level": 12}}
+        res_god_0 = sb_greenhouse.compute_greenhouse_layout(
+            profile_lv12, goal="target", targets=["godseed"], expand=0
+        )
+        self.assertTrue(res_god_0["validation"]["valid"])
+        self.assertEqual(res_god_0["targets"], [])
+        self.assertTrue(any("--expand" in w.lower() for w in res_god_0["warnings"]))
+
+        res_god_4 = sb_greenhouse.compute_greenhouse_layout(
+            profile_lv12, goal="target", targets=["godseed"], expand=4
+        )
+        self.assertTrue(res_god_4["validation"]["valid"], res_god_4["validation"]["errors"])
+        self.assertEqual(len(res_god_4["targets"]), 1)
+        self.assertEqual(res_god_4["targets"][0]["crop_id"], "godseed")
+        self.assertEqual(len(res_god_4["validation"]["satisfied_targets"]), 1)
+
+        with self.assertRaises(ValueError):
+            sb_greenhouse.compute_greenhouse_layout(profile_lv9, goal="unknown")
+        with self.assertRaises(ValueError):
+            sb_greenhouse.compute_greenhouse_layout(profile_lv9, goal="target", targets=[])
+        with self.assertRaises(ValueError):
+            sb_greenhouse.compute_greenhouse_layout(profile_lv9, goal="target", targets=["not_a_mutation"])
+        with self.assertRaises(ValueError):
+            sb_greenhouse.compute_greenhouse_layout(profile_lv9, expand=-1)
+
+    def test_expand_4_and_ethereal_vine_cost(self):
+        import sb_prices
+
+        prices = sb_prices.MarketPrices(
+            bazaar={"ETHEREAL_VINE": {"quick_status": {"buyPrice": 250000.0, "sellPrice": 240000.0}}}
+        )
+        res = sb_greenhouse.compute_greenhouse_layout(
+            {"mode": "normal", "garden": {"level": 12}},
+            goal="discover",
+            expand=4,
+            prices=prices,
+        )
+        self.assertEqual(res["unlocked_count"], 12)
+        self.assertEqual(len(res["unlocked_cells"]), 12)
+        self.assertEqual(res["expand_count"], 4)
+        self.assertEqual(set(res["expand_cells"]), {(3, 3), (3, 6), (6, 3), (6, 6)})
+        self.assertEqual(res["ethereal_vine_unit_price"], 250000.0)
+        self.assertEqual(res["expand_cost_coins"], 1000000.0)
+        self.assertTrue(res["validation"]["valid"], res["validation"]["errors"])
+
+    def test_preset_audit_and_format_greenhouse_layout(self):
+        import json
+        import tempfile
+
+        preset_code = sb_greenhouse.encode_skyshards_layout(
+            [{"crop_id": "wheat", "row": 4, "col": 3}, {"crop_id": "wheat", "row": 4, "col": 5}],
+            [{"crop_id": "dustgrain", "row": 4, "col": 4}],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "config" / "skyblocker"
+            cfg.mkdir(parents=True)
+            (cfg / "greenhouse_presets.json").write_text(
+                json.dumps({"Dust": sb_greenhouse.skyshards_designer_url(preset_code)}),
+                encoding="utf-8",
+            )
+            res = sb_greenhouse.compute_greenhouse_layout(
+                {"mode": "normal", "garden": {"level": 12}},
+                goal="discover",
+                mc_dir=tmp,
+                audit_presets=True,
+            )
+        self.assertEqual(len(res["preset_audits"]), 1)
+        self.assertTrue(res["preset_audits"][0]["valid"])
+
+        txt = sb_greenhouse.format_greenhouse_layout(res)
+        self.assertIn("0 1 2 3 4 5 6 7 8 9", txt)
+        self.assertIn("Shopping Checklist", txt)
+        self.assertIn("Soil Checklist", txt)
+        self.assertIn("https://greenhouse.skyshards.com/designer?layout=", txt)
+        self.assertIn("/skyblocker garden greenhouse paste", txt)
+        self.assertIn("/skyblocker garden greenhouse rotate", txt)
+
+    def test_multitile_noctilume_snoozling_and_thunderling_on_expanded_grids(self):
+        profile_lv12 = {"mode": "normal", "garden": {"level": 12}}
+
+        # Noctilume (2x2) doesn't fit on 12-tile cross, fits on expand=4 (4x4 block).
+        res_noc_0 = sb_greenhouse.compute_greenhouse_layout(
+            profile_lv12, goal="target", targets=["noctilume"], expand=0
+        )
+        self.assertTrue(res_noc_0["validation"]["valid"])
+        self.assertEqual(res_noc_0["targets"], [])
+        self.assertTrue(any("--expand" in w.lower() for w in res_noc_0["warnings"]))
+
+        res_noc_4 = sb_greenhouse.compute_greenhouse_layout(
+            profile_lv12, goal="target", targets=["noctilume"], expand=4
+        )
+        self.assertTrue(res_noc_4["validation"]["valid"], res_noc_4["validation"]["errors"])
+        self.assertEqual([t["crop_id"] for t in res_noc_4["targets"]], ["noctilume"])
+
+        # Full 10x10 grid: Snoozling (3x3) and Thunderling (requires 2x2 Noctilume inputs) both validate.
+        all_slots = [{"x": c, "z": r} for r in range(10) for c in range(10)]
+        full_profile = {"mode": "normal", "garden": {"level": 12, "greenhouse_slots": all_slots}}
+
+        res_snooz = sb_greenhouse.compute_greenhouse_layout(
+            full_profile, goal="target", targets=["snoozling"]
+        )
+        self.assertTrue(res_snooz["validation"]["valid"], res_snooz["validation"]["errors"])
+        self.assertGreaterEqual(len(res_snooz["targets"]), 1)
+
+        res_thund = sb_greenhouse.compute_greenhouse_layout(
+            full_profile, goal="target", targets=["thunderling"]
+        )
+        self.assertTrue(res_thund["validation"]["valid"], res_thund["validation"]["errors"])
+        self.assertGreaterEqual(len(res_thund["targets"]), 1)
+
+    def test_ironman_parent_filtering_and_goal_normalization(self):
+        # All common passive mutations discovered, none of uncommon parents discovered except nothing ->
+        # Ironman discover must not place chocoberry (needs undiscovered choconut) if choconut missing.
+        commons_except_choconut = [
+            m
+            for m, info in sb_greenhouse.MUTATION_CATALOG.items()
+            if info["rarity"] == "common" and m != "choconut"
+        ]
+        im_profile = {
+            "mode": "ironman",
+            "garden": {
+                "level": 12,
+                "discovered_greenhouse_crops": commons_except_choconut,
+            },
+        }
+        res = sb_greenhouse.compute_greenhouse_layout(im_profile, goal="SB_XP")
+        self.assertEqual(res["effective_goal"], "sb-xp")
+        self.assertTrue(res["validation"]["valid"], res["validation"]["errors"])
+        # Chocoberry/Creambloom require choconut (undiscovered in Ironman) -> excluded
+        placed_ids = {t["crop_id"] for t in res["targets"]}
+        self.assertNotIn("chocoberry", placed_ids)
+        self.assertNotIn("creambloom", placed_ids)
+
+        # Target chocoberry on Ironman warns about missing parent choconut
+        res_t = sb_greenhouse.compute_greenhouse_layout(
+            im_profile, goal="target", targets=["Chocoberry"]
+        )
+        self.assertTrue(res_t["validation"]["valid"])
+        self.assertTrue(any("needs parent" in w.lower() for w in res_t["warnings"]))
+
+
 if __name__ == "__main__":
     unittest.main()

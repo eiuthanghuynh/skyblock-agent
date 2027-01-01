@@ -11,6 +11,7 @@ Skyblocker ``SkyShardsLayout.java`` / ``GreenhousePaste.java``.
 from __future__ import annotations
 
 import base64
+from pathlib import Path
 import re
 import sys
 import urllib.parse
@@ -19,6 +20,10 @@ from typing import Any
 
 if sys.stdout is not None and hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+TOOLS_DIR = Path(__file__).resolve().parent
+if str(TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(TOOLS_DIR))
 
 GRID_SIZE = 10
 TOTAL_CELLS = 100
@@ -1323,7 +1328,7 @@ def _place_entries(
     catalog = MUTATION_CATALOG if is_target else _PLANT_CATALOG
     role = "target" if is_target else "input"
 
-    for idx, entry in enumerate(entries):
+    for idx, entry in enumerate(entries or ()):
         if not isinstance(entry, dict):
             errors.append(f"Invalid {role} entry at index {idx}")
             continue
@@ -1345,19 +1350,17 @@ def _place_entries(
             )
             continue
 
+        placement_ok = True
         if garden_level is not None and cid in CROP_CATALOG:
             req_lvl = int(CROP_CATALOG[cid]["garden_level_req"])
             if garden_level < req_lvl:
                 errors.append(
                     f"{cid} requires Garden Level {req_lvl} (current: {garden_level})"
                 )
+                placement_ok = False
 
         cells = _footprint_cells(row, col, size)
         label = f"{role}:{cid}@({row},{col})"
-        placement_ok = True
-        if garden_level is not None and cid in CROP_CATALOG:
-            if garden_level < int(CROP_CATALOG[cid]["garden_level_req"]):
-                placement_ok = False
         for cell in cells:
             if cell not in unlocked_mask:
                 locked_cells.add(cell)
@@ -1604,3 +1607,1105 @@ def audit_greenhouse_presets(
         )
 
     return results
+
+
+_VALID_GOALS: tuple[str, ...] = ("discover", "sb-xp", "profit", "target")
+_IRONMAN_MODES: frozenset[str] = frozenset({"ironman", "stranded", "bingo"})
+_RARITY_RANK: dict[str, int] = {
+    "common": 0,
+    "uncommon": 1,
+    "rare": 2,
+    "epic": 3,
+    "legendary": 4,
+}
+_NON_PASSIVE_GUIDANCE: dict[str, str] = {
+    "shellfruit": (
+        "Shellfruit is non-passive: plant and grow a Turtlellini to maturity, then explode it "
+        "using a Blastberry (0 grid spawn slots placed)."
+    ),
+    "jerryflower": (
+        "Jerryflower is non-passive: plant a Jerryseed directly on farmland in the Greenhouse "
+        "(0 grid spawn slots placed)."
+    ),
+}
+_GODSEED_BUFF_CROPS: dict[str, tuple[str, ...]] = {
+    "harvest_boost": ("wheat", "nether_wart", "red_mushroom", "brown_mushroom"),
+    "water_retain": ("melon", "cactus"),
+    "xp_boost": ("carrot", "sugar_cane"),
+    "immunity": ("potato", "cocoa_beans"),
+    "bonus_drops": ("pumpkin", "moonflower", "sunflower"),
+    "effect_spread": (
+        "wild_rose",
+        "witherbloom",
+        "cindershade",
+        "thornshade",
+        "noctilume",
+        "stoplight_petal",
+        "thunderling",
+        "zombud",
+    ),
+}
+_MUTATION_NAME_TO_ID: dict[str, str] = {
+    re.sub(r"[^a-z0-9]+", "_", info["name"].strip().lower()).strip("_"): mid
+    for mid, info in MUTATION_CATALOG.items()
+}
+
+
+def _normalize_goal(goal: str) -> str:
+    norm = str(goal or "").strip().lower().replace("_", "-")
+    if norm not in _VALID_GOALS:
+        raise ValueError(
+            f"Unknown goal {goal!r}; expected one of {', '.join(_VALID_GOALS)}"
+        )
+    return norm
+
+
+def _normalize_mutation_id(raw: object) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    cleaned = re.sub(r"[\s-]+", "_", raw.strip().lower()).strip("_")
+    if cleaned in MUTATION_CATALOG:
+        return cleaned
+    alnum = re.sub(r"[^a-z0-9]+", "_", raw.strip().lower()).strip("_")
+    if alnum in MUTATION_CATALOG:
+        return alnum
+    return _MUTATION_NAME_TO_ID.get(alnum)
+
+
+def _normalize_mutation_set(raw: object) -> set[str]:
+    out: set[str] = set()
+    if not isinstance(raw, (list, tuple, set)):
+        return out
+    for entry in raw:
+        mid = _normalize_mutation_id(entry)
+        if mid is not None:
+            out.add(mid)
+    return out
+
+
+def _extract_unit_price(prices: Any, item_id: str | None, *, side: str = "sell") -> float | None:
+    if prices is None or not item_id:
+        return None
+    if side == "buy" and hasattr(prices, "buy_price"):
+        val, _ = prices.buy_price(item_id)
+        return float(val) if val is not None and val > 0 else None
+    if side == "sell" and hasattr(prices, "sell_price"):
+        val, _ = prices.sell_price(item_id)
+        return float(val) if val is not None and val > 0 else None
+    if isinstance(prices, dict):
+        bazaar = prices.get("bazaar")
+        if isinstance(bazaar, dict) and item_id in bazaar:
+            entry = bazaar[item_id]
+        else:
+            entry = prices.get(item_id)
+        if isinstance(entry, (int, float)) and not isinstance(entry, bool) and entry > 0:
+            return float(entry)
+        if isinstance(entry, dict):
+            qs = entry.get("quick_status") if isinstance(entry.get("quick_status"), dict) else entry
+            keys = ("buyPrice", "buy", "price") if side == "buy" else ("sellPrice", "sell", "buyPrice", "price")
+            for k in keys:
+                raw = qs.get(k)
+                if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+                    return float(raw)
+    return None
+
+
+def _extract_bz_quick_status(prices: Any, item_id: str | None) -> dict[str, Any] | None:
+    if prices is None or not item_id:
+        return None
+    bazaar = getattr(prices, "bazaar", None)
+    if bazaar is None and isinstance(prices, dict):
+        bazaar = prices.get("bazaar")
+    if isinstance(bazaar, dict):
+        entry = bazaar.get(item_id)
+        if isinstance(entry, dict):
+            qs = entry.get("quick_status")
+            if isinstance(qs, dict):
+                return qs
+    return None
+
+
+def _square_completion_score(
+    mask_with_cell: set[tuple[int, int]],
+    cell: tuple[int, int],
+    target_sizes: tuple[int, ...],
+) -> tuple[int, int]:
+    r0, c0 = cell
+    completed = 0
+    progress = 0
+    for size in sorted(set(target_sizes), reverse=True):
+        if size < 2:
+            continue
+        weight = size * size
+        for tr in range(max(0, r0 - size + 1), min(GRID_SIZE - size + 1, r0 + 1)):
+            for tc in range(max(0, c0 - size + 1), min(GRID_SIZE - size + 1, c0 + 1)):
+                cells = _footprint_cells(tr, tc, size)
+                have = sum(1 for pt in cells if pt in mask_with_cell)
+                if have == weight:
+                    completed += weight
+                elif have >= weight - 2:
+                    progress += have
+    return completed, progress
+
+
+def _pick_next_expand_cell(
+    active_mask: set[tuple[int, int]],
+    target_sizes: tuple[int, ...] = (3, 2),
+) -> tuple[int, int] | None:
+    frontier: set[tuple[int, int]] = set()
+    for r, c in active_mask:
+        for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            nr, nc = r + dr, c + dc
+            if 0 <= nr < GRID_SIZE and 0 <= nc < GRID_SIZE and (nr, nc) not in active_mask:
+                frontier.add((nr, nc))
+    if not frontier:
+        return None
+
+    centroid_r = sum(r for r, _ in active_mask) / max(1, len(active_mask))
+    centroid_c = sum(c for _, c in active_mask) / max(1, len(active_mask))
+
+    best_cell: tuple[int, int] | None = None
+    best_score: tuple[int, int, int, int, float, int, int] | None = None
+    for cell in sorted(frontier):
+        r, c = cell
+        cardinals = sum(
+            1 for dr, dc in ((-1, 0), (1, 0), (0, -1), (0, 1)) if (r + dr, c + dc) in active_mask
+        )
+        neighbors8 = sum(
+            1
+            for dr in (-1, 0, 1)
+            for dc in (-1, 0, 1)
+            if (dr or dc) and (r + dr, c + dc) in active_mask
+        )
+        completed, progress = _square_completion_score(active_mask | {cell}, cell, target_sizes)
+        dist = (r - centroid_r) ** 2 + (c - centroid_c) ** 2
+        score = (completed, cardinals, progress, neighbors8, -dist, -r, -c)
+        if best_score is None or score > best_score:
+            best_score = score
+            best_cell = cell
+    return best_cell
+
+
+def _select_expand_cells(
+    unlocked_mask: set[tuple[int, int]],
+    expand_count: int,
+    *,
+    target_sizes: tuple[int, ...] = (3, 2),
+) -> list[tuple[int, int]]:
+    if expand_count <= 0:
+        return []
+    sim_mask = set(unlocked_mask)
+    chosen: list[tuple[int, int]] = []
+    for _ in range(expand_count):
+        nxt = _pick_next_expand_cell(sim_mask, target_sizes=target_sizes)
+        if nxt is None:
+            break
+        sim_mask.add(nxt)
+        chosen.append(nxt)
+    return chosen
+
+
+def _candidate_prereq_info(
+    mid: str,
+    garden_level: int,
+    discovered: set[str],
+    *,
+    is_ironman: bool,
+) -> dict[str, Any]:
+    info = MUTATION_CATALOG[mid]
+    locked_crops: list[tuple[str, int]] = []
+    missing_parents: list[str] = []
+    parent_mut_count = 0
+    total_req_inputs = 0
+
+    for req_id, req_cnt in info.get("requirements", ()):
+        total_req_inputs += int(req_cnt)
+        if req_id in CROP_CATALOG:
+            req_lvl = int(CROP_CATALOG[req_id]["garden_level_req"])
+            if garden_level < req_lvl:
+                locked_crops.append((req_id, req_lvl))
+        elif req_id in MUTATION_CATALOG:
+            parent_mut_count += 1
+            if req_id not in discovered:
+                missing_parents.append(req_id)
+
+    if info.get("special") == "all_positive_crop_effects":
+        total_req_inputs = len(_POSITIVE_BUFF_FAMILIES)
+        # Effect spread can be satisfied by wild_rose (Lv 12) or an effect_spread mutation.
+        spread_ok = any(
+            (cid in CROP_CATALOG and garden_level >= int(CROP_CATALOG[cid]["garden_level_req"]))
+            or (cid in MUTATION_CATALOG and (not is_ironman or cid in discovered))
+            for cid in _GODSEED_BUFF_CROPS["effect_spread"]
+        )
+        if not spread_ok:
+            locked_crops.append(("wild_rose", 12))
+
+    return {
+        "locked_crops": locked_crops,
+        "missing_parents": missing_parents,
+        "parent_mut_count": parent_mut_count,
+        "total_req_inputs": total_req_inputs,
+    }
+
+
+def _resolve_godseed_crop(
+    family: str,
+    garden_level: int,
+    discovered: set[str],
+    *,
+    is_ironman: bool,
+) -> str | None:
+    for cid in _GODSEED_BUFF_CROPS[family]:
+        if cid in CROP_CATALOG:
+            if garden_level >= int(CROP_CATALOG[cid]["garden_level_req"]):
+                return cid
+        elif cid in MUTATION_CATALOG:
+            if not is_ironman or cid in discovered:
+                return cid
+    return None
+
+
+class _GreenhousePlacer:
+    """Greedy + shared-parent 10x10 Greenhouse placement engine."""
+
+    def __init__(
+        self,
+        active_mask: set[tuple[int, int]],
+        garden_level: int,
+        discovered: set[str],
+        *,
+        is_ironman: bool,
+    ) -> None:
+        self.active_mask = set(active_mask)
+        self.garden_level = garden_level
+        self.discovered = discovered
+        self.is_ironman = is_ironman
+
+        self.inputs: list[dict[str, Any]] = []
+        self.input_cells: list[set[tuple[int, int]]] = []
+        self.targets: list[dict[str, Any]] = []
+        self.occupied: dict[tuple[int, int], str] = {}
+        self.reserved_no_inputs: set[tuple[int, int]] = set()
+        self.cell_degree: dict[tuple[int, int], int] = {
+            (r, c): len(_perimeter_cells(r, c, 1) & self.active_mask)
+            for r, c in self.active_mask
+        }
+
+    def _can_place_input(self, cells: list[tuple[int, int]]) -> bool:
+        return all(
+            c in self.active_mask and c not in self.occupied and c not in self.reserved_no_inputs
+            for c in cells
+        )
+
+    def _commit_input(self, cid: str, row: int, col: int) -> None:
+        size = int(_PLANT_CATALOG[cid]["size"])
+        cells = _footprint_cells(row, col, size)
+        self.inputs.append({"crop_id": cid, "row": row, "col": col})
+        self.input_cells.append(set(cells))
+        for cell in cells:
+            self.occupied[cell] = f"input:{cid}"
+
+    def _commit_target(self, mid: str, row: int, col: int) -> None:
+        size = int(MUTATION_CATALOG[mid]["size"])
+        cells = _footprint_cells(row, col, size)
+        self.targets.append({"crop_id": mid, "row": row, "col": col})
+        for cell in cells:
+            self.occupied[cell] = f"target:{mid}"
+
+    def _all_input_cells(self) -> set[tuple[int, int]]:
+        out: set[tuple[int, int]] = set()
+        for cset in self.input_cells:
+            out.update(cset)
+        return out
+
+    def _place_lonelily(self) -> bool:
+        in_cells = self._all_input_cells()
+        best: tuple[tuple[int, int, int], tuple[int, int]] | None = None
+        for r, c in sorted(self.active_mask):
+            if (r, c) in self.occupied:
+                continue
+            perim = _perimeter_cells(r, c, 1)
+            if perim & in_cells:
+                continue
+            score = (-self.cell_degree[(r, c)], -r, -c)
+            if best is None or score > best[0]:
+                best = (score, (r, c))
+        if best is None:
+            return False
+        tr, tc = best[1]
+        self._commit_target("lonelily", tr, tc)
+        self.reserved_no_inputs.update(_perimeter_cells(tr, tc, 1) & self.active_mask)
+        return True
+
+    def _place_godseed(self) -> bool:
+        best: tuple[tuple[int, int, int, int], tuple[int, int], list[tuple[str, tuple[int, int]]]] | None = None
+        for tr in range(GRID_SIZE - 2):
+            for tc in range(GRID_SIZE - 2):
+                fp = _footprint_cells(tr, tc, 3)
+                if any(c not in self.active_mask or c in self.occupied for c in fp):
+                    continue
+                perim = _perimeter_cells(tr, tc, 3) & self.active_mask
+                present_buffs: set[str] = set()
+                for idx, inp in enumerate(self.inputs):
+                    if self.input_cells[idx] & perim:
+                        present_buffs.update(_PLANT_CATALOG[inp["crop_id"]].get("positive_buffs", ()))
+
+                missing_fams = [
+                    fam
+                    for fam, variants in _POSITIVE_BUFF_FAMILIES.items()
+                    if not (present_buffs & set(variants))
+                ]
+                chosen_crops: list[str] = []
+                possible = True
+                for fam in missing_fams:
+                    cid = _resolve_godseed_crop(
+                        fam, self.garden_level, self.discovered, is_ironman=self.is_ironman
+                    )
+                    if cid is None:
+                        possible = False
+                        break
+                    chosen_crops.append(cid)
+                if not possible:
+                    continue
+
+                avail = sorted(
+                    (c for c in perim if c not in self.occupied and c not in self.reserved_no_inputs),
+                    key=lambda pt: (-self.cell_degree[pt], pt[0], pt[1]),
+                )
+                if len(avail) < len(chosen_crops):
+                    continue
+                placements = list(zip(chosen_crops, avail[: len(chosen_crops)]))
+                reused = len(_POSITIVE_BUFF_FAMILIES) - len(chosen_crops)
+                fp_deg = sum(self.cell_degree[c] for c in fp)
+                score = (reused, -len(chosen_crops), -fp_deg, -tr * 10 - tc)
+                if best is None or score > best[0]:
+                    best = (score, (tr, tc), placements)
+
+        if best is None:
+            return False
+        _, (tr, tc), placements = best
+        for cid, (ir, ic) in placements:
+            self._commit_input(cid, ir, ic)
+        self._commit_target("godseed", tr, tc)
+        return True
+
+    def _plan_missing_inputs(
+        self,
+        missing: list[tuple[str, int]],
+        fp_set: set[tuple[int, int]],
+        perim: set[tuple[int, int]],
+    ) -> list[tuple[str, int, int]] | None:
+        multi_items: list[str] = []
+        single_items: list[str] = []
+        for req_cid, need in missing:
+            sz = int(_PLANT_CATALOG[req_cid]["size"])
+            if sz > 1:
+                multi_items.extend([req_cid] * need)
+            else:
+                single_items.extend([req_cid] * need)
+
+        planned: list[tuple[str, int, int]] = []
+        temp_occupied: set[tuple[int, int]] = set(fp_set)
+
+        for req_cid in multi_items:
+            sz = int(_PLANT_CATALOG[req_cid]["size"])
+            min_r = max(0, min(r for r, _ in perim) - sz + 1)
+            max_r = min(GRID_SIZE - sz, max(r for r, _ in perim))
+            min_c = max(0, min(c for _, c in perim) - sz + 1)
+            max_c = min(GRID_SIZE - sz, max(c for _, c in perim))
+
+            best_multi: tuple[tuple[int, int, int], list[tuple[int, int]], tuple[int, int]] | None = None
+            for r in range(min_r, max_r + 1):
+                for c in range(min_c, max_c + 1):
+                    cells = _footprint_cells(r, c, sz)
+                    cset = set(cells)
+                    perim_overlap = len(cset & perim)
+                    if perim_overlap == 0:
+                        continue
+                    if cset & temp_occupied:
+                        continue
+                    if not self._can_place_input(cells):
+                        continue
+                    score = (perim_overlap, r, c)
+                    if best_multi is None or score < best_multi[0]:
+                        best_multi = (score, cells, (r, c))
+            if best_multi is None:
+                return None
+            _, cells, (mr, mc) = best_multi
+            planned.append((req_cid, mr, mc))
+            temp_occupied.update(cells)
+
+        avail_1x1 = sorted(
+            (
+                c
+                for c in perim
+                if c not in self.occupied
+                and c not in self.reserved_no_inputs
+                and c not in temp_occupied
+            ),
+            key=lambda pt: (
+                -sum(
+                    1
+                    for nb in _perimeter_cells(pt[0], pt[1], 1)
+                    if nb in self.active_mask and nb not in self.occupied and nb not in temp_occupied
+                ),
+                -self.cell_degree[pt],
+                pt[0],
+                pt[1],
+            ),
+        )
+        if len(avail_1x1) < len(single_items):
+            return None
+        for req_cid, (ir, ic) in zip(single_items, avail_1x1):
+            planned.append((req_cid, ir, ic))
+        return planned
+
+    def place_target(self, mid: str) -> bool:
+        info = MUTATION_CATALOG[mid]
+        special = info.get("special")
+        if special == "requires_zero_adjacent":
+            return self._place_lonelily()
+        if special == "all_positive_crop_effects":
+            return self._place_godseed()
+        if special in ("explode_turtlellini_with_blastberry", "grow_the_jerryseed"):
+            return False
+
+        size = int(info["size"])
+        reqs = info.get("requirements", ())
+        for req_cid, _ in reqs:
+            if req_cid in CROP_CATALOG:
+                if self.garden_level < int(CROP_CATALOG[req_cid]["garden_level_req"]):
+                    return False
+
+        total_req = sum(int(cnt) for _, cnt in reqs)
+        best: tuple[tuple[int, int, int, int, int], tuple[int, int], list[tuple[str, int, int]]] | None = None
+
+        for tr in range(GRID_SIZE - size + 1):
+            for tc in range(GRID_SIZE - size + 1):
+                fp = _footprint_cells(tr, tc, size)
+                if any(c not in self.active_mask or c in self.occupied for c in fp):
+                    continue
+                fp_set = set(fp)
+                perim = _perimeter_cells(tr, tc, size) & self.active_mask
+
+                have: dict[str, int] = {}
+                for idx, inp in enumerate(self.inputs):
+                    if self.input_cells[idx] & perim:
+                        ic = inp["crop_id"]
+                        have[ic] = have.get(ic, 0) + 1
+
+                missing: list[tuple[str, int]] = []
+                for req_cid, req_cnt in reqs:
+                    need = int(req_cnt) - have.get(req_cid, 0)
+                    if need > 0:
+                        missing.append((req_cid, need))
+
+                planned = self._plan_missing_inputs(missing, fp_set, perim)
+                if planned is None:
+                    continue
+
+                new_cnt = len(planned)
+                reused_cnt = total_req - new_cnt
+                fp_deg = sum(self.cell_degree[c] for c in fp)
+                in_deg = sum(self.cell_degree[(ir, ic)] for _, ir, ic in planned)
+                score = (reused_cnt, -new_cnt, -fp_deg, in_deg, -tr * 10 - tc)
+                if best is None or score > best[0]:
+                    best = (score, (tr, tc), planned)
+
+        if best is None:
+            return False
+        _, (tr, tc), planned = best
+        for cid, ir, ic in planned:
+            self._commit_input(cid, ir, ic)
+        self._commit_target(mid, tr, tc)
+        return True
+
+
+def _find_min_expand_for_target(
+    mid: str,
+    unlocked_mask: set[tuple[int, int]],
+    garden_level: int,
+    *,
+    is_ironman: bool,
+    discovered: set[str],
+    max_steps: int = 40,
+) -> int | None:
+    size = int(MUTATION_CATALOG[mid]["size"])
+    sim_mask = set(unlocked_mask)
+    limit = min(max_steps, TOTAL_CELLS - len(sim_mask))
+    for step in range(1, limit + 1):
+        nxt = _pick_next_expand_cell(sim_mask, target_sizes=(size,))
+        if nxt is None:
+            break
+        sim_mask.add(nxt)
+        placer = _GreenhousePlacer(sim_mask, garden_level, discovered, is_ironman=is_ironman)
+        if placer.place_target(mid):
+            return step
+    return None
+
+
+def _score_profit_candidates(
+    candidates: list[str],
+    *,
+    prices: Any,
+    volume_map: dict[str, dict[str, Any]] | None,
+    allow_volume_network: bool,
+    refresh_volume: bool,
+    volume_cache_path: Path | str | None,
+    notes: list[str],
+) -> tuple[Any, dict[str, dict[str, Any]]]:
+    import sb_prices
+    import sb_volume
+
+    eff_prices = prices
+    if eff_prices is None and allow_volume_network:
+        try:
+            eff_prices = sb_prices.load_market_prices()
+        except Exception:
+            eff_prices = None
+
+    vol_items: list[tuple[str, bool, dict | None, int | None]] = []
+    seen_bz: set[str] = set()
+    for mid in candidates:
+        bz_id = MUTATION_CATALOG[mid].get("bz_id")
+        if bz_id and bz_id not in seen_bz:
+            seen_bz.add(bz_id)
+            vol_items.append((bz_id, True, _extract_bz_quick_status(eff_prices, bz_id), None))
+
+    resolved_vol: dict[str, dict[str, Any]] = {}
+    if vol_items:
+        cache_p = Path(volume_cache_path) if volume_cache_path is not None else None
+        resolved_vol = sb_volume.resolve_items_volume_map(
+            vol_items,
+            volume_map=volume_map,
+            allow_network=allow_volume_network,
+            refresh=refresh_volume,
+            cache_path=cache_p,
+        )
+
+    metrics: dict[str, dict[str, Any]] = {}
+    skipped_illiquid: list[str] = []
+    for mid in candidates:
+        mut = MUTATION_CATALOG[mid]
+        bz_id = mut.get("bz_id")
+        mut_price = _extract_unit_price(eff_prices, bz_id, side="sell") or 0.0
+        drops_val = 0.0
+        for d_cid, qty in (mut.get("drops") or {}).items():
+            d_bz = (CROP_CATALOG.get(d_cid) or {}).get("bz_id")
+            d_price = _extract_unit_price(eff_prices, d_bz, side="sell") or 0.0
+            drops_val += float(qty) * d_price
+
+        unit_val = mut_price + drops_val
+        weight_factor = float(mut.get("spawn_weight") or 0.0) / 30.0
+        expected_val = round(unit_val * weight_factor, 2)
+
+        vol_info = resolved_vol.get(bz_id or "") or {}
+        demand_tier = str(vol_info.get("demand_tier") or "UNKNOWN")
+        hard_to_sell = bool(vol_info.get("hard_to_sell", False))
+        vol_summary = str(vol_info.get("summary") or "N/A [NO-VOL-DATA]")
+        is_illiquid = demand_tier == "ILLIQUID" or hard_to_sell
+        if is_illiquid and expected_val > 0:
+            skipped_illiquid.append(f"{mut['name']} ({demand_tier})")
+
+        metrics[mid] = {
+            "unit_value": round(unit_val, 2),
+            "expected_value": expected_val,
+            "demand_tier": demand_tier,
+            "hard_to_sell": hard_to_sell,
+            "volume_summary": vol_summary,
+            "is_illiquid": is_illiquid,
+        }
+
+    if skipped_illiquid:
+        notes.append(
+            "Deprioritized low-liquidity/hard-to-sell Bazaar traps: "
+            + ", ".join(skipped_illiquid[:5])
+        )
+    return eff_prices, metrics
+
+
+def compute_greenhouse_layout(
+    profile: dict[str, Any],
+    *,
+    goal: str = "discover",
+    targets: list[str] | None = None,
+    expand: int = 0,
+    prices: Any = None,
+    volume_map: dict[str, dict[str, Any]] | None = None,
+    allow_volume_network: bool = False,
+    refresh_volume: bool = False,
+    volume_cache_path: Path | str | None = None,
+    mc_dir: Path | str | None = None,
+    preset_name: str | None = None,
+    audit_presets: bool = False,
+) -> dict[str, Any]:
+    """Compute a goal-driven, parent-sharing 10x10 Greenhouse layout plan."""
+    norm_goal = _normalize_goal(goal)
+    if isinstance(expand, bool) or not isinstance(expand, int) or expand < 0:
+        raise ValueError(f"expand must be a non-negative integer, got {expand!r}")
+
+    prof = profile if isinstance(profile, dict) else {}
+    garden = prof.get("garden") if isinstance(prof.get("garden"), dict) else {}
+    garden_level = int(garden.get("level") or 0)
+    mode = str(prof.get("mode") or "normal").strip().lower()
+    is_ironman = mode in _IRONMAN_MODES
+
+    slots_raw = garden.get("greenhouse_slots")
+    if slots_raw is None and isinstance(garden.get("greenhouse"), dict):
+        slots_raw = garden["greenhouse"].get("greenhouse_slots")
+    unlocked_mask = build_unlocked_mask(slots_raw, include_default=True)
+    discovered = _normalize_mutation_set(garden.get("discovered_greenhouse_crops"))
+    analyzed = _normalize_mutation_set(garden.get("analyzed_greenhouse_crops"))
+
+    warnings: list[str] = []
+    notes: list[str] = []
+
+    if garden_level < 7:
+        warnings.append(
+            f"Greenhouse unlocks at Garden Level 7 (current: Lv {garden_level}); showing starter 12-tile preview."
+        )
+
+    effective_goal = norm_goal
+    if norm_goal == "profit" and is_ironman:
+        effective_goal = "discover"
+        warnings.append(
+            f"Ironman/Stranded/Bingo mode ('{mode}') cannot sell mutations on Bazaar; switching goal from 'profit' to 'discover'."
+        )
+
+    requested_targets: list[str] = []
+    if norm_goal == "target":
+        if not targets:
+            raise ValueError("goal='target' requires at least one target mutation")
+        seen_req: set[str] = set()
+        for raw_t in targets:
+            mid = _normalize_mutation_id(raw_t)
+            if mid is None:
+                raise ValueError(f"Unknown target mutation: {raw_t!r}")
+            if mid not in seen_req:
+                seen_req.add(mid)
+                requested_targets.append(mid)
+
+    locked_count = TOTAL_CELLS - len(unlocked_mask)
+    expand_target_count = min(expand, locked_count)
+    target_sizes = (
+        tuple(int(MUTATION_CATALOG[m]["size"]) for m in requested_targets)
+        if requested_targets
+        else (3, 2)
+    )
+    expand_cells = _select_expand_cells(
+        unlocked_mask, expand_target_count, target_sizes=target_sizes
+    )
+    active_mask = set(unlocked_mask) | set(expand_cells)
+
+    eff_prices = prices if not is_ironman else None
+    ethereal_unit_price = _extract_unit_price(eff_prices, "ETHEREAL_VINE", side="buy")
+    if len(expand_cells) == 0:
+        expand_cost_coins: float | None = 0.0
+    elif ethereal_unit_price is not None:
+        expand_cost_coins = round(len(expand_cells) * ethereal_unit_price, 2)
+    else:
+        expand_cost_coins = None
+
+    if expand_cells:
+        notes.append(
+            f"Expansion preview adds {len(expand_cells)} adjacent cell(s) (baseline estimate: 1 Ethereal Vine per slot; actual slot unlock costs use Ethereal Vines / Brass depending on tier)."
+        )
+
+    prereqs: dict[str, dict[str, Any]] = {
+        mid: _candidate_prereq_info(mid, garden_level, discovered, is_ironman=is_ironman)
+        for mid in MUTATION_IDS
+    }
+
+    profit_metrics: dict[str, dict[str, Any]] = {}
+    placer = _GreenhousePlacer(active_mask, garden_level, discovered, is_ironman=is_ironman)
+
+    if effective_goal == "target":
+        placeable_targets: list[str] = []
+        for mid in requested_targets:
+            mut = MUTATION_CATALOG[mid]
+            if mid in _NON_PASSIVE_GUIDANCE:
+                notes.append(_NON_PASSIVE_GUIDANCE[mid])
+                continue
+            pre = prereqs[mid]
+            if pre["locked_crops"]:
+                reqs_txt = ", ".join(f"{c} (Garden Lv {lvl})" for c, lvl in pre["locked_crops"])
+                warnings.append(
+                    f"Cannot place '{mut['name']}': requires {reqs_txt} (current: Lv {garden_level})."
+                )
+                continue
+            if pre["missing_parents"]:
+                p_names = ", ".join(MUTATION_CATALOG[p]["name"] for p in pre["missing_parents"])
+                if is_ironman:
+                    warnings.append(
+                        f"Target '{mut['name']}' [NEEDS PARENT: {p_names}] (Ironman: discover parent mutation first)."
+                    )
+                else:
+                    notes.append(f"Target '{mut['name']}' [NEEDS PARENT: {p_names}].")
+            placeable_targets.append(mid)
+
+        placed_once: set[str] = set()
+        for mid in placeable_targets:
+            if placer.place_target(mid):
+                placed_once.add(mid)
+            else:
+                mut = MUTATION_CATALOG[mid]
+                min_exp = _find_min_expand_for_target(
+                    mid,
+                    unlocked_mask,
+                    garden_level,
+                    is_ironman=is_ironman,
+                    discovered=discovered,
+                )
+                exp_hint = (
+                    f" Recommend --expand {min_exp}."
+                    if min_exp is not None
+                    else " Unlock more Greenhouse slots with --expand."
+                )
+                warnings.append(
+                    f"Target '{mut['name']}' ({mut['size']}x{mut['size']}) does not fit in "
+                    f"{len(active_mask)}/{TOTAL_CELLS} tiles with required adjacent inputs.{exp_hint}"
+                )
+
+        # Pack additional spawn slots for placeable requested targets.
+        pack_list = [m for m in placeable_targets if m in placed_once]
+        progressed = True
+        while progressed and pack_list:
+            progressed = False
+            for mid in pack_list:
+                if placer.place_target(mid):
+                    progressed = True
+    else:
+        candidates: list[str] = []
+        for mid in MUTATION_IDS:
+            mut = MUTATION_CATALOG[mid]
+            if mut.get("special") in (
+                "explode_turtlellini_with_blastberry",
+                "grow_the_jerryseed",
+            ):
+                continue
+            pre = prereqs[mid]
+            if pre["locked_crops"]:
+                continue
+            if is_ironman and pre["missing_parents"]:
+                continue
+            if effective_goal == "discover" and mid in discovered:
+                continue
+            if effective_goal == "sb-xp" and mid in analyzed:
+                continue
+            candidates.append(mid)
+
+        if effective_goal == "profit":
+            eff_prices, profit_metrics = _score_profit_candidates(
+                candidates,
+                prices=eff_prices,
+                volume_map=volume_map,
+                allow_volume_network=allow_volume_network,
+                refresh_volume=refresh_volume,
+                volume_cache_path=volume_cache_path,
+                notes=notes,
+            )
+            ethereal_unit_price = ethereal_unit_price or _extract_unit_price(
+                eff_prices, "ETHEREAL_VINE", side="buy"
+            )
+            if expand_cells and expand_cost_coins is None and ethereal_unit_price is not None:
+                expand_cost_coins = round(len(expand_cells) * ethereal_unit_price, 2)
+
+            candidates.sort(
+                key=lambda m: (
+                    1 if profit_metrics[m]["is_illiquid"] else 0,
+                    -profit_metrics[m]["expected_value"],
+                    1 if prereqs[m]["missing_parents"] else 0,
+                    -float(MUTATION_CATALOG[m].get("spawn_weight") or 0.0),
+                    int(MUTATION_CATALOG[m]["size"]),
+                    m,
+                )
+            )
+            # Pack highest-profit liquid mutations greedily.
+            for mid in candidates:
+                while placer.place_target(mid):
+                    pass
+        else:
+            def _disc_or_xp_key(m: str) -> tuple[Any, ...]:
+                pre = prereqs[m]
+                mut = MUTATION_CATALOG[m]
+                unanalyzed_discovered_boost = (
+                    0 if (effective_goal == "sb-xp" and m in discovered and m not in analyzed) else 1
+                )
+                return (
+                    unanalyzed_discovered_boost,
+                    len(pre["missing_parents"]),
+                    pre["parent_mut_count"],
+                    _RARITY_RANK.get(str(mut["rarity"]), 9),
+                    -float(mut.get("spawn_weight") or 0.0),
+                    pre["total_req_inputs"],
+                    int(mut["size"]),
+                    m,
+                )
+
+            candidates.sort(key=_disc_or_xp_key)
+            # Phase 1: Diversity pass (place 1 spawn slot per top candidate that fits).
+            placed_distinct: list[str] = []
+            for mid in candidates:
+                if placer.place_target(mid):
+                    placed_distinct.append(mid)
+
+            # Phase 2: Fill remaining capacity with additional slots for placed targets first,
+            # then any remaining candidates.
+            fill_order = placed_distinct + [m for m in candidates if m not in placed_distinct]
+            progressed = True
+            while progressed and fill_order:
+                progressed = False
+                for mid in fill_order:
+                    if placer.place_target(mid):
+                        progressed = True
+
+    placer.inputs.sort(key=lambda x: (x["row"], x["col"]))
+    placer.targets.sort(key=lambda x: (x["row"], x["col"]))
+
+    ground_tiles: list[dict[str, Any]] = []
+    validation = validate_layout(
+        active_mask,
+        placer.inputs,
+        placer.targets,
+        garden_level=garden_level,
+    )
+
+    if placer.inputs or placer.targets:
+        skyshards_code = encode_skyshards_layout(placer.inputs, placer.targets, ground_tiles)
+        skyshards_url = skyshards_designer_url(skyshards_code)
+    else:
+        skyshards_code = ""
+        skyshards_url = ""
+
+    target_counts: dict[str, int] = {}
+    for t in placer.targets:
+        tid = t["crop_id"]
+        target_counts[tid] = target_counts.get(tid, 0) + 1
+
+    target_summary: list[dict[str, Any]] = []
+    for tid, cnt in target_counts.items():
+        mut = MUTATION_CATALOG[tid]
+        pre = prereqs[tid]
+        row: dict[str, Any] = {
+            "crop_id": tid,
+            "name": mut["name"],
+            "rarity": mut["rarity"],
+            "size": mut["size"],
+            "ground": mut["ground"],
+            "slots": cnt,
+            "discovered": tid in discovered,
+            "analyzed": tid in analyzed,
+            "needs_parents": list(pre["missing_parents"]),
+        }
+        if tid in profit_metrics:
+            row.update(profit_metrics[tid])
+        if pre["missing_parents"] and effective_goal != "target":
+            p_names = ", ".join(MUTATION_CATALOG[p]["name"] for p in pre["missing_parents"])
+            notes.append(f"{mut['name']} [NEEDS PARENT: {p_names}]")
+        target_summary.append(row)
+
+    preset_audits: list[dict[str, Any]] = []
+    if audit_presets or preset_name is not None:
+        import mc_local
+
+        raw_presets = mc_local.read_skyblocker_greenhouse_presets(mc_dir)
+        filtered_presets = raw_presets
+        if preset_name is not None:
+            if preset_name in raw_presets:
+                filtered_presets = {preset_name: raw_presets[preset_name]}
+            else:
+                ci_match = {
+                    k: v for k, v in raw_presets.items() if k.lower() == preset_name.lower()
+                }
+                if ci_match:
+                    filtered_presets = ci_match
+                else:
+                    filtered_presets = {}
+                    warnings.append(
+                        f"Preset '{preset_name}' not found in Skyblocker greenhouse_presets.json."
+                    )
+        preset_audits = audit_greenhouse_presets(
+            filtered_presets,
+            unlocked_mask,
+            discovered=discovered,
+            analyzed=analyzed,
+            garden_level=garden_level,
+        )
+
+    return {
+        "goal": norm_goal,
+        "effective_goal": effective_goal,
+        "mode": mode,
+        "garden_level": garden_level,
+        "unlocked_count": len(unlocked_mask),
+        "max_slots": TOTAL_CELLS,
+        "expand_count": len(expand_cells),
+        "unlocked_cells": sorted(unlocked_mask),
+        "expand_cells": sorted(expand_cells),
+        "expand_cost_coins": expand_cost_coins,
+        "ethereal_vine_unit_price": ethereal_unit_price,
+        "inputs": placer.inputs,
+        "targets": placer.targets,
+        "ground_tiles": ground_tiles,
+        "skyshards_code": skyshards_code,
+        "skyshards_url": skyshards_url,
+        "paste_command": "/skyblocker garden greenhouse paste",
+        "validation": validation,
+        "shopping_list": dict(sorted(validation["crop_counts"].items())),
+        "soil_checklist": dict(sorted(validation["soil_counts"].items())),
+        "target_summary": target_summary,
+        "notes": notes,
+        "warnings": warnings,
+        "preset_audits": preset_audits,
+    }
+
+
+def _fmt_coins_short(val: float | None) -> str:
+    if val is None:
+        return "N/A"
+    if val >= 1_000_000_000:
+        return f"{val / 1_000_000_000:.2f}B"
+    if val >= 1_000_000:
+        return f"{val / 1_000_000:.2f}M"
+    if val >= 1_000:
+        return f"{val / 1_000:.1f}k"
+    return f"{val:.0f}"
+
+
+def format_greenhouse_layout(res: dict[str, Any]) -> str:
+    """Render a compact, scannable 10x10 Greenhouse layout report with Skyblocker paste info."""
+    goal = res.get("goal", "discover")
+    eff_goal = res.get("effective_goal", goal)
+    goal_label = eff_goal if eff_goal == goal else f"{eff_goal} (from {goal})"
+    expand_cnt = int(res.get("expand_count") or 0)
+    expand_str = f" (+{expand_cnt} expand)" if expand_cnt > 0 else ""
+
+    lines: list[str] = [
+        f"=== Greenhouse 10x10 Layout ({goal_label} | {res.get('mode', 'normal')} | "
+        f"Garden Lv {res.get('garden_level', 0)} | Unlocked {res.get('unlocked_count', 12)}/"
+        f"{res.get('max_slots', TOTAL_CELLS)}{expand_str}) ==="
+    ]
+
+    unlocked_set = {tuple(c) for c in (res.get("unlocked_cells") or ())}
+    expand_set = {tuple(c) for c in (res.get("expand_cells") or ())}
+    grid = [["#" for _ in range(GRID_SIZE)] for _ in range(GRID_SIZE)]
+    for r, c in unlocked_set:
+        grid[r][c] = "."
+    for r, c in expand_set:
+        grid[r][c] = "+"
+
+    legend_targets: dict[str, str] = {}
+    legend_inputs: dict[str, str] = {}
+    t_chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    i_chars = "abcdefghijklmnopqrstuvwxyz"
+
+    for t in res.get("targets") or ():
+        tid = t["crop_id"]
+        if tid not in legend_targets:
+            sym = t_chars[len(legend_targets) % len(t_chars)]
+            legend_targets[tid] = sym
+        sym = legend_targets[tid]
+        sz = int(MUTATION_CATALOG[tid]["size"])
+        for dr in range(sz):
+            for dc in range(sz):
+                grid[t["row"] + dr][t["col"] + dc] = sym
+
+    for inp in res.get("inputs") or ():
+        cid = inp["crop_id"]
+        if cid not in legend_inputs:
+            sym = i_chars[len(legend_inputs) % len(i_chars)]
+            legend_inputs[cid] = sym
+        sym = legend_inputs[cid]
+        sz = int(_PLANT_CATALOG[cid]["size"])
+        for dr in range(sz):
+            for dc in range(sz):
+                grid[inp["row"] + dr][inp["col"] + dc] = sym
+
+    lines.append("")
+    lines.append("Grid (row=z 0..9, col=x 0..9):")
+    lines.append("    " + " ".join(str(c) for c in range(GRID_SIZE)))
+    for r in range(GRID_SIZE):
+        lines.append(f"  {r} " + " ".join(grid[r]))
+
+    legend_parts = [".=empty", "+=expand", "#=locked"]
+    for tid, sym in legend_targets.items():
+        legend_parts.append(f"{sym}={MUTATION_CATALOG[tid]['name']}")
+    for cid, sym in legend_inputs.items():
+        legend_parts.append(f"{sym}={_PLANT_CATALOG[cid]['name']}")
+    lines.append("Legend: " + ", ".join(legend_parts))
+
+    target_summary = res.get("target_summary") or []
+    lines.append("")
+    lines.append("Target Mutations:")
+    if not target_summary:
+        lines.append("  (none placed)")
+    else:
+        for item in target_summary:
+            extra: list[str] = [f"{item['size']}x{item['size']}", item["ground"], item["rarity"]]
+            if item.get("needs_parents"):
+                p_names = ", ".join(MUTATION_CATALOG[p]["name"] for p in item["needs_parents"])
+                extra.append(f"NEEDS PARENT: {p_names}")
+            if "demand_tier" in item:
+                extra.append(f"Vol: {item.get('volume_summary', item['demand_tier'])}")
+            lines.append(f"  - {item['slots']}x {item['name']} ({' | '.join(extra)})")
+
+    shopping = res.get("shopping_list") or {}
+    soil = res.get("soil_checklist") or {}
+    lines.append("")
+    lines.append("Shopping Checklist:")
+    if not shopping:
+        lines.append("  (none)")
+    else:
+        lines.append(
+            "  "
+            + ", ".join(
+                f"{cnt}x {_PLANT_CATALOG[cid]['name']}" for cid, cnt in shopping.items()
+            )
+        )
+
+    lines.append("Soil Checklist:")
+    if not soil:
+        lines.append("  (none)")
+    else:
+        lines.append("  " + ", ".join(f"{cnt}x {g}" for g, cnt in soil.items()))
+
+    if expand_cnt > 0:
+        unit_p = res.get("ethereal_vine_unit_price")
+        tot_p = res.get("expand_cost_coins")
+        coords = ", ".join(f"({r},{c})" for r, c in (res.get("expand_cells") or ()))
+        lines.append("")
+        lines.append(
+            f"Expansion Preview (+{expand_cnt} slots): {coords} | "
+            f"Ethereal Vine: {_fmt_coins_short(unit_p)}/ea | Est: {_fmt_coins_short(tot_p)} coins"
+        )
+
+    if res.get("warnings"):
+        lines.append("")
+        lines.append("Warnings:")
+        for w in res["warnings"]:
+            lines.append(f"  ! {w}")
+
+    if res.get("notes"):
+        lines.append("")
+        lines.append("Notes:")
+        for n in res["notes"]:
+            lines.append(f"  * {n}")
+
+    if res.get("preset_audits"):
+        lines.append("")
+        lines.append("Skyblocker Preset Audits:")
+        for pa in res["preset_audits"]:
+            lines.append(
+                f"  - {pa['name']}: {pa['status']} (targets={','.join(pa.get('targets') or []) or 'none'})"
+            )
+
+    lines.append("")
+    lines.append("Skyblocker 1-Click Paste:")
+    if res.get("skyshards_url"):
+        lines.append(f"  URL: {res['skyshards_url']}")
+    else:
+        lines.append("  URL: (no layout encoded)")
+    lines.append(f"  Copy URL to clipboard -> run: {res.get('paste_command', '/skyblocker garden greenhouse paste')}")
+    lines.append("  Tip: /skyblocker garden greenhouse rotate left|right")
+
+    return "\n".join(lines)
