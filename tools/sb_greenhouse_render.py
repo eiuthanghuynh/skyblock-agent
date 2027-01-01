@@ -433,7 +433,7 @@ def _build_view_model(plan: dict[str, Any], *, title: str | None = None) -> dict
     raw_shop = p.get("shopping_list") or {}
     if isinstance(raw_shop, dict):
         items_shop = list(raw_shop.items())
-        limit_shop = 6 if len(items_shop) <= 6 else 5
+        limit_shop = 7 if len(items_shop) <= 7 else 6
         for cid, cnt in items_shop[:limit_shop]:
             cid_s = str(cid)
             plant_ids.add(cid_s)
@@ -445,11 +445,11 @@ def _build_view_model(plan: dict[str, Any], *, title: str | None = None) -> dict
                     "color": _plant_accent_color(cid_s),
                 }
             )
-        if len(items_shop) > 6:
+        if len(items_shop) > 7:
             shopping_rows.append(
                 {
                     "crop_id": "",
-                    "label": f"... +{len(items_shop) - 5} more",
+                    "label": f"... +{len(items_shop) - 6} more",
                     "color": MC_GRAY,
                 }
             )
@@ -866,8 +866,8 @@ def render_greenhouse_svg(
     parts.append(_svg_pixel_text(rx, ty + 260, "PLANTING LIST", fill=MC_YELLOW, size=13))
     parts.append(_svg_pixel_text(col2_x, ty + 260, "SOIL BLOCKS", fill=MC_GOLD, size=13))
 
-    for idx, srow in enumerate(vm["shopping_rows"][:6]):
-        sy = ty + 272 + idx * 27
+    for idx, srow in enumerate(vm["shopping_rows"][:7]):
+        sy = ty + 270 + idx * 23
         c_b64 = crop_b64.get(srow["crop_id"])
         if c_b64:
             parts.append(
@@ -904,7 +904,7 @@ def render_greenhouse_svg(
         ("Locked", LOCKED_BG, SLOT_SHADOW),
         ("Unlocked", EMPTY_BG, SLOT_HIGHLIGHT),
         ("+Expand", EXPAND_BG, EXPAND_ACCENT),
-        ("Planted", "#222B3F", "#60A5FA"),
+        ("Planted", "#3D2B1A", "#A88B68"),
         ("Emerald = Mutation Slot", MUT_BG, MUT_EMERALD),
     ]
     lx = rx
@@ -1239,8 +1239,8 @@ def _render_greenhouse_png(
     pfont.draw(canvas, (rx, ty + 245), "PLANTING LIST", MC_YELLOW, scale=2, shadow=True)
     pfont.draw(canvas, (col2_x, ty + 245), "SOIL BLOCKS", MC_GOLD, scale=2, shadow=True)
 
-    for idx, srow in enumerate(vm["shopping_rows"][:6]):
-        sy = ty + 269 + idx * 27
+    for idx, srow in enumerate(vm["shopping_rows"][:7]):
+        sy = ty + 268 + idx * 23
         spr = mc_sprites.get_sized_crop_sprite(assets, srow["crop_id"], 22) if srow["crop_id"] else None
         if spr is not None:
             canvas.alpha_composite(mc_sprites.add_pixel_drop_shadow(spr, offset=1), (rx, sy))
@@ -1272,7 +1272,7 @@ def _render_greenhouse_png(
         ("Locked", LOCKED_BG, SLOT_SHADOW),
         ("Unlocked", EMPTY_BG, SLOT_HIGHLIGHT),
         ("+Expand", EXPAND_BG, EXPAND_ACCENT),
-        ("Planted", "#222B3F", "#60A5FA"),
+        ("Planted", "#3D2B1A", "#A88B68"),
         ("Emerald = Mutation Slot", MUT_BG, MUT_EMERALD),
     ]
     lx = rx

@@ -426,7 +426,8 @@ skyblock-agent/
 │   ├── sb_garden.py                  # Garden Brass, Composter (305 SB XP), Jacob's, Greenhouse (0.27.2) & 5x5 Plots
 │   ├── sb_garden_render.py           # Visual 5x5 Garden Plot Grid renderer (zero-dep SVG + optional Pillow PNG)
 │   ├── sb_greenhouse.py              # Canonical 40-mutation Greenhouse catalog, SkyShards codec, 10x10 layout planner & preset auditor
-│   ├── sb_greenhouse_render.py       # Visual 10x10 Greenhouse Layout renderer (zero-dep SVG + optional Pillow PNG)
+│   ├── sb_greenhouse_render.py       # Authentic Minecraft/Hypixel GUI 10x10 Greenhouse renderer (official sprites + zero-dep SVG fallback)
+│   ├── mc_sprites.py                 # Read-only Minecraft jar texture/font extractor & official Hypixel 3D skull renderer
 │   ├── sb_ironman.py                 # Ironman / Stranded mode detection & utility planners
 │   ├── sb_mining.py                  # Glacite (Fossils/Corpses), HOTM 10, Mining Gear & Golemforge (0.28)
 │   ├── sb_pets.py                    # Pet stats, Pet Score, Taming 51-60 & Patch 0.28 overrides
