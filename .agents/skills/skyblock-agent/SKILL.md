@@ -72,10 +72,11 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
     `python tools/sb_opt.py essence-shop [--shop <name>] [--top 15] [--buy-mode instant|order] [--gear] [--gear-filter <kw>] [--include-maxed]`
   - Cross-system SkyBlock XP optimizer (aggregates free & coin-buyable SB XP across accessories, museum, minions, attributes, pets, essence, bestiary, 8 Glacite Fossils [80 SB XP], 305 Composter SB XP, and 18 CI Trophy Fish + 12 Lotus Frog tiers):
     `python tools/sb_opt.py cheapest-sbxp [--budget COINS] [--top 20] [--buy-mode instant|order] [--include-locked]`
-  - Garden & Greenhouse ROI (Brass currency, 305 SB XP Composter, Skymart Brass ROI, Jacob's/Anita cap vs extra FF split, 40 Mutations, 10 Garden Chips / 250M Sowdust) + 5×5 Garden Plot Grid planner & renderer (zero-dep SVG / optional Pillow PNG):
+  - Garden & Greenhouse ROI (Brass currency, 305 SB XP Composter, Skymart Brass ROI, Jacob's/Anita cap vs extra FF split, 40 Mutations, 10 Garden Chips / 250M Sowdust), 5×5 Garden Plot Grid planner & renderer, & 10×10 Greenhouse Mutation Layout planner + SkyShards Designer exporter (zero-dep SVG / optional Pillow PNG):
     `python tools/sb_opt.py garden-roi [--top 15] [--buy-mode instant|order]`
     `python tools/sb_opt.py greenhouse-plan [--top 15] [--buy-mode instant|order]`
     `python tools/sb_opt.py garden-plots [--render [PATH]] [--format text|json|md]`
+    `python tools/sb_opt.py greenhouse-layout --goal <discover|sb-xp|profit|target> [--target <mutations>] [--expand N] [--preset <name> | --audit-presets] [--render [PATH]]`
   - Mining HOTM 10, Glacite Fossils/Corpses & Gear (powder goals, Drill/Armor/Equipment/Gemstone Chambers, Frozen Corpse keys, Golemforge `0.28` disclaimer):
     `python tools/sb_opt.py hotm-plan [--goal powder|gemstone|glacite] [--top 15]`
     `python tools/sb_opt.py mining-gear [--top 12] [--buy-mode instant|order]`
@@ -103,6 +104,17 @@ Use this skill when giving progression advice, auditing bottlenecks, planning up
   - Whenever advising a player on Garden plots (what to plant where, 5-plot Superfarm lanes, Greenhouse placement, Pest clearing), run `python tools/sb_opt.py garden-plots --format json` (and optionally `--render [PATH]`) first.
   - Present a **clean visual 5×5 grid** (interactive HTML/SVG diagram inline when the host supports it, OR attach/link the rendered PNG/SVG from `--render`) rather than dumping a cluttered multi-column ASCII table.
   - Remind players clearly that Hypixel does not expose pasted preset names via API; setting Desk Icon or Name once in `/desk -> Configure Plots` keeps modpack detection 100% accurate.
+- **Greenhouse 10×10 Layout & Interview Gate:**
+  - **Clarifying-Interview Gate (MANDATORY before running `greenhouse-layout`):** Whenever the player asks to optimize or plan their Greenhouse 10×10 layout **without** explicitly specifying a goal or whether they want to unlock more tiles, ask 1–2 crisp questions FIRST:
+    1. **Goal:** discover new mutations (`discover`), farm SB XP via analyze (`sb-xp`), maximize Bazaar coin profit (`profit` — Normal only, verified via `sb_volume` `1d/7d/30d`), or hunt specific mutation(s) (`target`)?
+    2. **Grid budget:** stay strictly inside current unlocked tiles (`--expand 0`) or preview unlocking extra tiles with *Ethereal Vines* (`--expand N`)?
+  - **Platform-agnostic rule:** Use interactive choice/interview tools when available (e.g., `ask_question` / `/grill-me` in Antigravity), or ask the same 1–2 concise questions in plain text on any other agent runtime (Claude Code, Cursor, Codex, etc.).
+  - Always run `python tools/sb_opt.py greenhouse-layout --goal <discover|sb-xp|profit|target> [--target ...] [--expand N] [--render <path>]` (and `--audit-presets` or `--preset <name>` when auditing saved Skyblocker presets).
+  - Every Greenhouse layout recommendation MUST include:
+    1. A crisp visual 10×10 grid (inline HTML/SVG widget if supported, or the rendered `--render` PNG/SVG) — never dump a raw wall of `(x, z)` coordinates.
+    2. Exact planting & soil-type shopping checklist (and Garden Lv / prerequisite warnings).
+    3. The **1-click SkyShards Designer link** in a standalone copyable block + exact `/skyblocker garden greenhouse paste` command (and `/skyblocker garden greenhouse rotate left|right` orientation tip).
+  - Never recommend placing crops on locked tiles (when `--expand 0`), never bypass Garden Lv 11/12 crop locks (`sunflower`/`moonflower`/`wild_rose`), and never write into `mc_instance_dir` or call external SkyShards solve servers.
 - **Content Shard Gate:** Whenever advising build, equipment, or gear preparation for any SkyBlock activity (Dungeons/F7, Slayer, Mining, Farming, Foraging, Fishing, Kuudra):
   1. Run `python tools/sb_opt.py shard-plan --content <domain>` (and follow up with specific meta shards if needed, e.g., `python tools/sb_opt.py shard-plan "<ShardA>" "<ShardB>"`) to inspect live Hunting Box (`syphoned` + `owned`), live Bazaar cost (Lv 5 / `--target-level` & Max 10), Hunting Level locks, and `%` of `purse + bank` (check `python tools/sb_inspect.py attributes [--filter <kw>] [--owned-only]` when inspecting owned shards directly).
   2. Include a concise **Attribute Shards** subsection grouped honestly into **Core / Worth Buying Now**, **Consider Later (Budget-Dependent)**, and **Skip / Locked for Now** — explicitly flagging any shards already free in the Hunting Box (`FREE IN BOX`).

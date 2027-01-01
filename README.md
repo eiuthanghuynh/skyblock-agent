@@ -62,7 +62,7 @@ Keeping track of SkyBlock progression usually means juggling half a dozen browse
 | :--- | :--- |
 | **Profile Sync** | Pulls purse & bank, skills, Slayers, Catacombs, HOTM/HOTF trees, Forge slots, gear & wardrobes, Museum, Garden (Brass, Composter & Greenhouse), Glacite (Fossils & Corpses), Foraging & Safari, Fishing (Trophy Fish & Frogs), Rift, Crimson Isle (Dojo & Matriarch), Minions, and Collections from Official Hypixel API v2. |
 | **Daily & Mod Tracking** | Watches your Minecraft chat logs (read-only) to track ET-midnight dailies (HOTM Commissions, Fetchur), 24-hour cooldowns (Experiments, Puzzler), Starlyn Contests, Rift infusions, and unclaimed Croesus Dungeon & Kuudra chests (`<72h`). |
-| **Upgrade Optimizers** | Ranks your cheapest **Accessory Power (MP)** upgrades (with a 4-layer Accessory Family Guard, offline built-in fallback, Abicase contacts, and Museum free-withdraw check), cheapest **Minion** tiers toward your next slot, **Museum** donations sitting in storage, best **Forge** coins/hr flips & **Bits Shop** ROI (with real `1d/7d/30d` sales-demand liquidity), **Garden & Greenhouse** ROI, **5×5 Garden Plot Grid** planner & visual PNG/SVG renderer, **HOTM 10 / Mining Gear**, **HOTF 8 & Whispers**, **Trophy Fishing & Lotus Frogs**, **Dungeon & Slayer RNG Meter EV**, **Bestiary** tier-ups, **Pet Score** / Taming 51-60 sacrifices, **Essence** shops & gear starring, **Hunting Attribute Shards**, and cross-system **cheapest SkyBlock XP** (with `--mode auto\|normal\|ironman` and `--format text\|json\|md`). |
+| **Upgrade Optimizers** | Ranks your cheapest **Accessory Power (MP)** upgrades (with a 4-layer Accessory Family Guard, offline built-in fallback, Abicase contacts, and Museum free-withdraw check), cheapest **Minion** tiers toward your next slot, **Museum** donations sitting in storage, best **Forge** coins/hr flips & **Bits Shop** ROI (with real `1d/7d/30d` sales-demand liquidity), **Garden & Greenhouse** ROI, **5×5 Garden Plot Grid** & **10×10 Greenhouse Mutation Layout** planners + visual PNG/SVG renderers + SkyShards Designer links, **HOTM 10 / Mining Gear**, **HOTF 8 & Whispers**, **Trophy Fishing & Lotus Frogs**, **Dungeon & Slayer RNG Meter EV**, **Bestiary** tier-ups, **Pet Score** / Taming 51-60 sacrifices, **Essence** shops & gear starring, **Hunting Attribute Shards**, and cross-system **cheapest SkyBlock XP** (with `--mode auto\|normal\|ironman` and `--format text\|json\|md`). |
 | **Rift Progress Helper** | Tracks secured Timecharms, Montezuma cats, Enigma Cloak, `/riftguide` objectives, and missing Enigma Souls with Official Wiki obtain guides and copy-ready coordinates. |
 | **Live Market & Wiki Lookup** | Queries live Bazaar & Auction House BIN prices (with active listing counts and `1d/7d/30d` completed sales demand), current Mayor perks, item recipes, pet stats, Official SkyBlock Wiki pages, and recent patch history. |
 | **Freshness Guard** | Checks cached wiki pages (3-day TTL), flags aging tips (60-day soft-guard), and verifies core game constants against the Official Wiki with one command. |
@@ -200,10 +200,13 @@ python tools/sb_opt.py cheapest-pets --budget 10M
 python tools/sb_opt.py essence-shop --top 15
 python tools/sb_opt.py cheapest-sbxp --budget 10M
 
-# Island & endgame planners (Garden, Greenhouse, 5x5 Plots, Mining/HOTM, Foraging/HOTF, Trophy Fishing, Dungeons, Slayers)
+# Island & endgame planners (Garden, Greenhouse, 5x5 Plots, 10x10 Greenhouse Layout, Mining/HOTM, Foraging/HOTF, Trophy Fishing, Dungeons, Slayers)
 python tools/sb_opt.py garden-roi --top 15
 python tools/sb_opt.py greenhouse-plan --top 15
 python tools/sb_opt.py garden-plots --render
+python tools/sb_opt.py greenhouse-layout --goal discover --render
+python tools/sb_opt.py greenhouse-layout --target "all_in_aloe" --expand 2 --render
+python tools/sb_opt.py greenhouse-layout --audit-presets
 python tools/sb_opt.py hotm-plan --goal powder
 python tools/sb_opt.py mining-gear --top 12
 python tools/sb_opt.py hotf-plan --goal whispers
@@ -284,6 +287,7 @@ Global/shared flags (accepted before or after the subcommand): `--mode auto|norm
 | `cheapest-sbxp` | `--budget COINS`, `--top 20` (`0` = all), `--buy-mode instant\|order`, `--include-locked`, `--mode`, `--format`, `--refresh` |
 | `garden-roi` | `--top 15` (`0` = all), `--buy-mode instant\|order`, `--mode`, `--format`, `--refresh` |
 | `greenhouse-plan` | `--top 15` (`0` = all), `--buy-mode instant\|order`, `--mode`, `--format`, `--refresh` |
+| `greenhouse-layout` | `--goal discover\|sb-xp\|profit\|target`, `--target <mutations>`, `--expand N`, `--preset <name>`, `--audit-presets`, `--render [PATH]`, `--mode`, `--format`, `--refresh` |
 | `garden-plots` | `--render [PATH]` (zero-dep `.svg` or optional Pillow `.png`), `--mode`, `--format`, `--refresh` |
 | `hotm-plan` | `--goal powder\|gemstone\|glacite`, `--top 15` (`0` = all), `--mode`, `--format`, `--refresh` |
 | `mining-gear` | `--top 12` (`0` = all), `--buy-mode instant\|order`, `--mode`, `--format`, `--refresh` |
@@ -421,6 +425,8 @@ skyblock-agent/
 │   ├── sb_foraging.py                # HOTF 8, Forest/Desert Whispers, Starlyn & Safari Critters
 │   ├── sb_garden.py                  # Garden Brass, Composter (305 SB XP), Jacob's, Greenhouse (0.27.2) & 5x5 Plots
 │   ├── sb_garden_render.py           # Visual 5x5 Garden Plot Grid renderer (zero-dep SVG + optional Pillow PNG)
+│   ├── sb_greenhouse.py              # Canonical 40-mutation Greenhouse catalog, SkyShards codec, 10x10 layout planner & preset auditor
+│   ├── sb_greenhouse_render.py       # Visual 10x10 Greenhouse Layout renderer (zero-dep SVG + optional Pillow PNG)
 │   ├── sb_ironman.py                 # Ironman / Stranded mode detection & utility planners
 │   ├── sb_mining.py                  # Glacite (Fossils/Corpses), HOTM 10, Mining Gear & Golemforge (0.28)
 │   ├── sb_pets.py                    # Pet stats, Pet Score, Taming 51-60 & Patch 0.28 overrides
@@ -431,7 +437,7 @@ skyblock-agent/
 │   ├── mc_local.py                   # Read-only log parser, modpack repo & mod config reader
 │   ├── nbt_parser.py                 # Pure-Python Minecraft NBT inventory decoder
 │   ├── tips_catalog.json             # Curated SkyBlock tips catalog
-│   └── test_*.py                     # Unit test suite (23 test modules)
+│   └── test_*.py                     # Unit test suite (25 test modules)
 ├── LICENSE                           # MIT License
 └── .gitignore                        # Ignores .env, data/, caches, and logs
 ```
