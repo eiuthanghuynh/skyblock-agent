@@ -5849,7 +5849,12 @@ def main(argv: list[str] | None = None) -> int:
                 else Path(render_arg)
             )
             try:
-                saved_path = sb_greenhouse_render.render_greenhouse_image(res, out_path)
+                saved_path = sb_greenhouse_render.render_greenhouse_image(
+                    res,
+                    out_path,
+                    mc_dir=instance_dir,
+                    allow_sprite_network=True,
+                )
             except (ValueError, OSError) as exc:
                 print(str(exc), file=sys.stderr)
                 return 2

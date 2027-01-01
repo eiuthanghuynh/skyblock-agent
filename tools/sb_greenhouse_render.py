@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Visual 10x10 Greenhouse Layout renderer (zero-dep stdlib SVG + optional Pillow PNG)."""
+"""Authentic Hypixel / Minecraft Pixel-Art 10x10 Greenhouse Renderer (zero-dep stdlib SVG + optional Pillow PNG)."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ TOOLS_DIR = Path(__file__).resolve().parent
 if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
+import mc_sprites  # noqa: E402
 import sb_greenhouse  # noqa: E402
 
 CANVAS_WIDTH = 1280
@@ -21,34 +22,60 @@ CANVAS_HEIGHT = 720
 
 _XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
-# Dark slate theme matching sb_garden_render.py aesthetic
-BG_COLOR = "#0f141e"
-PANEL_BG = "#151c2a"
-PANEL_BORDER = "#273248"
-CARD_BG = "#1a2234"
-CARD_BORDER = "#2a3752"
+# Authentic Minecraft Dark-UI & Hypixel Item Tooltip Palette (pixel-art, zero rounded corners)
+BACKDROP_BG = "#0E0F17"
+BACKDROP_FRAME = "#181B29"
 
-TEXT_PRIMARY = "#f8fafc"
-TEXT_SECONDARY = "#cbd5e1"
-TEXT_MUTED = "#64748b"
+MC_WIN_OUTER = "#07080D"
+MC_WIN_LIGHT = "#3D425E"
+MC_WIN_DARK = "#141622"
+MC_WIN_BODY = "#232638"
 
-LOCKED_BG = "#161b26"
-LOCKED_BORDER = "#242c3d"
-LOCKED_DOT = "#2d374d"
+SLOT_SHADOW = "#11131C"
+SLOT_HIGHLIGHT = "#363A52"
 
-EMPTY_BG = "#2a231c"
-EMPTY_BORDER = "#4a3f34"
+LOCKED_BG = "#171924"
+LOCKED_DOT = "#272B3E"
 
-EXPAND_BG = "#132a3a"
-EXPAND_BORDER = "#38bdf8"
+EMPTY_BG = "#3C2D20"
+EMPTY_DETAIL = "#2C2016"
 
-TARGET_BG = "#133425"
-TARGET_BORDER = "#22c55e"
-TARGET_BADGE_BG = "#165338"
-TARGET_BADGE_FG = "#86efac"
+EXPAND_BG = "#122C3B"
+EXPAND_ACCENT = "#55FFFF"
 
-PASTE_BG = "#112233"
-PASTE_BORDER = "#38bdf8"
+MUT_OUTER = "#144B22"
+MUT_EMERALD = "#55FF55"
+MUT_BG = "#122D20"
+
+# Hypixel SkyBlock Tooltip
+TOOLTIP_OUTER = "#09000E"
+TOOLTIP_FILL = "#100010"
+TOOLTIP_BORDER_TOP = "#5000FF"
+TOOLTIP_BORDER_BOT = "#28007F"
+TOOLTIP_DIVIDER = "#2A184A"
+
+CHAT_BOX_BG = "#08080D"
+CHAT_BOX_BORDER = "#3B3B4F"
+
+# Minecraft § color codes tuned for >= 4.5:1 readability on dark surfaces
+MC_WHITE = "#FFFFFF"
+MC_GRAY = "#AAAAAA"
+MC_DARK_GRAY = "#8E95B2"
+MC_GOLD = "#FFAA00"
+MC_YELLOW = "#FFFF55"
+MC_GREEN = "#55FF55"
+MC_AQUA = "#55FFFF"
+MC_RED = "#FF5555"
+
+_RARITY_COLORS: dict[str, str] = {
+    "common": "#FFFFFF",
+    "uncommon": "#55FF55",
+    "rare": "#7080FF",
+    "epic": "#C655FF",
+    "legendary": "#FFAA00",
+    "mythic": "#FF55FF",
+    "special": "#FF5555",
+}
 
 _PLANT_CATALOG: dict[str, dict[str, Any]] = {
     **sb_greenhouse.CROP_CATALOG,
@@ -56,41 +83,32 @@ _PLANT_CATALOG: dict[str, dict[str, Any]] = {
 }
 
 _SOIL_META: dict[str, tuple[str, str, str, str]] = {
-    "farmland": ("F", "#4d3820", "#f3c78a", "Farmland"),
-    "sand": ("S", "#594a22", "#fde68a", "Sand"),
-    "soul_sand": ("SS", "#42273c", "#e9d5ff", "Soul Sand"),
-    "mycelium": ("M", "#3b2f59", "#ddd6fe", "Mycelium"),
-    "netherrack": ("N", "#5c1f24", "#fecaca", "Netherrack"),
-    "end_stone": ("E", "#4b5227", "#fef08a", "End Stone"),
+    "farmland": ("F", "#3A2818", "#FFD8A8", "Farmland"),
+    "sand": ("S", "#4B3F1D", "#FFF099", "Sand"),
+    "soul_sand": ("SS", "#362030", "#E9D5FF", "Soul Sand"),
+    "mycelium": ("M", "#32274B", "#DDD6FE", "Mycelium"),
+    "netherrack": ("N", "#4A181C", "#FFB8B8", "Netherrack"),
+    "end_stone": ("E", "#424822", "#F6F7A8", "End Stone"),
 }
 
 _CROP_COLORS: dict[str, str] = {
-    "wheat": "#e6b84c",
-    "potato": "#c9a46b",
-    "carrot": "#e67e22",
-    "pumpkin": "#d96b27",
-    "melon": "#6ab04c",
-    "cocoa_beans": "#9e6b47",
-    "sugar_cane": "#38d9a9",
-    "cactus": "#27ae60",
-    "nether_wart": "#d64545",
-    "red_mushroom": "#e17055",
-    "brown_mushroom": "#b07d56",
-    "moonflower": "#74b9ff",
-    "sunflower": "#f1c40f",
-    "wild_rose": "#fd79a8",
-    "fire": "#f97316",
-    "dead_plant": "#94a3b8",
-    "fermento": "#a855f7",
-}
-
-_RARITY_INPUT_COLORS: dict[str, str] = {
-    "common": "#60a5fa",
-    "uncommon": "#34d399",
-    "rare": "#818cf8",
-    "epic": "#c084fc",
-    "legendary": "#fbbf24",
-    "special": "#f472b6",
+    "wheat": "#E6B84C",
+    "potato": "#C9A46B",
+    "carrot": "#E67E22",
+    "pumpkin": "#D96B27",
+    "melon": "#6AB04C",
+    "cocoa_beans": "#9E6B47",
+    "sugar_cane": "#38D9A9",
+    "cactus": "#27AE60",
+    "nether_wart": "#D64545",
+    "red_mushroom": "#E17055",
+    "brown_mushroom": "#B07D56",
+    "moonflower": "#74B9FF",
+    "sunflower": "#F1C40F",
+    "wild_rose": "#FD79A8",
+    "fire": "#F97316",
+    "dead_plant": "#94A3B8",
+    "fermento": "#C655FF",
 }
 
 _SHORT_LABELS: dict[str, str] = {
@@ -154,29 +172,29 @@ _SHORT_LABELS: dict[str, str] = {
 }
 
 _GOAL_BADGE_STYLES: dict[str, tuple[str, str, str]] = {
-    "discover": ("DISCOVER", "#1e3a5f", "#7dd3fc"),
-    "sb-xp": ("SB-XP", "#312e81", "#c4b5fd"),
-    "profit": ("PROFIT", "#14532d", "#86efac"),
-    "target": ("TARGET", "#4c1d95", "#e9d5ff"),
+    "discover": ("DISCOVER", "#13361B", "#55FF55"),
+    "sb-xp": ("SB-XP", "#112B3C", "#55FFFF"),
+    "profit": ("PROFIT", "#3B2808", "#FFAA00"),
+    "target": ("TARGET", "#2E1242", "#FF55FF"),
 }
 
-# Shared 1280x720 geometry
-_MARGIN_X = 24
-_HEADER_Y = 16
-_HEADER_H = 56
-_PANEL_Y = 84
-_PANEL_H = 616
-_LEFT_PANEL_X = _MARGIN_X
-_LEFT_PANEL_W = 620
-_RIGHT_PANEL_X = _LEFT_PANEL_X + _LEFT_PANEL_W + 16
-_RIGHT_PANEL_W = CANVAS_WIDTH - _MARGIN_X - _RIGHT_PANEL_X
+# Shared 1280x720 pixel-art geometry
+_LEFT_WIN_X = 24
+_LEFT_WIN_Y = 20
+_LEFT_WIN_W = 636
+_LEFT_WIN_H = 680
 
-_CELL_SIZE = 52
-_CELL_GAP = 4
-_CELL_STEP = _CELL_SIZE + _CELL_GAP
-_GRID_X0 = _LEFT_PANEL_X + 42
-_GRID_Y0 = _PANEL_Y + 54
-_GRID_SPAN = 10 * _CELL_SIZE + 9 * _CELL_GAP  # 556px
+_RIGHT_WIN_X = 680
+_RIGHT_WIN_Y = 20
+_RIGHT_WIN_W = 576
+_RIGHT_WIN_H = 680
+
+_CELL_SIZE = 54
+_CELL_GAP = 2
+_CELL_STEP = _CELL_SIZE + _CELL_GAP  # 56px
+_GRID_X0 = _LEFT_WIN_X + 54  # 78px
+_GRID_Y0 = _LEFT_WIN_Y + 94  # 114px
+_GRID_SPAN = 10 * _CELL_SIZE + 9 * _CELL_GAP  # 558px
 
 
 def _clean_text(val: Any) -> str:
@@ -225,7 +243,7 @@ def _fmt_coins_short(val: Any) -> str:
 def _hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
     cleaned = hex_color.strip().lstrip("#")
     if len(cleaned) != 6:
-        return (15, 20, 30)
+        return (14, 15, 23)
     return (int(cleaned[0:2], 16), int(cleaned[2:4], 16), int(cleaned[4:6], 16))
 
 
@@ -253,7 +271,7 @@ def _plant_accent_color(plant_id: str) -> str:
         return _CROP_COLORS[plant_id]
     meta = _PLANT_CATALOG.get(plant_id) or {}
     rarity = str(meta.get("rarity") or "common").lower()
-    return _RARITY_INPUT_COLORS.get(rarity, "#60a5fa")
+    return _RARITY_COLORS.get(rarity, "#7080FF")
 
 
 def _cell_rect(row: int, col: int, size: int = 1) -> tuple[int, int, int, int]:
@@ -278,24 +296,25 @@ def _normalize_cell_set(raw: Any) -> set[tuple[int, int]]:
 
 def _build_view_model(plan: dict[str, Any], *, title: str | None = None) -> dict[str, Any]:
     p = plan if isinstance(plan, dict) else {}
-    header_title = _clean_text(title) if title is not None else "Greenhouse 10×10 Layout"
-    header_title = _truncate(header_title or "Greenhouse 10×10 Layout", 26)
+    header_title = _clean_text(title) if title is not None else "Greenhouse 10x10 Layout"
+    header_title = _truncate(header_title or "Greenhouse 10x10 Layout", 26)
 
     eff_goal = str(p.get("effective_goal") or p.get("goal") or "discover").strip().lower()
     raw_goal = str(p.get("goal") or eff_goal).strip().lower()
+    mode_str = str(p.get("mode") or "normal").strip().lower()
     badge_label, badge_bg, badge_fg = _GOAL_BADGE_STYLES.get(
-        eff_goal, (eff_goal.upper() or "DISCOVER", "#1e3a5f", "#7dd3fc")
+        eff_goal, (eff_goal.upper() or "DISCOVER", "#13361B", "#55FF55")
     )
-    if eff_goal != raw_goal and str(p.get("mode") or "").lower() in ("ironman", "stranded", "island", "bingo"):
+    if eff_goal != raw_goal and mode_str in ("ironman", "stranded", "island", "bingo"):
         badge_label = f"{badge_label} (IRONMAN)"
 
     garden_lv = max(0, _safe_int(p.get("garden_level"), 0))
     unlocked_cnt = max(0, _safe_int(p.get("unlocked_count"), 12))
     max_slots = max(1, _safe_int(p.get("max_slots"), sb_greenhouse.TOTAL_CELLS))
     expand_cnt = max(0, _safe_int(p.get("expand_count"), 0))
-    unlocked_str = f"Unlocked: {unlocked_cnt}/{max_slots}"
+    unlocked_str = f"{unlocked_cnt}/{max_slots}"
     if expand_cnt > 0:
-        unlocked_str += f"  (+{expand_cnt} Expand)"
+        unlocked_str += f" (+{expand_cnt} Exp)"
 
     unlocked_set = _normalize_cell_set(p.get("unlocked_cells"))
     if not unlocked_set and "unlocked_cells" not in p:
@@ -311,6 +330,7 @@ def _build_view_model(plan: dict[str, Any], *, title: str | None = None) -> dict
             if 0 <= r < 10 and 0 <= c < 10 and g in _SOIL_META:
                 ground_override[(r, c)] = g
 
+    plant_ids: set[str] = set()
     inputs_cards: list[dict[str, Any]] = []
     for inp in p.get("inputs") or ():
         if not isinstance(inp, dict):
@@ -320,6 +340,7 @@ def _build_view_model(plan: dict[str, Any], *, title: str | None = None) -> dict
         c = _safe_int(inp.get("col"), -1)
         if not (0 <= r < 10 and 0 <= c < 10):
             continue
+        plant_ids.add(cid)
         meta = _PLANT_CATALOG.get(cid) or {}
         sz = max(1, min(3, _safe_int(meta.get("size"), 1)))
         soil = ground_override.get((r, c)) or str(meta.get("ground") or "farmland")
@@ -334,8 +355,9 @@ def _build_view_model(plan: dict[str, Any], *, title: str | None = None) -> dict
                 "size": sz,
                 "rect": _cell_rect(r, c, sz),
                 "label": _short_plant_label(cid, sz),
-                "bg": _blend_hex(accent, "#161d2b", 0.24),
-                "border": accent,
+                "soil": soil,
+                "bg": _blend_hex(accent, "#161925", 0.22),
+                "accent": accent,
                 "soil_code": soil_code,
                 "soil_bg": soil_bg,
                 "soil_fg": soil_fg,
@@ -352,6 +374,7 @@ def _build_view_model(plan: dict[str, Any], *, title: str | None = None) -> dict
         c = _safe_int(tgt.get("col"), -1)
         if not (0 <= r < 10 and 0 <= c < 10):
             continue
+        plant_ids.add(tid)
         meta = _PLANT_CATALOG.get(tid) or {}
         sz = max(1, min(3, _safe_int(meta.get("size"), 1)))
         soil = ground_override.get((r, c)) or str(meta.get("ground") or "farmland")
@@ -365,6 +388,7 @@ def _build_view_model(plan: dict[str, Any], *, title: str | None = None) -> dict
                 "size": sz,
                 "rect": _cell_rect(r, c, sz),
                 "label": _short_plant_label(tid, sz),
+                "soil": soil,
                 "soil_code": soil_code,
                 "soil_bg": soil_bg,
                 "soil_fg": soil_fg,
@@ -372,85 +396,122 @@ def _build_view_model(plan: dict[str, Any], *, title: str | None = None) -> dict
             }
         )
 
-    target_lines: list[str] = []
+    target_rows: list[dict[str, Any]] = []
     raw_targets = p.get("target_summary") or []
     for row in raw_targets[:4]:
         if not isinstance(row, dict):
             continue
-        name = _clean_text(row.get("name") or row.get("crop_id") or "?")
+        tid = str(row.get("crop_id") or "")
+        if tid:
+            plant_ids.add(tid)
+        name = _clean_text(row.get("name") or tid or "?")
         slots = max(1, _safe_int(row.get("slots"), 1))
         sz = max(1, _safe_int(row.get("size"), 1))
-        rarity = _clean_text(row.get("rarity") or "").capitalize()
-        parts = [f"{slots}× {name}", f"{sz}×{sz}"]
-        if rarity:
-            parts.append(rarity)
+        rarity_key = str(row.get("rarity") or "common").strip().lower()
+        rarity_color = _RARITY_COLORS.get(rarity_key, MC_WHITE)
+        meta_parts = [f"{sz}x{sz}", rarity_key.capitalize()]
         if eff_goal == "profit" and row.get("demand_tier"):
-            parts.append(f"Demand: {_clean_text(row['demand_tier'])}")
+            meta_parts.append(f"Demand: {_clean_text(row['demand_tier'])}")
         needs = row.get("needs_parents") or []
         if needs:
             p_names = ", ".join(
                 (_PLANT_CATALOG.get(str(nid)) or {}).get("name", str(nid))
-                for nid in needs[:2]
+                for nid in needs[:1]
             )
-            parts.append(f"Parent: {p_names}")
-        target_lines.append(_truncate(" · ".join(parts), 72))
-    if len(raw_targets) > 4:
-        target_lines.append(f"... +{len(raw_targets) - 4} more target mutation(s)")
-    if not target_lines:
-        target_lines.append("(none placed — review warnings/expansion below)")
+            meta_parts.append(f"Parent: {p_names}")
+        target_rows.append(
+            {
+                "crop_id": tid,
+                "title": _truncate(f"{slots}x {name}", 24),
+                "meta": _truncate(" | ".join(meta_parts), 34),
+                "color": rarity_color,
+            }
+        )
+    more_targets = max(0, len(raw_targets) - 4)
 
-    shopping_lines: list[str] = []
+    shopping_rows: list[dict[str, Any]] = []
     raw_shop = p.get("shopping_list") or {}
     if isinstance(raw_shop, dict):
         items_shop = list(raw_shop.items())
         limit_shop = 6 if len(items_shop) <= 6 else 5
         for cid, cnt in items_shop[:limit_shop]:
-            cname = str((_PLANT_CATALOG.get(str(cid)) or {}).get("name") or cid)
-            shopping_lines.append(_truncate(f"{_safe_int(cnt, 0)}× {cname}", 32))
+            cid_s = str(cid)
+            plant_ids.add(cid_s)
+            cname = str((_PLANT_CATALOG.get(cid_s) or {}).get("name") or cid_s)
+            shopping_rows.append(
+                {
+                    "crop_id": cid_s,
+                    "label": _truncate(f"{_safe_int(cnt, 0)}x {cname}", 21),
+                    "color": _plant_accent_color(cid_s),
+                }
+            )
         if len(items_shop) > 6:
-            shopping_lines.append(f"... +{len(items_shop) - 5} more crop(s)")
-    if not shopping_lines:
-        shopping_lines.append("(no input crops required)")
+            shopping_rows.append(
+                {
+                    "crop_id": "",
+                    "label": f"... +{len(items_shop) - 5} more",
+                    "color": MC_GRAY,
+                }
+            )
+    if not shopping_rows:
+        shopping_rows.append({"crop_id": "", "label": "(none required)", "color": MC_GRAY})
 
-    soil_lines: list[str] = []
+    soil_rows: list[dict[str, Any]] = []
     raw_soil = p.get("soil_checklist") or {}
     if isinstance(raw_soil, dict):
         items_soil = list(raw_soil.items())
         limit_soil = 6 if len(items_soil) <= 6 else 5
         for g_key, cnt in items_soil[:limit_soil]:
-            s_code, _, _, s_name = _SOIL_META.get(str(g_key), ("?", "#334155", "#f8fafc", str(g_key)))
-            soil_lines.append(_truncate(f"{_safe_int(cnt, 0)}× {s_name} ({s_code})", 32))
+            gk = str(g_key)
+            s_code, s_bg, s_fg, s_name = _SOIL_META.get(gk, ("?", "#334155", "#FFFFFF", gk))
+            soil_rows.append(
+                {
+                    "soil": gk,
+                    "label": _truncate(f"{_safe_int(cnt, 0)}x {s_name} ({s_code})", 21),
+                    "bg": s_bg,
+                    "fg": s_fg,
+                }
+            )
         if len(items_soil) > 6:
-            soil_lines.append(f"... +{len(items_soil) - 5} more soil(s)")
-    if not soil_lines:
-        soil_lines.append("(none)")
+            soil_rows.append(
+                {
+                    "soil": "",
+                    "label": f"... +{len(items_soil) - 5} more",
+                    "bg": "#2B2D42",
+                    "fg": MC_GRAY,
+                }
+            )
+    if not soil_rows:
+        soil_rows.append({"soil": "", "label": "(none)", "bg": "#2B2D42", "fg": MC_GRAY})
 
-    alert_lines: list[tuple[str, str]] = []
+    status_lines: list[tuple[str, str]] = []
     if expand_cnt > 0:
         unit_str = _fmt_coins_short(p.get("ethereal_vine_unit_price"))
         tot_str = _fmt_coins_short(p.get("expand_cost_coins"))
-        alert_lines.append((
-            f"+{expand_cnt} Expand tile(s) · Ethereal Vine: {unit_str}/ea · Est: {tot_str} coins",
-            "#7dd3fc",
+        status_lines.append((
+            f"+{expand_cnt} Expand | Ethereal Vine: {unit_str}/ea | Est: {tot_str}",
+            MC_YELLOW,
         ))
     for w in p.get("warnings") or ():
-        if len(alert_lines) >= 3:
+        if len(status_lines) >= 2:
             break
-        alert_lines.append((f"! {_truncate(w, 72)}", "#fca5a5"))
+        status_lines.append((f"! {_truncate(w, 58)}", MC_RED))
     for n in p.get("notes") or ():
-        if len(alert_lines) >= 3:
+        if len(status_lines) >= 2:
             break
-        alert_lines.append((f"• {_truncate(n, 72)}", TEXT_SECONDARY))
-    if not alert_lines:
-        alert_lines.append(("• All prerequisites satisfied — ready to paste into Skyblocker.", "#86efac"))
+        status_lines.append((f"- {_truncate(n, 58)}", MC_GRAY))
+    if not status_lines:
+        status_lines.append(("Ready to paste into Skyblocker", MC_GREEN))
 
     skyshards_url = _clean_text(p.get("skyshards_url") or "")
     paste_cmd = _clean_text(p.get("paste_command") or "/skyblocker garden greenhouse paste")
-    url_hint = (
-        f"1. Copy URL: {_truncate(skyshards_url, 56)}"
+    url_display = (
+        _truncate(skyshards_url.removeprefix("https://"), 48)
         if skyshards_url
-        else "1. Copy the SkyShards URL printed in chat/CLI"
+        else "See chat/CLI output for SkyShards URL"
     )
+    goal_disp = eff_goal.upper()
+    mode_disp = mode_str.capitalize() if mode_str else "Normal"
 
     return {
         "title": header_title,
@@ -459,66 +520,146 @@ def _build_view_model(plan: dict[str, Any], *, title: str | None = None) -> dict
         "badge_fg": badge_fg,
         "garden_lv": garden_lv,
         "unlocked_str": unlocked_str,
+        "tooltip_subtitle": _truncate(f"Goal: {goal_disp} | {mode_disp} | Garden Lv {garden_lv}", 46),
         "unlocked_set": unlocked_set,
         "expand_set": expand_set,
         "inputs": inputs_cards,
         "targets": target_cards,
-        "target_lines": target_lines,
-        "shopping_lines": shopping_lines,
-        "soil_lines": soil_lines,
-        "alert_lines": alert_lines[:3],
-        "paste_lines": [
-            url_hint,
-            f"2. Run {paste_cmd}",
-            "3. If rotated: /skyblocker garden greenhouse rotate left|right",
-        ],
+        "target_rows": target_rows,
+        "more_targets": more_targets,
+        "shopping_rows": shopping_rows,
+        "soil_rows": soil_rows,
+        "status_lines": status_lines[:2],
+        "paste_cmd": paste_cmd,
+        "url_display": url_display,
+        "rotate_cmd": "/skyblocker garden greenhouse rotate left|right",
+        "plant_ids": plant_ids,
     }
 
 
-def render_greenhouse_svg(plan: dict[str, Any], *, title: str | None = None) -> str:
-    """Render 10x10 Greenhouse layout plan as a crisp 1280x720 zero-dependency SVG."""
-    vm = _build_view_model(plan, title=title)
-    font_sans = "Inter, Segoe UI, Arial, sans-serif"
-    font_mono = "Consolas, Menlo, Monaco, monospace"
+def _svg_pixel_text(
+    x: float,
+    y: float,
+    text: str,
+    *,
+    fill: str,
+    size: int = 12,
+    anchor: str = "start",
+    weight: str = "700",
+    font_family: str = "Consolas, Menlo, Monaco, monospace",
+) -> str:
+    esc = _svg_text(text)
+    shadow = (
+        f'<text x="{x + 1.5:.1f}" y="{y + 1.5:.1f}" text-anchor="{anchor}" '
+        f'fill="#07050A" font-family="{font_family}" font-size="{size}" font-weight="{weight}">{esc}</text>'
+    )
+    fg = (
+        f'<text x="{x:.1f}" y="{y:.1f}" text-anchor="{anchor}" '
+        f'fill="{fill}" font-family="{font_family}" font-size="{size}" font-weight="{weight}">{esc}</text>'
+    )
+    return shadow + "\n" + fg
 
+
+def _svg_recessed_slot(x: int, y: int, w: int, h: int, fill: str) -> list[str]:
+    return [
+        f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{fill}"/>',
+        # Top & left dark bevel
+        f'<rect x="{x}" y="{y}" width="{w}" height="2" fill="{SLOT_SHADOW}"/>',
+        f'<rect x="{x}" y="{y}" width="2" height="{h}" fill="{SLOT_SHADOW}"/>',
+        # Bottom & right light bevel
+        f'<rect x="{x}" y="{y + h - 2}" width="{w}" height="2" fill="{SLOT_HIGHLIGHT}"/>',
+        f'<rect x="{x + w - 2}" y="{y}" width="2" height="{h}" fill="{SLOT_HIGHLIGHT}"/>',
+    ]
+
+
+def render_greenhouse_svg(
+    plan: dict[str, Any],
+    *,
+    title: str | None = None,
+    mc_dir: Path | str | None = None,
+    allow_sprite_network: bool = False,
+) -> str:
+    """Render 10x10 Greenhouse layout plan as an authentic Hypixel/Minecraft pixel-art SVG."""
+    vm = _build_view_model(plan, title=title)
+    assets = mc_sprites.load_greenhouse_assets(
+        vm["plant_ids"], mc_dir=mc_dir, allow_network=allow_sprite_network
+    )
+    soil_b64: dict[str, str] = assets["soil_b64"]
+    soil_block_b64: dict[str, str] = assets["soil_block_b64"]
+    crop_b64: dict[str, str] = assets["crop_b64"]
+    gh_icon_b64: str | None = assets["greenhouse_icon_b64"]
+
+    font_px = "Consolas, Menlo, Monaco, monospace"
     parts: list[str] = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{CANVAS_WIDTH}" height="{CANVAS_HEIGHT}" '
-        f'viewBox="0 0 {CANVAS_WIDTH} {CANVAS_HEIGHT}">',
-        f'<rect width="{CANVAS_WIDTH}" height="{CANVAS_HEIGHT}" fill="{BG_COLOR}"/>',
-        # Header banner
-        f'<rect x="{_MARGIN_X}" y="{_HEADER_Y}" width="{CANVAS_WIDTH - _MARGIN_X * 2}" height="{_HEADER_H}" '
-        f'rx="10" fill="{PANEL_BG}" stroke="{PANEL_BORDER}" stroke-width="1.5"/>',
-        f'<text x="{_MARGIN_X + 20}" y="{_HEADER_Y + 35}" fill="{TEXT_PRIMARY}" '
-        f'font-family="{font_sans}" font-size="21" font-weight="700">{_svg_text(vm["title"])}</text>',
+        f'viewBox="0 0 {CANVAS_WIDTH} {CANVAS_HEIGHT}" shape-rendering="crispEdges">',
+        "<defs>",
+        '<linearGradient id="hypixelBorder" x1="0" y1="0" x2="0" y2="1">',
+        f'<stop offset="0%" stop-color="{TOOLTIP_BORDER_TOP}"/>',
+        f'<stop offset="100%" stop-color="{TOOLTIP_BORDER_BOT}"/>',
+        "</linearGradient>",
+        "</defs>",
+        # Pixel backdrop
+        f'<rect width="{CANVAS_WIDTH}" height="{CANVAS_HEIGHT}" fill="{BACKDROP_BG}"/>',
+        f'<rect x="6" y="6" width="{CANVAS_WIDTH - 12}" height="{CANVAS_HEIGHT - 12}" fill="none" stroke="{BACKDROP_FRAME}" stroke-width="2"/>',
+        # Left Window: Minecraft Dark-UI Inventory Frame (0px radius, stepped bevel)
+        f'<rect x="{_LEFT_WIN_X}" y="{_LEFT_WIN_Y}" width="{_LEFT_WIN_W}" height="{_LEFT_WIN_H}" fill="{MC_WIN_BODY}"/>',
+        f'<rect x="{_LEFT_WIN_X}" y="{_LEFT_WIN_Y}" width="{_LEFT_WIN_W}" height="3" fill="{MC_WIN_LIGHT}"/>',
+        f'<rect x="{_LEFT_WIN_X}" y="{_LEFT_WIN_Y}" width="3" height="{_LEFT_WIN_H}" fill="{MC_WIN_LIGHT}"/>',
+        f'<rect x="{_LEFT_WIN_X}" y="{_LEFT_WIN_Y + _LEFT_WIN_H - 3}" width="{_LEFT_WIN_W}" height="3" fill="{MC_WIN_DARK}"/>',
+        f'<rect x="{_LEFT_WIN_X + _LEFT_WIN_W - 3}" y="{_LEFT_WIN_Y}" width="3" height="{_LEFT_WIN_H}" fill="{MC_WIN_DARK}"/>',
+        f'<rect x="{_LEFT_WIN_X - 2}" y="{_LEFT_WIN_Y - 2}" width="{_LEFT_WIN_W + 4}" height="{_LEFT_WIN_H + 4}" fill="none" stroke="{MC_WIN_OUTER}" stroke-width="2"/>',
     ]
 
-    badge_w = max(92, len(vm["badge_label"]) * 9 + 26)
-    badge_x = max(_MARGIN_X + 332, _MARGIN_X + 20 + len(vm["title"]) * 12 + 16)
+    # Header icon + title + right-aligned Goal pixel badge
+    if gh_icon_b64:
+        parts.append(
+            f'<image x="{_LEFT_WIN_X + 16}" y="{_LEFT_WIN_Y + 13}" width="28" height="28" '
+            f'href="data:image/png;base64,{gh_icon_b64}" image-rendering="pixelated"/>'
+        )
+    else:
+        # Pixel-art mini greenhouse block fallback
+        ix, iy = _LEFT_WIN_X + 16, _LEFT_WIN_Y + 14
+        parts.extend(
+            [
+                f'<rect x="{ix}" y="{iy}" width="26" height="26" fill="#173822" stroke="#55FF55" stroke-width="2"/>',
+                f'<rect x="{ix + 6}" y="{iy + 6}" width="14" height="14" fill="#55FF55"/>',
+            ]
+        )
+
+    parts.append(_svg_pixel_text(_LEFT_WIN_X + 52, _LEFT_WIN_Y + 34, vm["title"], fill=MC_WHITE, size=18))
+
+    badge_w = max(84, len(vm["badge_label"]) * 11 + 20)
+    badge_x = _LEFT_WIN_X + _LEFT_WIN_W - badge_w - 16
+    badge_y = _LEFT_WIN_Y + 13
     parts.extend(
         [
-            f'<rect x="{badge_x}" y="{_HEADER_Y + 13}" width="{badge_w}" height="30" rx="7" '
-            f'fill="{vm["badge_bg"]}" stroke="{vm["badge_fg"]}" stroke-width="1.2"/>',
-            f'<text x="{badge_x + badge_w / 2:.1f}" y="{_HEADER_Y + 33}" text-anchor="middle" '
-            f'fill="{vm["badge_fg"]}" font-family="{font_mono}" font-size="12.5" font-weight="700">'
-            f'{_svg_text(vm["badge_label"])}</text>',
-            f'<text x="{CANVAS_WIDTH - _MARGIN_X - 20}" y="{_HEADER_Y + 33}" text-anchor="end" '
-            f'fill="{TEXT_SECONDARY}" font-family="{font_sans}" font-size="13.5" font-weight="600">'
-            f'Garden Lv {vm["garden_lv"]}  ·  {_svg_text(vm["unlocked_str"])}</text>',
+            f'<rect x="{badge_x}" y="{badge_y}" width="{badge_w}" height="28" fill="{vm["badge_bg"]}" stroke="{vm["badge_fg"]}" stroke-width="2"/>',
+            _svg_pixel_text(badge_x + badge_w / 2, badge_y + 18.5, vm["badge_label"], fill=vm["badge_fg"], size=12, anchor="middle"),
         ]
     )
 
-    # Left panel (10x10 Grid)
+    # Sub-header strip: Garden Lv + slots | N ↑ | axis key
+    sub_y = _LEFT_WIN_Y + 62
     parts.extend(
         [
-            f'<rect x="{_LEFT_PANEL_X}" y="{_PANEL_Y}" width="{_LEFT_PANEL_W}" height="{_PANEL_H}" '
-            f'rx="12" fill="{PANEL_BG}" stroke="{PANEL_BORDER}" stroke-width="1.5"/>',
-            f'<text x="{_LEFT_PANEL_X + 20}" y="{_PANEL_Y + 26}" fill="{TEXT_PRIMARY}" '
-            f'font-family="{font_sans}" font-size="15" font-weight="700">10×10 Greenhouse Grid</text>',
-            f'<text x="{_GRID_X0 + _GRID_SPAN / 2:.1f}" y="{_PANEL_Y + 25}" text-anchor="middle" '
-            f'fill="#7dd3fc" font-family="{font_sans}" font-size="12.5" font-weight="700">N ↑</text>',
-            f'<text x="{_GRID_X0 + _GRID_SPAN}" y="{_PANEL_Y + 25}" text-anchor="end" '
-            f'fill="{TEXT_MUTED}" font-family="{font_mono}" font-size="11">x: 0→9 (W→E)  z: 0→9 (N→S)</text>',
+            _svg_pixel_text(
+                _LEFT_WIN_X + 16,
+                sub_y,
+                f"Garden Lv {vm['garden_lv']} | {vm['unlocked_str']}",
+                fill=MC_YELLOW,
+                size=12,
+            ),
+            _svg_pixel_text(_GRID_X0 + _GRID_SPAN / 2, sub_y, "N ↑", fill=MC_AQUA, size=12, anchor="middle"),
+            _svg_pixel_text(
+                _GRID_X0 + _GRID_SPAN,
+                sub_y,
+                "x:0->9  z:0->9",
+                fill=MC_DARK_GRAY,
+                size=11,
+                anchor="end",
+            ),
         ]
     )
 
@@ -526,431 +667,648 @@ def render_greenhouse_svg(plan: dict[str, Any], *, title: str | None = None) -> 
     for idx in range(sb_greenhouse.GRID_SIZE):
         cx = _GRID_X0 + idx * _CELL_STEP + _CELL_SIZE / 2
         cy = _GRID_Y0 + idx * _CELL_STEP + _CELL_SIZE / 2 + 4
-        parts.append(
-            f'<text x="{cx:.1f}" y="{_GRID_Y0 - 10}" text-anchor="middle" '
-            f'fill="{TEXT_MUTED}" font-family="{font_mono}" font-size="11.5" font-weight="700">{idx}</text>'
-        )
-        parts.append(
-            f'<text x="{_GRID_X0 - 14}" y="{cy:.1f}" text-anchor="middle" '
-            f'fill="{TEXT_MUTED}" font-family="{font_mono}" font-size="11.5" font-weight="700">{idx}</text>'
-        )
+        parts.append(_svg_pixel_text(cx, _GRID_Y0 - 11, str(idx), fill=MC_DARK_GRAY, size=11, anchor="middle"))
+        parts.append(_svg_pixel_text(_GRID_X0 - 17, cy, str(idx), fill=MC_DARK_GRAY, size=11, anchor="middle"))
 
-    # Base 100 cells (Locked, Unlocked Empty, Expand-Suggested)
+    def _svg_soil_bg(x: int, y: int, w: int, h: int, soil_key: str, dim_opacity: float, fallback_fill: str) -> None:
+        b64 = soil_b64.get(soil_key)
+        if b64:
+            for r_off in range(0, h, _CELL_STEP):
+                for c_off in range(0, w, _CELL_STEP):
+                    tw = min(_CELL_SIZE - 4, w - c_off - 4)
+                    th = min(_CELL_SIZE - 4, h - r_off - 4)
+                    if tw > 0 and th > 0:
+                        parts.append(
+                            f'<image x="{x + c_off + 2}" y="{y + r_off + 2}" width="{tw}" height="{th}" '
+                            f'href="data:image/png;base64,{b64}" image-rendering="pixelated" preserveAspectRatio="none"/>'
+                        )
+            if dim_opacity > 0:
+                parts.append(
+                    f'<rect x="{x + 2}" y="{y + 2}" width="{w - 4}" height="{h - 4}" '
+                    f'fill="#090A10" fill-opacity="{dim_opacity:.2f}"/>'
+                )
+        elif fallback_fill:
+            parts.append(f'<rect x="{x + 2}" y="{y + 2}" width="{w - 4}" height="{h - 4}" fill="{fallback_fill}"/>')
+
+    # Base 100 recessed inventory slots
     for r in range(sb_greenhouse.GRID_SIZE):
         for c in range(sb_greenhouse.GRID_SIZE):
             x, y, w, h = _cell_rect(r, c, 1)
             if (r, c) in vm["expand_set"]:
-                parts.append(
-                    f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" '
-                    f'fill="{EXPAND_BG}" stroke="{EXPAND_BORDER}" stroke-width="1.8" stroke-dasharray="4,3"/>'
-                )
-                parts.append(
-                    f'<text x="{x + w / 2:.1f}" y="{y + h / 2 + 4:.1f}" text-anchor="middle" '
-                    f'fill="#7dd3fc" font-family="{font_mono}" font-size="11" font-weight="700">+EXP</text>'
+                parts.extend(_svg_recessed_slot(x, y, w, h, EXPAND_BG))
+                _svg_soil_bg(x, y, w, h, "farmland", 0.55, "")
+                parts.append(f'<rect x="{x + 2}" y="{y + 2}" width="{w - 4}" height="{h - 4}" fill="#0D2B38" fill-opacity="0.58"/>')
+                # Stepped cyan corner brackets + '+'
+                parts.extend(
+                    [
+                        f'<rect x="{x + 3}" y="{y + 3}" width="8" height="2" fill="{EXPAND_ACCENT}"/>',
+                        f'<rect x="{x + 3}" y="{y + 3}" width="2" height="8" fill="{EXPAND_ACCENT}"/>',
+                        f'<rect x="{x + w - 11}" y="{y + 3}" width="8" height="2" fill="{EXPAND_ACCENT}"/>',
+                        f'<rect x="{x + w - 5}" y="{y + 3}" width="2" height="8" fill="{EXPAND_ACCENT}"/>',
+                        f'<rect x="{x + 3}" y="{y + h - 5}" width="8" height="2" fill="{EXPAND_ACCENT}"/>',
+                        f'<rect x="{x + 3}" y="{y + h - 11}" width="2" height="8" fill="{EXPAND_ACCENT}"/>',
+                        f'<rect x="{x + w - 11}" y="{y + h - 5}" width="8" height="2" fill="{EXPAND_ACCENT}"/>',
+                        f'<rect x="{x + w - 5}" y="{y + h - 11}" width="2" height="8" fill="{EXPAND_ACCENT}"/>',
+                        _svg_pixel_text(x + w / 2, y + h / 2 + 5, "+", fill=EXPAND_ACCENT, size=18, anchor="middle"),
+                    ]
                 )
             elif (r, c) in vm["unlocked_set"]:
+                parts.extend(_svg_recessed_slot(x, y, w, h, EMPTY_BG))
+                if "farmland" in soil_b64:
+                    _svg_soil_bg(x, y, w, h, "farmland", 0.18, "")
+                else:
+                    parts.append(f'<rect x="{x + 8}" y="{y + 14}" width="{w - 16}" height="3" fill="{EMPTY_DETAIL}"/>')
+                    parts.append(f'<rect x="{x + 8}" y="{y + 26}" width="{w - 16}" height="3" fill="{EMPTY_DETAIL}"/>')
+                    parts.append(f'<rect x="{x + 8}" y="{y + 38}" width="{w - 16}" height="3" fill="{EMPTY_DETAIL}"/>')
+            else:
+                parts.extend(_svg_recessed_slot(x, y, w, h, LOCKED_BG))
+                if "locked" in soil_b64:
+                    _svg_soil_bg(x, y, w, h, "locked", 0.72, "")
+                else:
+                    parts.append(f'<rect x="{x + w // 2 - 2}" y="{y + h // 2 - 2}" width="4" height="4" fill="{LOCKED_DOT}"/>')
+
+    def _svg_soil_tag(x: int, y: int, w: int, h: int, code: str, fg: str) -> None:
+        pw = 13 if len(code) == 1 else 19
+        px = x + w - pw - 4
+        py = y + h - 15
+        parts.append(f'<rect x="{px}" y="{py}" width="{pw}" height="11" fill="#090A10" stroke="#2D3248" stroke-width="1"/>')
+        parts.append(
+            f'<text x="{px + pw / 2:.1f}" y="{py + 8.5}" text-anchor="middle" fill="{fg}" '
+            f'font-family="{font_px}" font-size="8.5" font-weight="700">{_svg_text(code)}</text>'
+        )
+
+    # Planted Input Crops
+    for card in vm["inputs"]:
+        x, y, w, h = card["rect"]
+        parts.extend(_svg_recessed_slot(x, y, w, h, card["bg"]))
+        _svg_soil_bg(x, y, w, h, card["soil"], 0.36, card["bg"])
+        if card["has_expand"]:
+            parts.append(f'<rect x="{x + 4}" y="{y + 4}" width="6" height="6" fill="{EXPAND_ACCENT}"/>')
+        spr_b64 = crop_b64.get(card["crop_id"])
+        if spr_b64:
+            spr_sz = 36 if card["size"] == 1 else (64 if card["size"] == 2 else 88)
+            sx = x + (w - spr_sz) // 2
+            sy = y + (h - spr_sz) // 2 - (4 if card["size"] >= 2 else 2)
+            parts.append(
+                f'<image x="{sx}" y="{sy}" width="{spr_sz}" height="{spr_sz}" '
+                f'href="data:image/png;base64,{spr_b64}" image-rendering="pixelated"/>'
+            )
+            if card["size"] >= 2:
+                parts.append(_svg_pixel_text(x + w / 2, y + h - 18, card["label"], fill=MC_WHITE, size=11, anchor="middle"))
+        else:
+            parts.append(
+                f'<rect x="{x + 4}" y="{y + 4}" width="{w - 8}" height="3" fill="{card["accent"]}"/>'
+            )
+            parts.append(
+                _svg_pixel_text(
+                    x + w / 2,
+                    y + h / 2 + 3,
+                    card["label"],
+                    fill=MC_WHITE,
+                    size=12 if card["size"] >= 2 else 10,
+                    anchor="middle",
+                )
+            )
+        _svg_soil_tag(x, y, w, h, card["soil_code"], card["soil_fg"])
+
+    # Target Mutation Spawn Slots (Emerald border + Hypixel 3D Skull)
+    for card in vm["targets"]:
+        x, y, w, h = card["rect"]
+        parts.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="{MUT_BG}"/>')
+        _svg_soil_bg(x, y, w, h, card["soil"], 0.48, MUT_BG)
+        # 3px Minecraft Emerald pixel frame
+        parts.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" fill="none" stroke="{MUT_OUTER}" stroke-width="4"/>')
+        parts.append(f'<rect x="{x + 1}" y="{y + 1}" width="{w - 2}" height="{h - 2}" fill="none" stroke="{MUT_EMERALD}" stroke-width="2"/>')
+        if card["has_expand"]:
+            parts.append(f'<rect x="{x + 5}" y="{y + 5}" width="6" height="6" fill="{EXPAND_ACCENT}"/>')
+        # Top-right emerald pixel star pip
+        parts.append(f'<rect x="{x + w - 9}" y="{y + 4}" width="5" height="5" fill="{MUT_EMERALD}"/>')
+        spr_b64 = crop_b64.get(card["crop_id"])
+        if spr_b64:
+            spr_sz = 38 if card["size"] == 1 else (64 if card["size"] == 2 else 88)
+            sx = x + (w - spr_sz) // 2
+            sy = y + (h - spr_sz) // 2 - (5 if card["size"] >= 2 else 2)
+            parts.append(
+                f'<image x="{sx}" y="{sy}" width="{spr_sz}" height="{spr_sz}" '
+                f'href="data:image/png;base64,{spr_b64}" image-rendering="pixelated"/>'
+            )
+            if card["size"] >= 2:
                 parts.append(
-                    f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" '
-                    f'fill="{EMPTY_BG}" stroke="{EMPTY_BORDER}" stroke-width="1.5"/>'
+                    _svg_pixel_text(x + w / 2, y + h - 18, card["label"], fill="#F0FFF4", size=12, anchor="middle")
+                )
+        else:
+            parts.append(
+                _svg_pixel_text(
+                    x + w / 2,
+                    y + h / 2 + 4,
+                    card["label"],
+                    fill="#F0FFF4",
+                    size=13 if card["size"] >= 2 else 10,
+                    anchor="middle",
+                )
+            )
+        _svg_soil_tag(x, y, w, h, card["soil_code"], card["soil_fg"])
+
+    # Right Panel: Authentic Hypixel SkyBlock Item Tooltip (stepped corners, 0px curve)
+    tx, ty, tw, th = _RIGHT_WIN_X, _RIGHT_WIN_Y, _RIGHT_WIN_W, _RIGHT_WIN_H
+    parts.extend(
+        [
+            f'<rect x="{tx}" y="{ty}" width="{tw}" height="{th}" fill="{TOOLTIP_OUTER}"/>',
+            f'<rect x="{tx + 3}" y="{ty + 3}" width="{tw - 6}" height="{th - 6}" fill="{TOOLTIP_FILL}" stroke="url(#hypixelBorder)" stroke-width="3"/>',
+        ]
+    )
+
+    rx = tx + 18
+    rw = tw - 36
+
+    # 1. Tooltip Header
+    parts.append(_svg_pixel_text(rx, ty + 38, "GREENHOUSE LAYOUT", fill=MC_GOLD, size=20))
+    parts.append(_svg_pixel_text(rx, ty + 59, vm["tooltip_subtitle"], fill=MC_GRAY, size=12))
+    parts.append(f'<rect x="{rx}" y="{ty + 72}" width="{rw}" height="2" fill="{TOOLTIP_DIVIDER}"/>')
+
+    # 2. TARGET MUTATIONS
+    parts.append(_svg_pixel_text(rx, ty + 96, "TARGET MUTATIONS", fill=MC_GREEN, size=13))
+    row_y = ty + 110
+    if vm["target_rows"]:
+        for trow in vm["target_rows"][:4]:
+            t_b64 = crop_b64.get(trow["crop_id"])
+            if t_b64:
+                parts.append(
+                    f'<image x="{rx}" y="{row_y}" width="24" height="24" '
+                    f'href="data:image/png;base64,{t_b64}" image-rendering="pixelated"/>'
                 )
             else:
                 parts.append(
-                    f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" '
-                    f'fill="{LOCKED_BG}" stroke="{LOCKED_BORDER}" stroke-width="1.2"/>'
+                    f'<rect x="{rx + 2}" y="{row_y + 2}" width="20" height="20" '
+                    f'fill="{MUT_BG}" stroke="{trow["color"]}" stroke-width="2"/>'
                 )
-                parts.append(
-                    f'<line x1="{x + 12}" y1="{y + 12}" x2="{x + w - 12}" y2="{y + h - 12}" '
-                    f'stroke="{LOCKED_DOT}" stroke-width="1"/>'
+            parts.append(_svg_pixel_text(rx + 32, row_y + 16, trow["title"], fill=trow["color"], size=13))
+            parts.append(_svg_pixel_text(rx + 246, row_y + 16, trow["meta"], fill=MC_GRAY, size=11))
+            row_y += 29
+        if vm["more_targets"] > 0:
+            parts.append(
+                _svg_pixel_text(
+                    rx + 32,
+                    row_y + 10,
+                    f"... +{vm['more_targets']} more target mutation(s)",
+                    fill=MC_GRAY,
+                    size=11,
                 )
-                parts.append(
-                    f'<circle cx="{x + w / 2:.1f}" cy="{y + h / 2:.1f}" r="2.2" fill="{LOCKED_DOT}"/>'
-                )
+            )
+    else:
+        parts.append(_svg_pixel_text(rx, row_y + 14, "(none placed - review expansion/warnings)", fill=MC_GRAY, size=12))
 
-    def _append_soil_pill(x: int, y: int, w: int, h: int, code: str, bg: str, fg: str) -> None:
-        pw = 16 if len(code) == 1 else 21
-        px = x + w - pw - 4
-        py = y + h - 17
-        parts.append(f'<rect x="{px}" y="{py}" width="{pw}" height="13" rx="3" fill="{bg}"/>')
-        parts.append(
-            f'<text x="{px + pw / 2:.1f}" y="{py + 10}" text-anchor="middle" fill="{fg}" '
-            f'font-family="{font_mono}" font-size="9" font-weight="700">{_svg_text(code)}</text>'
-        )
+    parts.append(f'<rect x="{rx}" y="{ty + 236}" width="{rw}" height="2" fill="{TOOLTIP_DIVIDER}"/>')
 
-    # Planted Input Crops (merged size x size)
-    for card in vm["inputs"]:
-        x, y, w, h = card["rect"]
-        parts.append(
-            f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" '
-            f'fill="{card["bg"]}" stroke="{card["border"]}" stroke-width="1.8"/>'
-        )
-        if card["has_expand"]:
-            parts.append(f'<circle cx="{x + 7}" cy="{y + 7}" r="3" fill="{EXPAND_BORDER}"/>')
-        font_sz = 13 if card["size"] >= 2 else 10.5
-        parts.append(
-            f'<text x="{x + w / 2:.1f}" y="{y + h / 2 + 1:.1f}" text-anchor="middle" '
-            f'fill="{TEXT_PRIMARY}" font-family="{font_sans}" font-size="{font_sz}" font-weight="700">'
-            f'{_svg_text(card["label"])}</text>'
-        )
-        _append_soil_pill(x, y, w, h, card["soil_code"], card["soil_bg"], card["soil_fg"])
+    # 3. Two-column PLANTING LIST | SOIL BLOCKS
+    col_w = (rw - 16) // 2
+    col2_x = rx + col_w + 16
+    parts.append(_svg_pixel_text(rx, ty + 260, "PLANTING LIST", fill=MC_YELLOW, size=13))
+    parts.append(_svg_pixel_text(col2_x, ty + 260, "SOIL BLOCKS", fill=MC_GOLD, size=13))
 
-    # Mutation Target Spawn Slots (merged size x size, emerald highlight)
-    for card in vm["targets"]:
-        x, y, w, h = card["rect"]
-        parts.append(
-            f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="6" '
-            f'fill="{TARGET_BG}" stroke="{TARGET_BORDER}" stroke-width="2.5"/>'
-        )
-        if card["has_expand"]:
-            parts.append(f'<circle cx="{x + w - 8}" cy="{y + 8}" r="3" fill="{EXPAND_BORDER}"/>')
-        badge_txt = f"★ MUT {card['size']}×{card['size']}" if card["size"] >= 2 else "★ MUT"
-        bw = 66 if card["size"] >= 2 else 36
-        parts.append(f'<rect x="{x + 4}" y="{y + 4}" width="{bw}" height="13" rx="3" fill="{TARGET_BADGE_BG}"/>')
-        parts.append(
-            f'<text x="{x + 4 + bw / 2:.1f}" y="{y + 13.5}" text-anchor="middle" '
-            f'fill="{TARGET_BADGE_FG}" font-family="{font_mono}" font-size="8.5" font-weight="700">'
-            f'{_svg_text(badge_txt)}</text>'
-        )
-        font_sz = 14 if card["size"] >= 2 else 10.5
-        parts.append(
-            f'<text x="{x + w / 2:.1f}" y="{y + h / 2 + 4:.1f}" text-anchor="middle" '
-            f'fill="#f0fdf4" font-family="{font_sans}" font-size="{font_sz}" font-weight="700">'
-            f'{_svg_text(card["label"])}</text>'
-        )
-        _append_soil_pill(x, y, w, h, card["soil_code"], card["soil_bg"], card["soil_fg"])
+    for idx, srow in enumerate(vm["shopping_rows"][:6]):
+        sy = ty + 272 + idx * 27
+        c_b64 = crop_b64.get(srow["crop_id"])
+        if c_b64:
+            parts.append(
+                f'<image x="{rx}" y="{sy}" width="22" height="22" '
+                f'href="data:image/png;base64,{c_b64}" image-rendering="pixelated"/>'
+            )
+        elif srow["crop_id"]:
+            parts.append(
+                f'<rect x="{rx + 2}" y="{sy + 2}" width="18" height="18" '
+                f'fill="{_blend_hex(srow["color"], TOOLTIP_FILL, 0.25)}" stroke="{srow["color"]}" stroke-width="2"/>'
+            )
+        parts.append(_svg_pixel_text(rx + 28, sy + 15, srow["label"], fill=MC_WHITE if srow["crop_id"] else MC_GRAY, size=12))
 
-    # Right panel (Coaching Card)
-    parts.append(
-        f'<rect x="{_RIGHT_PANEL_X}" y="{_PANEL_Y}" width="{_RIGHT_PANEL_W}" height="{_PANEL_H}" '
-        f'rx="12" fill="{PANEL_BG}" stroke="{PANEL_BORDER}" stroke-width="1.5"/>'
-    )
-    rx = _RIGHT_PANEL_X + 16
-    rw = _RIGHT_PANEL_W - 32
+    for idx, srow in enumerate(vm["soil_rows"][:6]):
+        sy = ty + 272 + idx * 27
+        sb_b64 = soil_block_b64.get(srow["soil"])
+        if sb_b64:
+            parts.append(
+                f'<image x="{col2_x}" y="{sy + 1}" width="20" height="20" '
+                f'href="data:image/png;base64,{sb_b64}" image-rendering="pixelated"/>'
+            )
+        elif srow["soil"]:
+            parts.append(
+                f'<rect x="{col2_x + 1}" y="{sy + 2}" width="18" height="18" '
+                f'fill="{srow["bg"]}" stroke="{srow["fg"]}" stroke-width="2"/>'
+            )
+        parts.append(_svg_pixel_text(col2_x + 26, sy + 15, srow["label"], fill=MC_WHITE if srow["soil"] else MC_GRAY, size=12))
 
-    # 1. Legend card
-    parts.append(f'<rect x="{rx}" y="98" width="{rw}" height="64" rx="8" fill="{CARD_BG}" stroke="{CARD_BORDER}" stroke-width="1"/>')
+    parts.append(f'<rect x="{rx}" y="{ty + 440}" width="{rw}" height="2" fill="{TOOLTIP_DIVIDER}"/>')
+
+    # 4. SLOT LEGEND
+    parts.append(_svg_pixel_text(rx, ty + 462, "SLOT LEGEND", fill=MC_AQUA, size=12))
     legend_items = [
-        ("Locked", LOCKED_BG, LOCKED_BORDER, False),
-        ("Empty", EMPTY_BG, EMPTY_BORDER, False),
-        ("+Expand", EXPAND_BG, EXPAND_BORDER, True),
-        ("Planted", _blend_hex("#60a5fa", "#161d2b", 0.24), "#60a5fa", False),
-        ("Mutation ★", TARGET_BG, TARGET_BORDER, False),
+        ("Locked", LOCKED_BG, SLOT_SHADOW),
+        ("Unlocked", EMPTY_BG, SLOT_HIGHLIGHT),
+        ("+Expand", EXPAND_BG, EXPAND_ACCENT),
+        ("Planted", "#222B3F", "#60A5FA"),
+        ("Emerald = Mutation Slot", MUT_BG, MUT_EMERALD),
     ]
-    lx = rx + 14
-    for lbl, fill_h, stroke_h, dashed in legend_items:
-        dash_attr = ' stroke-dasharray="3,2"' if dashed else ""
+    lx = rx
+    for lbl, fill_c, stroke_c in legend_items:
         parts.append(
-            f'<rect x="{lx}" y="110" width="13" height="13" rx="3" fill="{fill_h}" '
-            f'stroke="{stroke_h}" stroke-width="1.8"{dash_attr}/>'
+            f'<rect x="{lx}" y="{ty + 472}" width="13" height="13" fill="{fill_c}" stroke="{stroke_c}" stroke-width="2"/>'
         )
-        parts.append(
-            f'<text x="{lx + 19}" y="121" fill="{TEXT_SECONDARY}" font-family="{font_sans}" '
-            f'font-size="11.5" font-weight="600">{_svg_text(lbl)}</text>'
-        )
-        lx += 36 + len(lbl) * 7
+        parts.append(_svg_pixel_text(lx + 18, ty + 483, lbl, fill=MC_WHITE if stroke_c == MUT_EMERALD else MC_GRAY, size=10.5))
+        lx += 28 + len(lbl) * 6.4
+
     parts.append(
-        f'<text x="{rx + 14}" y="147" fill="{TEXT_MUTED}" font-family="{font_mono}" font-size="10.5">'
-        f'Soil: F=Farmland  S=Sand  SS=Soul Sand  M=Mycelium  N=Netherrack  E=End Stone</text>'
+        _svg_pixel_text(
+            rx,
+            ty + 503,
+            "F=Farmland  S=Sand  SS=Soul Sand  M=Mycelium  N=Netherrack  E=End Stone",
+            fill=MC_GRAY,
+            size=10,
+        )
     )
 
-    # 2. Target Mutations Summary
-    parts.append(f'<rect x="{rx}" y="172" width="{rw}" height="138" rx="8" fill="{CARD_BG}" stroke="{CARD_BORDER}" stroke-width="1"/>')
-    parts.append(
-        f'<text x="{rx + 14}" y="193" fill="{TEXT_PRIMARY}" font-family="{font_sans}" '
-        f'font-size="13.5" font-weight="700">Target Mutations</text>'
-    )
-    for idx, line in enumerate(vm["target_lines"][:5]):
-        parts.append(
-            f'<text x="{rx + 14}" y="{216 + idx * 20}" fill="{TEXT_SECONDARY}" '
-            f'font-family="{font_sans}" font-size="12">{_svg_text(line)}</text>'
-        )
+    parts.append(f'<rect x="{rx}" y="{ty + 514}" width="{rw}" height="2" fill="{TOOLTIP_DIVIDER}"/>')
 
-    # 3. Planting & Soil Checklist
-    col_w = (rw - 12) // 2
-    parts.append(f'<rect x="{rx}" y="320" width="{col_w}" height="134" rx="8" fill="{CARD_BG}" stroke="{CARD_BORDER}" stroke-width="1"/>')
-    parts.append(
-        f'<text x="{rx + 14}" y="341" fill="{TEXT_PRIMARY}" font-family="{font_sans}" '
-        f'font-size="13.5" font-weight="700">Planting Checklist</text>'
-    )
-    for idx, line in enumerate(vm["shopping_lines"][:6]):
-        parts.append(
-            f'<text x="{rx + 14}" y="{362 + idx * 17}" fill="{TEXT_SECONDARY}" '
-            f'font-family="{font_sans}" font-size="11.5">{_svg_text(line)}</text>'
-        )
+    # 5. STATUS / EXPANSION
+    parts.append(_svg_pixel_text(rx, ty + 534, "STATUS / EXPANSION", fill=MC_GOLD, size=12))
+    for idx, (line, color) in enumerate(vm["status_lines"][:2]):
+        parts.append(_svg_pixel_text(rx, ty + 553 + idx * 17, line, fill=color, size=11))
 
-    sx_col = rx + col_w + 12
-    parts.append(f'<rect x="{sx_col}" y="320" width="{rw - col_w - 12}" height="134" rx="8" fill="{CARD_BG}" stroke="{CARD_BORDER}" stroke-width="1"/>')
+    # 6. Bottom Minecraft Chat Command Bar
+    chat_y = ty + 584
+    chat_h = 80
     parts.append(
-        f'<text x="{sx_col + 14}" y="341" fill="{TEXT_PRIMARY}" font-family="{font_sans}" '
-        f'font-size="13.5" font-weight="700">Soil Checklist</text>'
+        f'<rect x="{rx}" y="{chat_y}" width="{rw}" height="{chat_h}" fill="{CHAT_BOX_BG}" stroke="{CHAT_BOX_BORDER}" stroke-width="2"/>'
     )
-    for idx, line in enumerate(vm["soil_lines"][:6]):
-        parts.append(
-            f'<text x="{sx_col + 14}" y="{362 + idx * 17}" fill="{TEXT_SECONDARY}" '
-            f'font-family="{font_sans}" font-size="11.5">{_svg_text(line)}</text>'
-        )
-
-    # 4. Expansion Cost & Warnings
-    parts.append(f'<rect x="{rx}" y="464" width="{rw}" height="100" rx="8" fill="{CARD_BG}" stroke="{CARD_BORDER}" stroke-width="1"/>')
-    parts.append(
-        f'<text x="{rx + 14}" y="485" fill="{TEXT_PRIMARY}" font-family="{font_sans}" '
-        f'font-size="13.5" font-weight="700">Expansion &amp; Warnings</text>'
-    )
-    for idx, (line, color) in enumerate(vm["alert_lines"][:3]):
-        parts.append(
-            f'<text x="{rx + 14}" y="{507 + idx * 20}" fill="{color}" '
-            f'font-family="{font_sans}" font-size="11.5">{_svg_text(line)}</text>'
-        )
-
-    # 5. Skyblocker 1-Click Paste Box
-    parts.append(f'<rect x="{rx}" y="574" width="{rw}" height="114" rx="8" fill="{PASTE_BG}" stroke="{PASTE_BORDER}" stroke-width="1.6"/>')
-    parts.append(
-        f'<text x="{rx + 14}" y="596" fill="#7dd3fc" font-family="{font_sans}" '
-        f'font-size="13.5" font-weight="700">Skyblocker 1-Click Paste</text>'
-    )
-    for idx, line in enumerate(vm["paste_lines"]):
-        parts.append(
-            f'<text x="{rx + 14}" y="{619 + idx * 21}" fill="{TEXT_PRIMARY if idx == 1 else TEXT_SECONDARY}" '
-            f'font-family="{font_mono if idx >= 1 else font_sans}" font-size="11.5" '
-            f'font-weight="{"700" if idx == 1 else "500"}">{_svg_text(line)}</text>'
-        )
+    parts.append(_svg_pixel_text(rx + 12, chat_y + 23, vm["paste_cmd"], fill=MC_AQUA, size=12))
+    parts.append(_svg_pixel_text(rx + 12, chat_y + 44, f"Copy URL: {vm['url_display']}", fill=MC_WHITE, size=11))
+    parts.append(_svg_pixel_text(rx + 12, chat_y + 65, f"Rotate: {vm['rotate_cmd']}", fill=MC_YELLOW, size=11))
 
     parts.append("</svg>")
     return "\n".join(parts)
 
 
-def _load_pil_font(ImageFont_cls: Any, size: int, *, bold: bool = False, mono: bool = False) -> Any:
-    if mono:
-        candidates = (
-            "C:/Windows/Fonts/consolab.ttf" if bold else "C:/Windows/Fonts/consola.ttf",
-            "/System/Library/Fonts/Menlo.ttc",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-        )
-    else:
-        candidates = (
-            "C:/Windows/Fonts/segoeuib.ttf" if bold else "C:/Windows/Fonts/segoeui.ttf",
-            "C:/Windows/Fonts/arialbd.ttf" if bold else "C:/Windows/Fonts/arial.ttf",
-            "/System/Library/Fonts/Helvetica.ttc",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        )
-    for path_str in candidates:
-        if Path(path_str).is_file():
-            try:
-                return ImageFont_cls.truetype(path_str, size=size)
-            except OSError:
-                continue
-    try:
-        return ImageFont_cls.load_default(size=size)
-    except TypeError:
-        return ImageFont_cls.load_default()
-
-
-def _draw_dashed_rounded_rect(
+def _draw_pixel_bevel_rect(
     draw: Any,
-    xy: tuple[int, int, int, int],
+    x: int,
+    y: int,
+    w: int,
+    h: int,
     *,
-    radius: int,
     fill: str,
-    outline: str,
-    width: int,
+    light: str,
+    dark: str,
+    outer: str | None = None,
+    bevel: int = 2,
 ) -> None:
-    x0, y0, x1, y1 = xy
-    draw.rounded_rectangle([x0, y0, x1, y1], radius=radius, fill=fill)
-    dash, gap = 5, 4
-    x = x0 + radius
-    while x < x1 - radius:
-        x_end = min(x + dash, x1 - radius)
-        draw.line([(x, y0), (x_end, y0)], fill=outline, width=width)
-        draw.line([(x, y1), (x_end, y1)], fill=outline, width=width)
-        x += dash + gap
-    y = y0 + radius
-    while y < y1 - radius:
-        y_end = min(y + dash, y1 - radius)
-        draw.line([(x0, y), (x0, y_end)], fill=outline, width=width)
-        draw.line([(x1, y), (x1, y_end)], fill=outline, width=width)
-        y += dash + gap
+    if outer:
+        draw.rectangle([x - 2, y - 2, x + w + 1, y + h + 1], fill=outer)
+    draw.rectangle([x, y, x + w - 1, y + h - 1], fill=fill)
+    draw.rectangle([x, y, x + w - 1, y + bevel - 1], fill=light)
+    draw.rectangle([x, y, x + bevel - 1, y + h - 1], fill=light)
+    draw.rectangle([x, y + h - bevel, x + w - 1, y + h - 1], fill=dark)
+    draw.rectangle([x + w - bevel, y, x + w - 1, y + h - 1], fill=dark)
 
 
-def _draw_centered_text(draw: Any, cx: float, cy: float, text: str, font: Any, fill: str) -> None:
-    bbox = draw.textbbox((0, 0), text, font=font)
-    tw = bbox[2] - bbox[0]
-    th = bbox[3] - bbox[1]
-    draw.text((cx - tw / 2 - bbox[0], cy - th / 2 - bbox[1]), text, font=font, fill=fill)
+def _draw_hypixel_tooltip_box(draw: Any, x: int, y: int, w: int, h: int) -> None:
+    # Outer obsidian border (#09000E) with 2px stepped pixel corners
+    draw.rectangle([x + 2, y, x + w - 3, y + h - 1], fill=TOOLTIP_OUTER)
+    draw.rectangle([x, y + 2, x + w - 1, y + h - 3], fill=TOOLTIP_OUTER)
+    # 3px vertical purple gradient (#5000FF -> #28007F)
+    r0, g0, b0 = _hex_to_rgb(TOOLTIP_BORDER_TOP)
+    r1, g1, b1 = _hex_to_rgb(TOOLTIP_BORDER_BOT)
+    inner_h = max(1, h - 7)
+    for dy in range(3, h - 3):
+        t = (dy - 3) / inner_h
+        col = (
+            round(r0 + (r1 - r0) * t),
+            round(g0 + (g1 - g0) * t),
+            round(b0 + (b1 - b0) * t),
+        )
+        draw.line([(x + 3, y + dy), (x + w - 4, y + dy)], fill=col)
+    # Inner fill (#100010)
+    draw.rectangle([x + 6, y + 6, x + w - 7, y + h - 7], fill=TOOLTIP_FILL)
 
 
-def _render_greenhouse_png(plan: dict[str, Any], out_path: Path, *, title: str | None = None) -> Path:
-    from PIL import Image, ImageDraw, ImageFont
+def _paste_soil_texture(
+    canvas: Any,
+    soil_tiles: dict[str, Any],
+    soil_key: str,
+    x: int,
+    y: int,
+    w: int,
+    h: int,
+    *,
+    brightness: float,
+    fallback_hex: str | None = None,
+) -> None:
+    from PIL import Image, ImageEnhance
+
+    tile = soil_tiles.get(soil_key)
+    if tile is None:
+        if fallback_hex:
+            overlay = Image.new("RGBA", (w - 4, h - 4), _hex_to_rgb(fallback_hex) + (255,))
+            canvas.alpha_composite(overlay, (x + 2, y + 2))
+        return
+
+    dimmed = ImageEnhance.Brightness(tile).enhance(brightness) if brightness < 0.99 else tile
+    for r_off in range(0, h, _CELL_STEP):
+        for c_off in range(0, w, _CELL_STEP):
+            tw = min(_CELL_SIZE - 4, w - c_off - 4)
+            th = min(_CELL_SIZE - 4, h - r_off - 4)
+            if tw <= 0 or th <= 0:
+                continue
+            patch = dimmed if (tw == dimmed.width and th == dimmed.height) else dimmed.crop((0, 0, tw, th))
+            canvas.alpha_composite(patch, (x + c_off + 2, y + r_off + 2))
+
+
+def _render_greenhouse_png(
+    plan: dict[str, Any],
+    out_path: Path,
+    *,
+    title: str | None = None,
+    mc_dir: Path | str | None = None,
+    allow_sprite_network: bool = False,
+) -> Path:
+    from PIL import Image, ImageDraw
 
     vm = _build_view_model(plan, title=title)
-    img = Image.new("RGB", (CANVAS_WIDTH, CANVAS_HEIGHT), _hex_to_rgb(BG_COLOR))
-    draw = ImageDraw.Draw(img)
-
-    f_title = _load_pil_font(ImageFont, 21, bold=True)
-    f_h2 = _load_pil_font(ImageFont, 14, bold=True)
-    f_meta = _load_pil_font(ImageFont, 13, bold=True)
-    f_body = _load_pil_font(ImageFont, 12, bold=False)
-    f_sub = _load_pil_font(ImageFont, 11, bold=True)
-    f_cell = _load_pil_font(ImageFont, 11, bold=True)
-    f_cell_lg = _load_pil_font(ImageFont, 14, bold=True)
-    f_mono = _load_pil_font(ImageFont, 11, bold=True, mono=True)
-    f_mono_sm = _load_pil_font(ImageFont, 9, bold=True, mono=True)
-
-    # Header
-    draw.rounded_rectangle(
-        [_MARGIN_X, _HEADER_Y, CANVAS_WIDTH - _MARGIN_X, _HEADER_Y + _HEADER_H],
-        radius=10,
-        fill=PANEL_BG,
-        outline=PANEL_BORDER,
-        width=2,
+    assets = mc_sprites.load_greenhouse_assets(
+        vm["plant_ids"], mc_dir=mc_dir, allow_network=allow_sprite_network
     )
-    draw.text((_MARGIN_X + 20, _HEADER_Y + 15), vm["title"], font=f_title, fill=TEXT_PRIMARY)
+    pfont: mc_sprites.MinecraftPixelFont = assets["pixel_font"]
+    soil_tiles: dict[str, Any] = assets["soil_tiles"]
+    soil_blocks: dict[str, Any] = assets["soil_blocks"]
 
-    t_bbox = draw.textbbox((0, 0), vm["title"], font=f_title)
-    b_bbox = draw.textbbox((0, 0), vm["badge_label"], font=f_mono)
-    badge_w = max(92, (b_bbox[2] - b_bbox[0]) + 26)
-    badge_x = max(_MARGIN_X + 332, _MARGIN_X + 20 + (t_bbox[2] - t_bbox[0]) + 16)
-    draw.rounded_rectangle(
-        [badge_x, _HEADER_Y + 13, badge_x + badge_w, _HEADER_Y + 43],
-        radius=7,
-        fill=vm["badge_bg"],
-        outline=vm["badge_fg"],
-        width=1,
+    canvas = Image.new("RGBA", (CANVAS_WIDTH, CANVAS_HEIGHT), _hex_to_rgb(BACKDROP_BG) + (255,))
+    draw = ImageDraw.Draw(canvas)
+
+    # Backdrop subtle pixel frame
+    draw.rectangle([6, 6, CANVAS_WIDTH - 7, CANVAS_HEIGHT - 7], outline=BACKDROP_FRAME, width=2)
+
+    # Left Window: Minecraft Dark-UI Inventory Frame
+    _draw_pixel_bevel_rect(
+        draw,
+        _LEFT_WIN_X,
+        _LEFT_WIN_Y,
+        _LEFT_WIN_W,
+        _LEFT_WIN_H,
+        fill=MC_WIN_BODY,
+        light=MC_WIN_LIGHT,
+        dark=MC_WIN_DARK,
+        outer=MC_WIN_OUTER,
+        bevel=3,
     )
-    _draw_centered_text(draw, badge_x + badge_w / 2, _HEADER_Y + 28, vm["badge_label"], f_mono, vm["badge_fg"])
 
-    meta_str = f"Garden Lv {vm['garden_lv']}  ·  {vm['unlocked_str']}"
-    mb = draw.textbbox((0, 0), meta_str, font=f_meta)
-    draw.text((CANVAS_WIDTH - _MARGIN_X - 20 - (mb[2] - mb[0]), _HEADER_Y + 20), meta_str, font=f_meta, fill=TEXT_SECONDARY)
+    # Header Icon + Title + Goal Badge
+    gh_icon = assets.get("greenhouse_icon")
+    if gh_icon is not None:
+        shadowed = mc_sprites.add_pixel_drop_shadow(gh_icon, offset=2)
+        canvas.alpha_composite(shadowed, (_LEFT_WIN_X + 16, _LEFT_WIN_Y + 13))
+    else:
+        ix, iy = _LEFT_WIN_X + 16, _LEFT_WIN_Y + 14
+        draw.rectangle([ix, iy, ix + 25, iy + 25], fill="#173822", outline="#55FF55", width=2)
+        draw.rectangle([ix + 6, iy + 6, ix + 19, iy + 19], fill="#55FF55")
 
-    # Left Panel
-    draw.rounded_rectangle(
-        [_LEFT_PANEL_X, _PANEL_Y, _LEFT_PANEL_X + _LEFT_PANEL_W, _PANEL_Y + _PANEL_H],
-        radius=12,
-        fill=PANEL_BG,
-        outline=PANEL_BORDER,
-        width=2,
+    pfont.draw(canvas, (_LEFT_WIN_X + 52, _LEFT_WIN_Y + 19), vm["title"], MC_WHITE, scale=2, shadow=True)
+
+    bw_txt, bh_txt = pfont.measure(vm["badge_label"], scale=2)
+    use_badge_scale = 2 if bw_txt <= 170 else 1
+    if use_badge_scale == 1:
+        bw_txt, bh_txt = pfont.measure(vm["badge_label"], scale=1)
+    badge_w = max(108, bw_txt + 22)
+    badge_x = _LEFT_WIN_X + _LEFT_WIN_W - badge_w - 16
+    badge_y = _LEFT_WIN_Y + 13
+    draw.rectangle([badge_x, badge_y, badge_x + badge_w - 1, badge_y + 27], fill=vm["badge_bg"], outline=vm["badge_fg"], width=2)
+    pfont.draw(
+        canvas,
+        (badge_x + (badge_w - bw_txt) // 2, badge_y + max(3, (28 - bh_txt) // 2)),
+        vm["badge_label"],
+        vm["badge_fg"],
+        scale=use_badge_scale,
+        shadow=True,
     )
-    draw.text((_LEFT_PANEL_X + 20, _PANEL_Y + 12), "10×10 Greenhouse Grid", font=f_h2, fill=TEXT_PRIMARY)
-    _draw_centered_text(draw, _GRID_X0 + _GRID_SPAN / 2, _PANEL_Y + 20, "N ↑", f_sub, "#7dd3fc")
-    axis_hint = "x: 0→9 (W→E)  z: 0→9 (N→S)"
-    ab = draw.textbbox((0, 0), axis_hint, font=f_mono_sm)
-    draw.text((_GRID_X0 + _GRID_SPAN - (ab[2] - ab[0]), _PANEL_Y + 14), axis_hint, font=f_mono_sm, fill=TEXT_MUTED)
 
+    # Sub-header strip
+    sub_y = _LEFT_WIN_Y + 52
+    pfont.draw(canvas, (_LEFT_WIN_X + 16, sub_y), f"Garden Lv {vm['garden_lv']} | {vm['unlocked_str']}", MC_YELLOW, scale=1, shadow=True)
+    nw, _ = pfont.measure("N ^", scale=1)
+    pfont.draw(canvas, (_GRID_X0 + (_GRID_SPAN - nw) // 2, sub_y), "N ^", MC_AQUA, scale=1, shadow=True)
+    ax_txt = "x:0->9  z:0->9"
+    axw, _ = pfont.measure(ax_txt, scale=1)
+    pfont.draw(canvas, (_GRID_X0 + _GRID_SPAN - axw, sub_y), ax_txt, MC_DARK_GRAY, scale=1, shadow=True)
+
+    # Axis ticks 0..9
     for idx in range(sb_greenhouse.GRID_SIZE):
-        _draw_centered_text(draw, _GRID_X0 + idx * _CELL_STEP + _CELL_SIZE / 2, _GRID_Y0 - 13, str(idx), f_mono, TEXT_MUTED)
-        _draw_centered_text(draw, _GRID_X0 - 14, _GRID_Y0 + idx * _CELL_STEP + _CELL_SIZE / 2, str(idx), f_mono, TEXT_MUTED)
+        tw, th = pfont.measure(str(idx), scale=1)
+        cx = _GRID_X0 + idx * _CELL_STEP + (_CELL_SIZE - tw) // 2
+        cy = _GRID_Y0 + idx * _CELL_STEP + (_CELL_SIZE - th) // 2
+        pfont.draw(canvas, (cx, _GRID_Y0 - 16), str(idx), MC_DARK_GRAY, scale=1, shadow=True)
+        pfont.draw(canvas, (_GRID_X0 - 18 - tw // 2, cy), str(idx), MC_DARK_GRAY, scale=1, shadow=True)
 
+    # Base 100 cells
     for r in range(sb_greenhouse.GRID_SIZE):
         for c in range(sb_greenhouse.GRID_SIZE):
             x, y, w, h = _cell_rect(r, c, 1)
             if (r, c) in vm["expand_set"]:
-                _draw_dashed_rounded_rect(draw, (x, y, x + w, y + h), radius=6, fill=EXPAND_BG, outline=EXPAND_BORDER, width=2)
-                _draw_centered_text(draw, x + w / 2, y + h / 2, "+EXP", f_mono_sm, "#7dd3fc")
+                _draw_pixel_bevel_rect(draw, x, y, w, h, fill=EXPAND_BG, light=SLOT_SHADOW, dark=SLOT_HIGHLIGHT, bevel=2)
+                _paste_soil_texture(canvas, soil_tiles, "farmland", x, y, w, h, brightness=0.45)
+                tint = Image.new("RGBA", (w - 4, h - 4), _hex_to_rgb("#0D2B38") + (140,))
+                canvas.alpha_composite(tint, (x + 2, y + 2))
+                # Corner brackets
+                draw.rectangle([x + 3, y + 3, x + 10, y + 4], fill=EXPAND_ACCENT)
+                draw.rectangle([x + 3, y + 3, x + 4, y + 10], fill=EXPAND_ACCENT)
+                draw.rectangle([x + w - 11, y + 3, x + w - 4, y + 4], fill=EXPAND_ACCENT)
+                draw.rectangle([x + w - 5, y + 3, x + w - 4, y + 10], fill=EXPAND_ACCENT)
+                draw.rectangle([x + 3, y + h - 5, x + 10, y + h - 4], fill=EXPAND_ACCENT)
+                draw.rectangle([x + 3, y + h - 11, x + 4, y + h - 4], fill=EXPAND_ACCENT)
+                draw.rectangle([x + w - 11, y + h - 5, x + w - 4, y + h - 4], fill=EXPAND_ACCENT)
+                draw.rectangle([x + w - 5, y + h - 11, x + w - 4, y + h - 4], fill=EXPAND_ACCENT)
+                pw, ph = pfont.measure("+", scale=2)
+                pfont.draw(canvas, (x + (w - pw) // 2, y + (h - ph) // 2), "+", EXPAND_ACCENT, scale=2, shadow=True)
             elif (r, c) in vm["unlocked_set"]:
-                draw.rounded_rectangle([x, y, x + w, y + h], radius=6, fill=EMPTY_BG, outline=EMPTY_BORDER, width=1)
+                _draw_pixel_bevel_rect(draw, x, y, w, h, fill=EMPTY_BG, light=SLOT_SHADOW, dark=SLOT_HIGHLIGHT, bevel=2)
+                if "farmland" in soil_tiles:
+                    _paste_soil_texture(canvas, soil_tiles, "farmland", x, y, w, h, brightness=0.82)
+                else:
+                    draw.rectangle([x + 8, y + 14, x + w - 9, y + 16], fill=EMPTY_DETAIL)
+                    draw.rectangle([x + 8, y + 26, x + w - 9, y + 28], fill=EMPTY_DETAIL)
+                    draw.rectangle([x + 8, y + 38, x + w - 9, y + 40], fill=EMPTY_DETAIL)
             else:
-                draw.rounded_rectangle([x, y, x + w, y + h], radius=6, fill=LOCKED_BG, outline=LOCKED_BORDER, width=1)
-                draw.line([(x + 12, y + 12), (x + w - 12, y + h - 12)], fill=LOCKED_DOT, width=1)
-                draw.ellipse([x + w / 2 - 2, y + h / 2 - 2, x + w / 2 + 2, y + h / 2 + 2], fill=LOCKED_DOT)
+                _draw_pixel_bevel_rect(draw, x, y, w, h, fill=LOCKED_BG, light=SLOT_SHADOW, dark=SLOT_HIGHLIGHT, bevel=2)
+                if "locked" in soil_tiles:
+                    _paste_soil_texture(canvas, soil_tiles, "locked", x, y, w, h, brightness=0.28)
+                    cool_scrim = Image.new("RGBA", (w - 4, h - 4), (12, 14, 24, 120))
+                    canvas.alpha_composite(cool_scrim, (x + 2, y + 2))
+                else:
+                    draw.rectangle([x + w // 2 - 2, y + h // 2 - 2, x + w // 2 + 1, y + h // 2 + 1], fill=LOCKED_DOT)
 
-    def _draw_soil_pill(x: int, y: int, w: int, h: int, code: str, bg: str, fg: str) -> None:
-        pw = 16 if len(code) == 1 else 21
+    def _draw_soil_tag(x: int, y: int, w: int, h: int, code: str, fg: str) -> None:
+        pw = 13 if len(code) == 1 else 19
         px = x + w - pw - 4
-        py = y + h - 17
-        draw.rounded_rectangle([px, py, px + pw, py + 13], radius=3, fill=bg)
-        _draw_centered_text(draw, px + pw / 2, py + 6.5, code, f_mono_sm, fg)
+        py = y + h - 15
+        draw.rectangle([px, py, px + pw - 1, py + 10], fill="#090A10", outline="#2D3248", width=1)
+        cw, _ = pfont.measure(code, scale=1)
+        pfont.draw(canvas, (px + max(1, (pw - cw) // 2), py + 2), code, fg, scale=1, shadow=False)
 
+    # Planted Input Crops
     for card in vm["inputs"]:
         x, y, w, h = card["rect"]
-        draw.rounded_rectangle([x, y, x + w, y + h], radius=6, fill=card["bg"], outline=card["border"], width=2)
+        _draw_pixel_bevel_rect(draw, x, y, w, h, fill=card["bg"], light=SLOT_SHADOW, dark=SLOT_HIGHLIGHT, bevel=2)
+        _paste_soil_texture(canvas, soil_tiles, card["soil"], x, y, w, h, brightness=0.62, fallback_hex=card["bg"])
         if card["has_expand"]:
-            draw.ellipse([x + 4, y + 4, x + 10, y + 10], fill=EXPAND_BORDER)
-        _draw_centered_text(
-            draw, x + w / 2, y + h / 2 - 2, card["label"], f_cell_lg if card["size"] >= 2 else f_cell, TEXT_PRIMARY
-        )
-        _draw_soil_pill(x, y, w, h, card["soil_code"], card["soil_bg"], card["soil_fg"])
+            draw.rectangle([x + 4, y + 4, x + 9, y + 9], fill=EXPAND_ACCENT)
 
+        spr_sz = 36 if card["size"] == 1 else (64 if card["size"] == 2 else 88)
+        spr = mc_sprites.get_sized_crop_sprite(assets, card["crop_id"], spr_sz)
+        if spr is not None:
+            shadowed = mc_sprites.add_pixel_drop_shadow(spr, offset=2)
+            sx = x + (w - shadowed.width) // 2 + 1
+            sy = y + (h - shadowed.height) // 2 - (4 if card["size"] >= 2 else 1)
+            canvas.alpha_composite(shadowed, (sx, sy))
+            if card["size"] >= 2:
+                lw, _ = pfont.measure(card["label"], scale=1)
+                pfont.draw(canvas, (x + (w - lw) // 2, y + h - 24), card["label"], MC_WHITE, scale=1, shadow=True)
+        else:
+            draw.rectangle([x + 4, y + 4, x + w - 5, y + 6], fill=card["accent"])
+            lw, lh = pfont.measure(card["label"], scale=1)
+            pfont.draw(canvas, (x + (w - lw) // 2, y + (h - lh) // 2), card["label"], MC_WHITE, scale=1, shadow=True)
+        _draw_soil_tag(x, y, w, h, card["soil_code"], card["soil_fg"])
+
+    # Target Mutation Spawn Slots
     for card in vm["targets"]:
         x, y, w, h = card["rect"]
-        draw.rounded_rectangle([x, y, x + w, y + h], radius=6, fill=TARGET_BG, outline=TARGET_BORDER, width=3)
+        draw.rectangle([x, y, x + w - 1, y + h - 1], fill=MUT_BG)
+        _paste_soil_texture(canvas, soil_tiles, card["soil"], x, y, w, h, brightness=0.50, fallback_hex=MUT_BG)
+        # 3px Minecraft Emerald highlight
+        draw.rectangle([x, y, x + w - 1, y + h - 1], outline=MUT_OUTER, width=3)
+        draw.rectangle([x + 1, y + 1, x + w - 2, y + h - 2], outline=MUT_EMERALD, width=2)
         if card["has_expand"]:
-            draw.ellipse([x + w - 11, y + 5, x + w - 5, y + 11], fill=EXPAND_BORDER)
-        badge_txt = f"* MUT {card['size']}×{card['size']}" if card["size"] >= 2 else "* MUT"
-        bw = 66 if card["size"] >= 2 else 36
-        draw.rounded_rectangle([x + 4, y + 4, x + 4 + bw, y + 17], radius=3, fill=TARGET_BADGE_BG)
-        _draw_centered_text(draw, x + 4 + bw / 2, y + 10.5, badge_txt, f_mono_sm, TARGET_BADGE_FG)
-        _draw_centered_text(
-            draw, x + w / 2, y + h / 2 + 1, card["label"], f_cell_lg if card["size"] >= 2 else f_cell, "#f0fdf4"
-        )
-        _draw_soil_pill(x, y, w, h, card["soil_code"], card["soil_bg"], card["soil_fg"])
+            draw.rectangle([x + 5, y + 5, x + 10, y + 10], fill=EXPAND_ACCENT)
+        draw.rectangle([x + w - 9, y + 4, x + w - 5, y + 8], fill=MUT_EMERALD)
 
-    # Right Panel
-    draw.rounded_rectangle(
-        [_RIGHT_PANEL_X, _PANEL_Y, _RIGHT_PANEL_X + _RIGHT_PANEL_W, _PANEL_Y + _PANEL_H],
-        radius=12,
-        fill=PANEL_BG,
-        outline=PANEL_BORDER,
-        width=2,
-    )
-    rx = _RIGHT_PANEL_X + 16
-    rw = _RIGHT_PANEL_W - 32
-
-    draw.rounded_rectangle([rx, 98, rx + rw, 162], radius=8, fill=CARD_BG, outline=CARD_BORDER, width=1)
-    lx = rx + 14
-    for lbl, fill_h, stroke_h, dashed in (
-        ("Locked", LOCKED_BG, LOCKED_BORDER, False),
-        ("Empty", EMPTY_BG, EMPTY_BORDER, False),
-        ("+Expand", EXPAND_BG, EXPAND_BORDER, True),
-        ("Planted", _blend_hex("#60a5fa", "#161d2b", 0.24), "#60a5fa", False),
-        ("Mutation *", TARGET_BG, TARGET_BORDER, False),
-    ):
-        if dashed:
-            _draw_dashed_rounded_rect(draw, (lx, 110, lx + 13, 123), radius=3, fill=fill_h, outline=stroke_h, width=2)
+        spr_sz = 38 if card["size"] == 1 else (64 if card["size"] == 2 else 88)
+        spr = mc_sprites.get_sized_crop_sprite(assets, card["crop_id"], spr_sz)
+        if spr is not None:
+            shadowed = mc_sprites.add_pixel_drop_shadow(spr, offset=2)
+            sx = x + (w - shadowed.width) // 2 + 1
+            sy = y + (h - shadowed.height) // 2 - (4 if card["size"] >= 2 else 1)
+            canvas.alpha_composite(shadowed, (sx, sy))
+            if card["size"] >= 2:
+                lw, _ = pfont.measure(card["label"], scale=1)
+                pfont.draw(canvas, (x + (w - lw) // 2, y + h - 24), card["label"], "#F0FFF4", scale=1, shadow=True)
         else:
-            draw.rounded_rectangle([lx, 110, lx + 13, 123], radius=3, fill=fill_h, outline=stroke_h, width=2)
-        draw.text((lx + 19, 109), lbl, font=f_sub, fill=TEXT_SECONDARY)
-        lb = draw.textbbox((0, 0), lbl, font=f_sub)
-        lx += 34 + (lb[2] - lb[0])
-    draw.text(
-        (rx + 14, 136),
-        "Soil: F=Farmland  S=Sand  SS=Soul Sand  M=Mycelium  N=Netherrack  E=End Stone",
-        font=f_mono_sm,
-        fill=TEXT_MUTED,
+            lw, lh = pfont.measure(card["label"], scale=1)
+            pfont.draw(canvas, (x + (w - lw) // 2, y + (h - lh) // 2), card["label"], "#F0FFF4", scale=1, shadow=True)
+        _draw_soil_tag(x, y, w, h, card["soil_code"], card["soil_fg"])
+
+    # Right Panel: Authentic Hypixel Item Tooltip
+    tx, ty, tw, th = _RIGHT_WIN_X, _RIGHT_WIN_Y, _RIGHT_WIN_W, _RIGHT_WIN_H
+    _draw_hypixel_tooltip_box(draw, tx, ty, tw, th)
+    rx = tx + 18
+    rw = tw - 36
+
+    # 1. Tooltip Header
+    pfont.draw(canvas, (rx, ty + 16), "GREENHOUSE LAYOUT", MC_GOLD, scale=3, shadow=True)
+    pfont.draw(canvas, (rx, ty + 46), vm["tooltip_subtitle"], MC_GRAY, scale=2 if pfont.measure(vm["tooltip_subtitle"], scale=2)[0] <= rw else 1, shadow=True)
+    draw.rectangle([rx, ty + 70, rx + rw - 1, ty + 71], fill=TOOLTIP_DIVIDER)
+
+    # 2. TARGET MUTATIONS
+    pfont.draw(canvas, (rx, ty + 80), "TARGET MUTATIONS", MC_GREEN, scale=2, shadow=True)
+    row_y = ty + 104
+    if vm["target_rows"]:
+        for trow in vm["target_rows"][:4]:
+            spr = mc_sprites.get_sized_crop_sprite(assets, trow["crop_id"], 24)
+            if spr is not None:
+                canvas.alpha_composite(mc_sprites.add_pixel_drop_shadow(spr, offset=1), (rx, row_y))
+            else:
+                draw.rectangle([rx + 2, row_y + 2, rx + 21, row_y + 21], fill=MUT_BG, outline=trow["color"], width=2)
+            t_scale = 2 if pfont.measure(trow["title"], scale=2)[0] <= 240 else 1
+            pfont.draw(canvas, (rx + 32, row_y + (4 if t_scale == 2 else 8)), trow["title"], trow["color"], scale=t_scale, shadow=True)
+            m_scale = 2 if pfont.measure(trow["meta"], scale=2)[0] <= (rw - 282) else 1
+            pfont.draw(canvas, (rx + 282, row_y + (4 if m_scale == 2 else 8)), trow["meta"], MC_GRAY, scale=m_scale, shadow=True)
+            row_y += 29
+        if vm["more_targets"] > 0:
+            pfont.draw(canvas, (rx + 32, row_y + 3), f"... +{vm['more_targets']} more target mutation(s)", MC_GRAY, scale=1, shadow=True)
+    else:
+        pfont.draw(canvas, (rx, row_y + 6), "(none placed - review expansion/warnings)", MC_GRAY, scale=2, shadow=True)
+
+    draw.rectangle([rx, ty + 236, rx + rw - 1, ty + 237], fill=TOOLTIP_DIVIDER)
+
+    # 3. Two-column PLANTING LIST | SOIL BLOCKS
+    col_w = (rw - 16) // 2
+    col2_x = rx + col_w + 16
+    pfont.draw(canvas, (rx, ty + 245), "PLANTING LIST", MC_YELLOW, scale=2, shadow=True)
+    pfont.draw(canvas, (col2_x, ty + 245), "SOIL BLOCKS", MC_GOLD, scale=2, shadow=True)
+
+    for idx, srow in enumerate(vm["shopping_rows"][:6]):
+        sy = ty + 269 + idx * 27
+        spr = mc_sprites.get_sized_crop_sprite(assets, srow["crop_id"], 22) if srow["crop_id"] else None
+        if spr is not None:
+            canvas.alpha_composite(mc_sprites.add_pixel_drop_shadow(spr, offset=1), (rx, sy))
+        elif srow["crop_id"]:
+            draw.rectangle(
+                [rx + 2, sy + 2, rx + 19, sy + 19],
+                fill=_blend_hex(srow["color"], TOOLTIP_FILL, 0.25),
+                outline=srow["color"],
+                width=2,
+            )
+        r_scale = 2 if pfont.measure(srow["label"], scale=2)[0] <= (col_w - 30) else 1
+        pfont.draw(canvas, (rx + 28, sy + (3 if r_scale == 2 else 7)), srow["label"], MC_WHITE if srow["crop_id"] else MC_GRAY, scale=r_scale, shadow=True)
+
+    for idx, srow in enumerate(vm["soil_rows"][:6]):
+        sy = ty + 269 + idx * 27
+        blk = soil_blocks.get(srow["soil"])
+        if blk is not None:
+            canvas.alpha_composite(mc_sprites.add_pixel_drop_shadow(blk, offset=1), (col2_x, sy + 1))
+        elif srow["soil"]:
+            draw.rectangle([col2_x + 1, sy + 2, col2_x + 18, sy + 19], fill=srow["bg"], outline=srow["fg"], width=2)
+        s_scale = 2 if pfont.measure(srow["label"], scale=2)[0] <= (col_w - 28) else 1
+        pfont.draw(canvas, (col2_x + 26, sy + (3 if s_scale == 2 else 7)), srow["label"], MC_WHITE if srow["soil"] else MC_GRAY, scale=s_scale, shadow=True)
+
+    draw.rectangle([rx, ty + 440, rx + rw - 1, ty + 441], fill=TOOLTIP_DIVIDER)
+
+    # 4. SLOT LEGEND
+    pfont.draw(canvas, (rx, ty + 448), "SLOT LEGEND", MC_AQUA, scale=2, shadow=True)
+    legend_items = [
+        ("Locked", LOCKED_BG, SLOT_SHADOW),
+        ("Unlocked", EMPTY_BG, SLOT_HIGHLIGHT),
+        ("+Expand", EXPAND_BG, EXPAND_ACCENT),
+        ("Planted", "#222B3F", "#60A5FA"),
+        ("Emerald = Mutation Slot", MUT_BG, MUT_EMERALD),
+    ]
+    lx = rx
+    for lbl, fill_c, stroke_c in legend_items:
+        draw.rectangle([lx, ty + 471, lx + 12, ty + 483], fill=fill_c, outline=stroke_c, width=2)
+        pfont.draw(canvas, (lx + 17, ty + 473), lbl, MC_WHITE if stroke_c == MUT_EMERALD else MC_GRAY, scale=1, shadow=True)
+        lw, _ = pfont.measure(lbl, scale=1)
+        lx += 27 + lw
+
+    pfont.draw(
+        canvas,
+        (rx, ty + 494),
+        "F=Farmland  S=Sand  SS=Soul Sand  M=Mycelium  N=Netherrack  E=End Stone",
+        MC_GRAY,
+        scale=1,
+        shadow=True,
     )
+    draw.rectangle([rx, ty + 514, rx + rw - 1, ty + 515], fill=TOOLTIP_DIVIDER)
 
-    draw.rounded_rectangle([rx, 172, rx + rw, 310], radius=8, fill=CARD_BG, outline=CARD_BORDER, width=1)
-    draw.text((rx + 14, 180), "Target Mutations", font=f_h2, fill=TEXT_PRIMARY)
-    for idx, line in enumerate(vm["target_lines"][:5]):
-        draw.text((rx + 14, 204 + idx * 20), line, font=f_body, fill=TEXT_SECONDARY)
+    # 5. STATUS / EXPANSION
+    pfont.draw(canvas, (rx, ty + 522), "STATUS / EXPANSION", MC_GOLD, scale=2, shadow=True)
+    for idx, (line, color) in enumerate(vm["status_lines"][:2]):
+        st_scale = 2 if (idx == 0 and pfont.measure(line, scale=2)[0] <= rw) else 1
+        pfont.draw(canvas, (rx, ty + 544 + idx * 18), line, color, scale=st_scale, shadow=True)
 
-    col_w = (rw - 12) // 2
-    draw.rounded_rectangle([rx, 320, rx + col_w, 454], radius=8, fill=CARD_BG, outline=CARD_BORDER, width=1)
-    draw.text((rx + 14, 328), "Planting Checklist", font=f_h2, fill=TEXT_PRIMARY)
-    for idx, line in enumerate(vm["shopping_lines"][:6]):
-        draw.text((rx + 14, 350 + idx * 17), line, font=f_body, fill=TEXT_SECONDARY)
-
-    sx_col = rx + col_w + 12
-    draw.rounded_rectangle([sx_col, 320, rx + rw, 454], radius=8, fill=CARD_BG, outline=CARD_BORDER, width=1)
-    draw.text((sx_col + 14, 328), "Soil Checklist", font=f_h2, fill=TEXT_PRIMARY)
-    for idx, line in enumerate(vm["soil_lines"][:6]):
-        draw.text((sx_col + 14, 350 + idx * 17), line, font=f_body, fill=TEXT_SECONDARY)
-
-    draw.rounded_rectangle([rx, 464, rx + rw, 564], radius=8, fill=CARD_BG, outline=CARD_BORDER, width=1)
-    draw.text((rx + 14, 472), "Expansion & Warnings", font=f_h2, fill=TEXT_PRIMARY)
-    for idx, (line, color) in enumerate(vm["alert_lines"][:3]):
-        draw.text((rx + 14, 495 + idx * 20), line, font=f_body, fill=color)
-
-    draw.rounded_rectangle([rx, 574, rx + rw, 688], radius=8, fill=PASTE_BG, outline=PASTE_BORDER, width=2)
-    draw.text((rx + 14, 582), "Skyblocker 1-Click Paste", font=f_h2, fill="#7dd3fc")
-    for idx, line in enumerate(vm["paste_lines"]):
-        draw.text(
-            (rx + 14, 606 + idx * 21),
-            line,
-            font=f_mono if idx >= 1 else f_body,
-            fill=TEXT_PRIMARY if idx == 1 else TEXT_SECONDARY,
-        )
+    # 6. Bottom Minecraft Chat Command Bar
+    chat_y = ty + 584
+    chat_h = 80
+    draw.rectangle([rx, chat_y, rx + rw - 1, chat_y + chat_h - 1], fill=CHAT_BOX_BG, outline=CHAT_BOX_BORDER, width=2)
+    paste_scale = 2 if pfont.measure(vm["paste_cmd"], scale=2)[0] <= (rw - 24) else 1
+    pfont.draw(canvas, (rx + 12, chat_y + (9 if paste_scale == 2 else 13)), vm["paste_cmd"], MC_AQUA, scale=paste_scale, shadow=True)
+    pfont.draw(canvas, (rx + 12, chat_y + 35), f"Copy URL: {vm['url_display']}", MC_WHITE, scale=1, shadow=True)
+    pfont.draw(canvas, (rx + 12, chat_y + 56), f"Rotate: {vm['rotate_cmd']}", MC_YELLOW, scale=1, shadow=True)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    img.save(out_path, format="PNG")
+    canvas.convert("RGB").save(out_path, format="PNG")
     return out_path
 
 
@@ -959,6 +1317,8 @@ def render_greenhouse_image(
     out_path: Path | str,
     *,
     title: str | None = None,
+    mc_dir: Path | str | None = None,
+    allow_sprite_network: bool = False,
 ) -> Path:
     """Render 10x10 Greenhouse plan to SVG or PNG (auto-falls back to .svg if Pillow is absent)."""
     target = Path(out_path)
@@ -967,14 +1327,36 @@ def render_greenhouse_image(
     target.parent.mkdir(parents=True, exist_ok=True)
 
     if target.suffix.lower() == ".svg":
-        target.write_text(render_greenhouse_svg(plan, title=title), encoding="utf-8")
+        target.write_text(
+            render_greenhouse_svg(
+                plan,
+                title=title,
+                mc_dir=mc_dir,
+                allow_sprite_network=allow_sprite_network,
+            ),
+            encoding="utf-8",
+        )
         return target
 
     try:
-        from PIL import Image, ImageDraw, ImageFont  # noqa: F401
+        from PIL import Image, ImageDraw  # noqa: F401
     except ImportError:
         svg_target = target.with_suffix(".svg")
-        svg_target.write_text(render_greenhouse_svg(plan, title=title), encoding="utf-8")
+        svg_target.write_text(
+            render_greenhouse_svg(
+                plan,
+                title=title,
+                mc_dir=mc_dir,
+                allow_sprite_network=allow_sprite_network,
+            ),
+            encoding="utf-8",
+        )
         return svg_target
 
-    return _render_greenhouse_png(plan, target, title=title)
+    return _render_greenhouse_png(
+        plan,
+        target,
+        title=title,
+        mc_dir=mc_dir,
+        allow_sprite_network=allow_sprite_network,
+    )
